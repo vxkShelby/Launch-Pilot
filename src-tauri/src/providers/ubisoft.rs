@@ -202,19 +202,20 @@ impl LauncherProvider for UbisoftProvider {
     }
 
     fn is_running(&self) -> Option<bool> {
+        // No client process at all: answer from the process snapshot without
+        // starting PowerShell/WMI.
+        let running = super::running_process_names();
+        if !running.contains("upc.exe") && !running.contains("ubisoftconnect.exe") {
+            return Some(false);
+        }
         let mut command = std::process::Command::new(super::powershell_exe());
         command
             .arg("-NoProfile")
+            .arg("-NonInteractive")
             .arg("-Command")
             .arg("Get-CimInstance Win32_Process -Filter \"Name='upc.exe' OR Name='UbisoftConnect.exe'\" | Select-Object -ExpandProperty CommandLine");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        let output = command.output().ok()?;
-        let text = String::from_utf8_lossy(&output.stdout);
+        // A stuck WMI service would otherwise hold this refresh forever.
+        let text = super::run_with_timeout(command, std::time::Duration::from_secs(5))?;
         let command_lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
         if command_lines.is_empty() {
             return Some(false);
@@ -252,7 +253,7 @@ impl LauncherProvider for UbisoftProvider {
     }
 
     fn trigger_update(&self, _game_id: &str) -> Result<(), String> {
-        open::that("uplay://").map_err(|e| e.to_string())
+        super::open_uri("uplay://")
     }
 
     // Steam-cross-detected games (steam-{appid}) are launched the same way
@@ -271,7 +272,7 @@ impl LauncherProvider for UbisoftProvider {
     fn launch(&self, game_id: &str) -> Result<(), String> {
         if let Some(appid) = game_id.strip_prefix("steam-") {
             let appid = super::uri_safe_id(appid)?;
-            return open::that(format!("steam://rungameid/{appid}")).map_err(|e| e.to_string());
+            return super::open_uri(&format!("steam://rungameid/{appid}"));
         }
         let path = self.game_icon_source(game_id).ok_or("no verified exe path for this game")?;
         super::spawn_exe(&path, None)

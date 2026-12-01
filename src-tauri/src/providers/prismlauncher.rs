@@ -177,35 +177,46 @@ impl PrismLauncherProvider {
         instance_target(&std::fs::read_to_string(instance_path.join("mmc-pack.json")).ok()?)
     }
 
+    /// The installed prismlauncher.exe, only if it exists: first the
+    /// installer's own `InstallLocation` (HKCU\Software\Microsoft\Windows\
+    /// CurrentVersion\Uninstall\PrismLauncher — verified on the reference
+    /// machine), then the per-user installer default
+    /// `%LOCALAPPDATA%\Programs\PrismLauncher`. Portable/scoop installs with
+    /// neither give None: no app row, no icon, "Open" returns an error.
     fn exe_path(&self) -> Option<PathBuf> {
-        let local_appdata = std::env::var("LOCALAPPDATA").ok()?;
-        Some(PathBuf::from(local_appdata).join("Programs\\PrismLauncher\\prismlauncher.exe"))
+        #[cfg(windows)]
+        let from_registry = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+            .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\PrismLauncher")
+            .and_then(|k| k.get_value::<String, _>("InstallLocation"))
+            .ok()
+            .map(|dir| PathBuf::from(dir.trim().trim_matches('"')).join("prismlauncher.exe"));
+        #[cfg(not(windows))]
+        let from_registry: Option<PathBuf> = None;
+        let default = std::env::var("LOCALAPPDATA")
+            .ok()
+            .map(|d| PathBuf::from(d).join("Programs\\PrismLauncher\\prismlauncher.exe"));
+        [from_registry, default].into_iter().flatten().find(|p| p.is_file())
     }
 
     /// Real Win32 file-version read via a hidden PowerShell call — avoids
     /// hand-rolling VS_FIXEDFILEINFO parsing over raw FFI for one string.
-    fn installed_version(&self) -> Option<String> {
-        let exe = self.exe_path()?;
+    /// Bounded: killed after 5 s, then the version is Unknown.
+    fn installed_version(exe: &Path) -> Option<String> {
         let mut command = std::process::Command::new(super::powershell_exe());
         command
             .arg("-NoProfile")
+            .arg("-NonInteractive")
             .arg("-Command")
-            .arg(format!("(Get-Item '{}').VersionInfo.FileVersion", exe.display().to_string().replace('\'', "''")));
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        let output = command.output().ok()?;
-        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if text.is_empty() {
-            None
-        } else {
-            Some(text)
-        }
+            .arg(format!("(Get-Item -LiteralPath '{}').VersionInfo.FileVersion", exe.display().to_string().replace('\'', "''")));
+        let text = super::run_with_timeout(command, Duration::from_secs(5))?.trim().to_string();
+        (!text.is_empty()).then_some(text)
     }
 
+    /// OUTBOUND REQUEST. Sends: one HTTPS GET to api.github.com
+    /// (`/repos/PrismLauncher/PrismLauncher/releases/latest`, User-Agent
+    /// "LaunchPilot") on every refresh while Prism is detected. Nothing about
+    /// the user's instances, mods or files is sent — only the user's IP
+    /// address and standard request headers.
     fn latest_release_tag() -> Option<String> {
         let client = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(4))
@@ -225,18 +236,36 @@ impl PrismLauncherProvider {
     /// since the exe's FileVersion carries a trailing build/revision field
     /// ("11.1.0.0") that the GitHub tag ("11.1.0") doesn't — verified live
     /// these represent the same real release.
+    #[cfg(test)]
     fn version_triplet(s: &str) -> Vec<u32> {
         s.trim_start_matches('v').split('.').take(3).filter_map(|p| p.parse().ok()).collect()
     }
 
-    fn app_update_status(&self) -> (Option<String>, UpdateStatus) {
-        let installed = self.installed_version();
-        let latest = Self::latest_release_tag();
-        let status = match (&installed, &latest) {
-            (Some(i), Some(l)) if Self::version_triplet(i) != Self::version_triplet(l) => UpdateStatus::UpdateAvailable,
+    /// Strict `[major, minor, patch]` (a 4th FileVersion field is ignored);
+    /// anything else (2 parts, `-beta` suffix, text) is None.
+    fn strict_triplet(s: &str) -> Option<[u32; 3]> {
+        let parts: Vec<&str> = s.trim().trim_start_matches('v').split('.').collect();
+        if !(3..=4).contains(&parts.len()) {
+            return None;
+        }
+        let n = |p: &str| p.parse::<u32>().ok();
+        Some([n(parts[0])?, n(parts[1])?, n(parts[2])?])
+    }
+
+    /// Update only when installed < latest; equal or newer (a dev build) is
+    /// up to date; any unparseable version is Unknown.
+    fn compare_app_versions(installed: Option<&str>, latest: Option<&str>) -> UpdateStatus {
+        match (installed.and_then(Self::strict_triplet), latest.and_then(Self::strict_triplet)) {
+            (Some(i), Some(l)) if i < l => UpdateStatus::UpdateAvailable,
             (Some(_), Some(_)) => UpdateStatus::UpToDate,
             _ => UpdateStatus::Unknown,
-        };
+        }
+    }
+
+    fn app_update_status(exe: &Path) -> (Option<String>, UpdateStatus) {
+        let installed = Self::installed_version(exe);
+        let latest = Self::latest_release_tag();
+        let status = Self::compare_app_versions(installed.as_deref(), latest.as_deref());
         (installed, status)
     }
 
@@ -281,6 +310,13 @@ impl PrismLauncherProvider {
         None
     }
 
+    /// OUTBOUND REQUEST. Sends: one HTTPS GET to api.modrinth.com per file
+    /// listed in an instance's modrinth.index.json, on every refresh, with
+    /// that file's public Modrinth project id in the URL path and the
+    /// instance's Minecraft version and loader as query parameters
+    /// (User-Agent "LaunchPilot", plus the user's IP address). No instance
+    /// name, file path, account or machine id is sent.
+    ///
     /// Checks one mod's latest Modrinth version against the version it was
     /// pinned to in the pack index. None means it couldn't be checked
     /// (network failure, bad response) — same as `continue` in the old
@@ -399,15 +435,18 @@ impl LauncherProvider for PrismLauncherProvider {
 
         let mut games = Vec::new();
 
-        let (app_version, app_status) = self.app_update_status();
-        games.push(Game {
-            launcher: "prismlauncher",
-            id: "__self__".to_string(),
-            name: "PrismLauncher (app)".to_string(),
-            installed_build: app_version,
-            status: app_status,
-            ..Game::default()
-        });
+        // App row only when the installed exe was found (see exe_path).
+        if let Some(exe) = self.exe_path() {
+            let (app_version, app_status) = Self::app_update_status(&exe);
+            games.push(Game {
+                launcher: "prismlauncher",
+                id: "__self__".to_string(),
+                name: "PrismLauncher (app)".to_string(),
+                installed_build: app_version,
+                status: app_status,
+                ..Game::default()
+            });
+        }
 
         for entry in entries.flatten() {
             let path = entry.path();
@@ -451,7 +490,7 @@ impl LauncherProvider for PrismLauncherProvider {
     }
 
     fn trigger_update(&self, _game_id: &str) -> Result<(), String> {
-        let exe = self.exe_path().ok_or("PrismLauncher not installed")?;
+        let exe = self.exe_path().ok_or("PrismLauncher executable not found")?;
         super::spawn_exe(&exe, None)
     }
 }
@@ -553,6 +592,21 @@ mod tests {
             PrismLauncherProvider::version_triplet("11.1.0.0"),
             PrismLauncherProvider::version_triplet("11.1.0")
         );
+    }
+
+    #[test]
+    fn app_version_compare_is_ordered_not_inequality() {
+        let c = PrismLauncherProvider::compare_app_versions;
+        assert_eq!(c(Some("11.1.0.0"), Some("11.1.0")), UpdateStatus::UpToDate);
+        assert_eq!(c(Some("11.0.2.0"), Some("11.1.0")), UpdateStatus::UpdateAvailable);
+        assert_eq!(c(Some("9.4.0.0"), Some("10.0.0")), UpdateStatus::UpdateAvailable);
+        // Installed build newer than the latest release (dev build).
+        assert_eq!(c(Some("11.2.0.0"), Some("11.1.0")), UpdateStatus::UpToDate);
+        // Unknown formats never become "update available".
+        assert_eq!(c(Some("11.1.0.0"), Some("nightly")), UpdateStatus::Unknown);
+        assert_eq!(c(Some("11.1"), Some("11.1.0")), UpdateStatus::Unknown);
+        assert_eq!(c(Some("11.1.0.0"), Some("11.2.0-beta")), UpdateStatus::Unknown);
+        assert_eq!(c(None, Some("11.1.0")), UpdateStatus::Unknown);
     }
 
     #[test]

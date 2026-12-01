@@ -5,9 +5,9 @@ title: ""
 labels: bug
 ---
 
-**LaunchPilot version:** (see the version next to the title in the app, e.g. v0.7.0)
+**LaunchPilot version:** (see the version next to the title in the app, e.g. v0.9.1)
 
-**Launcher(s) affected:** (Steam, Epic, GOG, EA, Ubisoft Connect, Battle.net, Riot, PrismLauncher, Wargaming, Age of the Ring)
+**Launcher(s) affected:** (Steam, Epic, GOG, EA, Ubisoft Connect, Battle.net, Riot, PrismLauncher, Wargaming, Rockstar, Age of the Ring)
 
 **What happened:**
 

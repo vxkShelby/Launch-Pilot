@@ -1,0 +1,160 @@
+# Changelog
+
+All notable changes to LaunchPilot. Entries tagged **Privacy** change what
+LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md)
+is updated in the same release. Releases before v0.7.0 have no entries here
+(see the git history).
+
+## Unreleased (0.9.2)
+
+### Docs and privacy text
+- **Privacy:** corrected a false claim. The onboarding text, PRIVACY.md, README
+  and landing page said nothing about your library leaves the PC. In fact, on
+  every refresh the ids of installed GOG games are sent to GOG, and the Modrinth
+  project ids of files in Modrinth-pack PrismLauncher instances (with the
+  instance's Minecraft version and loader) are sent to Modrinth. PRIVACY.md now
+  lists every outbound request and every local write (including the WebView
+  local storage and the ignore list).
+- Update wording now says what really happens per launcher: only Steam gets a
+  per-game request (`steam://validate`, a file verification); GOG Galaxy opens
+  on the game's page; the other launchers are only opened. Update all opens an
+  open-only launcher once instead of once per game.
+- Docs: the installer is not Authenticode-signed (SmartScreen may warn); only
+  self-updates are minisign-signed. Ubisoft's Launch target and Steam/Ubisoft
+  game icons are described as a best-match exe heuristic. Riot is described as
+  detect-only. The landing page no longer carries a hand-set version.
+
+### Launchers
+- Wargaming: reports **Unknown** instead of "Up to date" when no version pair
+  was read or `game_info.xml` could not be parsed; finds Game Center through its
+  own `wgc_path.dat` (it was not detected on a non-default install folder);
+  XML entities in paths are decoded.
+- Riot: no longer turns the settings keys of `RiotClientInstalls.json` into
+  fake game rows; the client exe is taken from that file instead of a hardcoded
+  path. Launcher detected; game list and update status not available.
+- Steam: "Steamworks Common Redistributables" (appid 228980) is no longer
+  listed as a game.
+- GOG: the latest build is taken from the default branch only (a newer beta
+  build no longer shows a permanent "Update available"); 2 s connect timeout.
+- EA: `DisplayIcon` values that are both quoted and indexed are parsed.
+- Battle.net: products missing from the built-in table show their
+  `DisplayName` instead of a raw id.
+- Protocol links (`steam://`, `goggalaxy://`, `origin2://`, `uplay://`,
+  `battlenet://`) are opened with `ShellExecuteW` directly instead of through a
+  `powershell.exe` child, so they work where PowerShell is blocked. An exe that
+  needs administrator rights now gets Windows' own UAC prompt instead of failing.
+- PowerShell queries (Ubisoft running check, PrismLauncher version) are killed
+  after 5 s instead of hanging a refresh; Ubisoft skips the query when no
+  Ubisoft process is running.
+- PrismLauncher: the app counts as outdated only when the installed version is
+  lower than the latest release (a two-part tag or a newer local build no
+  longer shows "Update available"; unparseable versions are Unknown); the exe
+  is found through the installer's `InstallLocation`; Qt-quoted INI values are
+  unquoted.
+- Epic: the launcher is now detected on installs that register only in the 64-bit registry view (it showed "not found" with games installed); a staging folder on a network (UNC) path is no longer scanned.
+- Steam files: nesting depth is limited, so a corrupt `.acf` cannot crash the app.
+- A failed settings save no longer removes a tray icon that already existed.
+- The unused `opener` plugin and its web-view permission were removed.
+
+### App
+- Refresh: one pass at a time (holding F5 no longer floods the backend); a
+  launcher check that does not answer within 60 s is shown as failed instead of
+  freezing auto-refresh; a slow Retry can no longer overwrite newer data.
+- Row messages (errors, "opened ...") survive re-renders.
+- Update all sends exactly the set shown in the confirmation; if the list
+  changed meanwhile, the dialog is shown again. It cannot run while
+  LaunchPilot's own update is installing.
+- Ignore covers one pending update and ends by itself once the game is seen up
+  to date or on a new build; ignored games stay listed.
+- **Privacy:** a notification is no longer repeated for the same update after a
+  transient Unknown (e.g. no network after sleep).
+- Ctrl+Plus / Ctrl+Minus / Ctrl+0 change text size; "Last checked" shows the
+  date when it is not today; invalid dates are no longer shown.
+
+### Build and CI
+- New `ci.yml`: version check, `npm ci`, `npm run build`, `cargo test --locked`
+  on every pull request and push to `main` (previously tests ran only after a
+  release tag was pushed).
+- All third-party GitHub Actions pinned to commit SHAs; checkout no longer
+  keeps the token in `.git/config`; least-privilege `permissions:`.
+- The release workflow refuses to rebuild a version whose release is already
+  published, and fails if `index.html` has no version string.
+- Dependabot for GitHub Actions, cargo and npm (weekly, grouped).
+- `.gitignore`: `.research/`, `.env*`, `*.key`, `*.pem`.
+
+## 0.9.1 - 2026-11-18
+
+- **Privacy:** Modrinth lookups now include the instance's Minecraft version
+  and mod loader as query parameters (to match versions the instance can use).
+- Update all confirmation shows download size and free space per drive (warns,
+  never blocks).
+- Rockstar Games Launcher: detected and can be opened (no game list, no update
+  status).
+- Battle.net: "Updating" detection fixed to match real log lines.
+- Packaged build: CSP allows `ipc.localhost`; a panic now shows the
+  startup-failure dialog.
+- Windows High Contrast (forced-colors) styles.
+- README: Epic has no update trigger; Rockstar row added.
+
+## 0.9.0 - 2026-11-18
+
+- **Privacy:** opt-in tray icon (close to tray). With it on, the refresh timer
+  and its network lookups keep running while the window is hidden.
+- **Privacy:** opt-in update notifications (local Windows toasts with game
+  names; nothing sent).
+- **Privacy:** opt-in start with Windows: writes `LaunchPilot` under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; removed when turned off.
+- **Privacy:** new local `%APPDATA%\LaunchPilot\settings.json`; ignore list,
+  theme and sort order stored in WebView local storage.
+- Self-update shows a banner and installs only on click (no silent install).
+- Async backend with parallel providers; Win32 process snapshot instead of
+  `tasklist`; per-launcher errors; single instance; startup error dialog.
+- Epic: Update no longer launches a game. Steam download size / progress and
+  last played; EA size; GOG install date; network drives skipped. A partial
+  Modrinth failure no longer reports "Up to date".
+- New UI: lazy icons, Update all progress and confirmation, row errors and
+  Retry, light theme, sort, filter, ignore, copy report, keyboard shortcuts.
+- Security: `cargo update` cleared 20 advisories (updater plugin 2.11 -> 2.14);
+  npm/crate Tauri versions re-aligned.
+- CI: version/tag consistency check and `cargo test` in the release workflow.
+- The `v0.9.0` tag was moved once after the first release run failed; it
+  points to `9ef7fd9`.
+
+## 0.8.3 - 2026-09-29
+
+- Security: `is_safe_id` rejects `.` and `..`; Modrinth project/version ids
+  from `modrinth.index.json` are validated before use in a URL; GOG icon lookup
+  skips stale registry entries.
+- Shared Steam path parsing; Battle.net log read once per refresh; Modrinth and
+  GOG lookups run concurrently instead of one by one.
+- Launch support and display names come from the backend instead of a
+  duplicated frontend list.
+- Unit tests for the status decisions (7 -> 46).
+
+## 0.8.2 - 2026-09-19
+
+- Steam: "Updating" uses StateFlags bit 1024 (confirmed on real data), not 256.
+
+## 0.8.1 - 2026-09-19
+
+- Steam: an install in progress is shown as "Updating".
+- GOG: registry entries whose install folder no longer exists are skipped.
+
+## 0.8.0 - 2026-09-19
+
+- Launch button for Steam (`steam://rungameid`), GOG, EA and Ubisoft games.
+- Epic: live "Updating" detection.
+- Launcher and game icons restored (the CSP blocked `data:` images since 0.7.0).
+- First-run welcome dialog; PRIVACY.md and SUPPORT.md added; honest error and
+  empty states; accessibility pass.
+
+## 0.7.1 - 2026-09-13
+
+- **Privacy:** a crash writes one line to `%APPDATA%\LaunchPilot\crash.log`
+  (local only).
+- GitHub bug report template.
+
+## 0.7.0 - 2026-09-12
+
+- Redesign: self-hosted IBM Plex fonts (no font CDN), graphite/amber palette
+  with amber reserved for actionable updates, monospace numbers.

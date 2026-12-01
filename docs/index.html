@@ -3,11 +3,11 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>LaunchPilot — one dashboard for every game launcher</title>
+<title>LaunchPilot — one dashboard for eleven game launchers</title>
 <meta name="description" content="LaunchPilot reads what Steam, GOG, EA, Ubisoft Connect, Battle.net and more already know locally and shows update status in one dashboard. Free, Windows, no accounts." />
 <link rel="icon" type="image/png" href="logo.png" />
 <meta property="og:type" content="website" />
-<meta property="og:title" content="LaunchPilot — one dashboard for every game launcher" />
+<meta property="og:title" content="LaunchPilot — one dashboard for eleven game launchers" />
 <meta property="og:description" content="See what needs updating across Steam, Epic, GOG, EA, Ubisoft Connect, Battle.net and more. Free, Windows, no accounts, says Unknown instead of guessing." />
 <!-- og:image must be absolute; assumes GitHub Pages serves docs/ at this URL — adjust if the site lives elsewhere. -->
 <meta property="og:image" content="https://vxkshelby.github.io/Launch-Pilot/screenshot.png" />
@@ -253,18 +253,18 @@ footer a:hover { color: var(--amber); }
 
   <main>
   <div class="hero">
-    <h1>One dashboard for every game launcher on your PC.</h1>
+    <h1>One dashboard for eleven game launchers on your PC.</h1>
     <p>
       LaunchPilot reads what Steam, GOG, EA, Ubisoft Connect, Battle.net and the rest
       already know locally and shows what needs updating — in one dark dashboard,
-      without opening ten different apps.
+      without opening each launcher to check.
     </p>
     <div class="cta-row">
       <a class="btn btn-primary" href="https://github.com/vxkShelby/Launch-Pilot/releases/latest">Download for Windows</a>
       <a class="btn btn-secondary" href="https://github.com/vxkShelby/Launch-Pilot">View on GitHub</a>
     </div>
-    <!-- Version: the only hand-set version string on this page. Download links always follow releases/latest. -->
-    <div class="meta-line">v0.9.1 · free · Windows · no accounts, no telemetry</div>
+    <!-- No hand-set version on this page (it went stale); the download link always follows releases/latest. -->
+    <div class="meta-line">latest release · free · Windows · no accounts, no telemetry</div>
 
     <div class="shot">
       <img src="screenshot.png" width="1270" height="760" alt="LaunchPilot dashboard showing one pending Steam update, Update all (1), and installed games per launcher with Up to date and Unknown status" />
@@ -280,39 +280,43 @@ footer a:hover { color: var(--amber); }
 
     <div class="lane">
       <div class="lane-name">Steam</div>
-      <div class="lane-detail"><span class="live">Update status</span> — installed build-id vs. the build Steam is targeting. Update opens Steam on that game; Launch starts it.</div>
+      <div class="lane-detail"><span class="live">Update status</span> — installed build-id vs. the build Steam is targeting. Update asks Steam to validate that game (<code>steam://validate</code>); Launch starts it.</div>
     </div>
     <div class="lane">
       <div class="lane-name">GOG Galaxy</div>
-      <div class="lane-detail"><span class="live">Update status</span> — installed build vs. GOG's own public content API, no login. Launch starts the game.</div>
+      <div class="lane-detail"><span class="live">Update status</span> — installed build vs. GOG's own public content API, no login (the installed games' ids are sent to GOG). Update opens the game's page in Galaxy; Launch starts the exe GOG registered.</div>
     </div>
     <div class="lane">
       <div class="lane-name">PrismLauncher</div>
-      <div class="lane-detail"><span class="live">Update status</span> — the launcher itself via GitHub releases, plus per-mod updates on Modrinth pack instances only</div>
+      <div class="lane-detail"><span class="live">Update status</span> — the launcher itself via GitHub releases, plus per-mod updates on Modrinth pack instances only (mod ids, Minecraft version and loader are sent to Modrinth). Update opens PrismLauncher.</div>
     </div>
     <div class="lane">
       <div class="lane-name">Wargaming Game Center</div>
-      <div class="lane-detail"><span class="live">Update status</span> — installed vs. available version from each game's local game_info.xml</div>
+      <div class="lane-detail"><span class="live">Update status</span> — installed vs. available version from each game's local game_info.xml. Update opens Game Center.</div>
     </div>
     <div class="lane">
       <div class="lane-name">Epic Games</div>
-      <div class="lane-detail"><span class="live">Live "Updating"</span> — in-progress installs from the launcher's own manifest flag plus active staging writes. A queued update that hasn't started shows Unknown.</div>
+      <div class="lane-detail"><span class="live">Live "Updating"</span> — in-progress installs from the launcher's own manifest flag plus active staging writes. A queued update that hasn't started shows Unknown. No Update button.</div>
     </div>
     <div class="lane">
       <div class="lane-name">EA app</div>
-      <div class="lane-detail"><span class="live">Live "Updating"</span> — detected from local staging files; a stalled download shows Update available. Otherwise Unknown. Launch starts the game.</div>
+      <div class="lane-detail"><span class="live">Live "Updating"</span> — detected from local staging files; a stalled download shows Update available. Otherwise Unknown. Update opens the EA app; Launch starts the exe from the game's uninstall entry.</div>
     </div>
     <div class="lane">
       <div class="lane-name">Battle.net</div>
-      <div class="lane-detail"><span class="live">Live "Updating"</span> — detected from local log state. Otherwise Unknown.</div>
+      <div class="lane-detail"><span class="live">Live "Updating"</span> — detected from local log state. Otherwise Unknown. Update opens Battle.net.</div>
     </div>
     <div class="lane">
       <div class="lane-name">Ubisoft Connect</div>
-      <div class="lane-detail">Games listed (including Ubisoft titles installed through Steam) and a real running/not-running signal. Update status is Unknown — no local field exists. Launch starts the game.</div>
+      <div class="lane-detail">Games listed (including Ubisoft titles installed through Steam) and a real running/not-running signal. Update status is Unknown — no local field exists. Update opens Ubisoft Connect; Launch starts the best-match exe in the install folder (a heuristic), or goes through Steam for Steam installs.</div>
     </div>
     <div class="lane">
       <div class="lane-name">Riot Client</div>
-      <div class="lane-detail">Detected, games listed. Update status is Unknown — no local field exists to read.</div>
+      <div class="lane-detail">Launcher detected (not yet tested against a real Riot install). Game list and update status are not available.</div>
+    </div>
+    <div class="lane">
+      <div class="lane-name">Rockstar Games Launcher</div>
+      <div class="lane-detail">Detected and can be opened. No game list and no update status: its local game data is not readable.</div>
     </div>
     <div class="lane">
       <div class="lane-name">Age of the Ring</div>
@@ -324,9 +328,10 @@ footer a:hover { color: var(--amber); }
     <h2>What it doesn't do</h2>
     <ul class="not-list">
       <li><strong>No accounts or logins.</strong> It never asks for a password or signs in to anything.</li>
-      <li><strong>No telemetry.</strong> The only network requests are each launcher's public update endpoint (e.g. GOG, GitHub, Modrinth) and a signed self-update check for LaunchPilot. Nothing about you or your library is sent.</li>
+      <li><strong>No telemetry, no analytics.</strong> But not zero network: to look up versions, the ids of your installed GOG games go to GOG, and the ids of mods in Modrinth-pack PrismLauncher instances (with Minecraft version and loader) go to Modrinth, on every refresh. GitHub is asked for the latest PrismLauncher and LaunchPilot releases. <a href="https://github.com/vxkShelby/Launch-Pilot/blob/main/PRIVACY.md">Every request is listed in PRIVACY.md</a>.</li>
+      <li><strong>No unverified self-updates.</strong> Updates are signed (minisign) and checked before install, and only installed when you click. The installer itself is not Authenticode-signed, so Windows SmartScreen may warn on first download.</li>
       <li><strong>No guessing.</strong> Where a launcher exposes no local update info, the status is Unknown.</li>
-      <li><strong>No downloading games itself.</strong> Update opens the real launcher; the launcher does the download.</li>
+      <li><strong>No downloading games itself.</strong> Only Steam gets a per-game request; for the others, Update opens the launcher (GOG: the game's page) and you start the update there.</li>
       <li><strong>Windows only.</strong></li>
     </ul>
   </section>

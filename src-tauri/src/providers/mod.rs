@@ -159,15 +159,170 @@ pub fn uri_safe_id(id: &str) -> Result<&str, String> {
 /// `cwd`) as working directory — many games load assets relative to it and
 /// fail or exit when started from LaunchPilot's directory. Refuses anything
 /// that isn't an `.exe` (EA's `DisplayIcon` can point at an icon file).
+///
+/// Elevation: `CreateProcess` cannot start an exe whose manifest requires
+/// administrator rights (OS error 740). In that case the same exe is handed
+/// to `ShellExecuteW` with the plain "open" verb — exactly what an Explorer
+/// double-click does: Windows shows its own UAC consent prompt and the user
+/// decides. Never the "runas" verb, and nothing is elevated without that
+/// prompt. A declined prompt comes back as a readable error.
 pub fn spawn_exe(path: &std::path::Path, cwd: Option<&std::path::Path>) -> Result<(), String> {
     if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("exe")) != Some(true) {
         return Err(format!("not an executable: {}", path.display()));
     }
+    let dir = cwd.or_else(|| path.parent()).filter(|d| d.is_dir());
     let mut command = std::process::Command::new(path);
-    if let Some(dir) = cwd.or_else(|| path.parent()).filter(|d| d.is_dir()) {
+    if let Some(dir) = dir {
         command.current_dir(dir);
     }
-    command.spawn().map(|_| ()).map_err(|e| e.to_string())
+    match command.spawn() {
+        Ok(_) => Ok(()),
+        Err(e) if e.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED) => {
+            shell_execute(&path.to_string_lossy(), dir).map_err(|err| format!("{} requires administrator rights: {err}", path.display()))
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// winerror.h ERROR_ELEVATION_REQUIRED.
+const ERROR_ELEVATION_REQUIRED: i32 = 740;
+
+/// Opens a launcher protocol URI (`steam://validate/730`, `uplay://`, ...)
+/// with `ShellExecuteW` directly — no `powershell.exe`/`explorer.exe`
+/// child, so it works where PowerShell is blocked by policy and does not
+/// wait for a script host. Only URIs made of `[A-Za-z0-9:/._-]` with a
+/// scheme are accepted; callers still validate ids with `uri_safe_id`.
+pub fn open_uri(uri: &str) -> Result<(), String> {
+    let has_scheme = uri.split_once("://").is_some_and(|(s, _)| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric()));
+    let clean = uri.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '.' | '_' | '-'));
+    if !has_scheme || !clean {
+        return Err(format!("refusing to open malformed URI: {uri:?}"));
+    }
+    shell_execute(uri, None).map_err(|e| format!("could not open {uri}: {e}"))
+}
+
+/// `ShellExecuteW(NULL, "open", target, NULL, dir, SW_SHOWNORMAL)`.
+#[cfg(windows)]
+fn shell_execute(target: &str, dir: Option<&std::path::Path>) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |s: &std::ffi::OsStr| -> Vec<u16> { s.encode_wide().chain(std::iter::once(0)).collect() };
+    let verb = wide("open".as_ref());
+    let file = wide(target.as_ref());
+    let dir_w = dir.map(|d| wide(d.as_os_str()));
+    // ShellExecute may hand off to shell extensions, which need COM on this
+    // (pool) thread — Microsoft's ShellExecuteW remarks.
+    let _com = ComGuard::init();
+    // SAFETY: all strings are NUL-terminated UTF-16 that outlive the call;
+    // null hwnd/parameters/directory are documented as allowed.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            dir_w.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = result as isize;
+    if code > 32 {
+        Ok(())
+    } else {
+        Err(shell_execute_error(code))
+    }
+}
+
+#[cfg(not(windows))]
+fn shell_execute(_target: &str, _dir: Option<&std::path::Path>) -> Result<(), String> {
+    Err("not supported on this platform".to_string())
+}
+
+/// ShellExecute return codes <= 32 (shellapi.h / winerror.h) as text.
+fn shell_execute_error(code: isize) -> String {
+    match code {
+        0 | 8 => "out of memory or resources".to_string(),
+        2 => "file not found".to_string(),
+        3 => "path not found".to_string(),
+        5 => "access denied (or the administrator prompt was declined)".to_string(),
+        11 => "invalid executable".to_string(),
+        26 => "sharing violation".to_string(),
+        27 => "file association incomplete".to_string(),
+        28..=30 => "the handling application did not respond".to_string(),
+        31 => "no application is registered for this link (is the launcher installed?)".to_string(),
+        32 => "DLL not found".to_string(),
+        other => format!("ShellExecute error {other}"),
+    }
+}
+
+/// RAII COM initialisation for the current thread (apartment-threaded, the
+/// model the shell APIs expect). Only uninitialises if this call actually
+/// added a reference (`S_OK`/`S_FALSE`); an already-initialised thread in a
+/// different mode (`RPC_E_CHANGED_MODE`) is left alone.
+#[cfg(windows)]
+pub(crate) struct ComGuard(bool);
+
+#[cfg(windows)]
+impl ComGuard {
+    pub(crate) fn init() -> Self {
+        use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+        // SAFETY: plain FFI call with a null reserved pointer, as documented.
+        let hr = unsafe { CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32) };
+        ComGuard(hr >= 0)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: balances the successful CoInitializeEx in `init`.
+            unsafe { windows_sys::Win32::System::Com::CoUninitialize() };
+        }
+    }
+}
+
+/// Runs a console child with no window, collects stdout, and gives up after
+/// `timeout`: the child is killed and `None` returned (callers report
+/// Unknown). Also `None` if it cannot start or exits non-zero. Used for every
+/// PowerShell query, which otherwise can hang for good (e.g. a stuck WMI
+/// service under `Get-CimInstance`).
+pub fn run_with_timeout(mut command: std::process::Command, timeout: std::time::Duration) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().ok()?;
+    // Read on a thread so a chatty child can never block on a full pipe.
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = stdout.read_to_string(&mut s);
+        s
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let out = reader.join().ok()?;
+                return status.success().then_some(out);
+            }
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(25)),
+            _ => {
+                // Timed out (or try_wait failed): kill our own child and reap it.
+                // The reader thread ends once the pipe closes; it is not joined.
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
 }
 
 /// Windows PowerShell 5.1 by absolute path (`%SystemRoot%\System32\
@@ -183,6 +338,15 @@ pub fn powershell_exe() -> std::path::PathBuf {
 /// redirector times out), CD/DVD, and letters with no drive.
 pub fn scannable_drive_letters() -> Vec<char> {
     ('C'..='Z').filter(|d| drive_is_scannable(*d)).collect()
+}
+
+/// True for an absolute `X:\...` / `X:/...` path on a fixed/removable/RAM
+/// drive. UNC (`\\host\share`), device (`\\?\`), relative and network-drive
+/// paths are false, so a path read from a file never triggers an SMB connect.
+pub fn is_local_drive_path(path: &str) -> bool {
+    let b = path.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
+        && drive_is_scannable(b[0].to_ascii_uppercase() as char)
 }
 
 #[cfg(windows)]
@@ -405,6 +569,40 @@ mod tests {
     fn spawn_exe_refuses_non_exe_targets() {
         let err = spawn_exe(std::path::Path::new("C:\\x\\game.ico"), None).unwrap_err();
         assert!(err.contains("not an executable"), "{err}");
+    }
+
+    #[test]
+    fn open_uri_rejects_malformed_targets_before_shell_execute() {
+        for bad in ["", "steam", "C:\\x\\a.exe", "://x", "steam://a b", "steam://x?y=1", "steam://x&calc", "st eam://x", "file://..\\x"] {
+            assert!(super::open_uri(bad).unwrap_err().contains("malformed"), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn shell_execute_errors_are_readable() {
+        assert!(super::shell_execute_error(31).contains("no application is registered"));
+        assert!(super::shell_execute_error(5).contains("declined"));
+        assert_eq!(super::shell_execute_error(99), "ShellExecute error 99");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn run_with_timeout_returns_output_of_a_quick_command() {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "echo hello"]);
+        let out = super::run_with_timeout(c, std::time::Duration::from_secs(10));
+        assert_eq!(out.as_deref().map(str::trim), Some("hello"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn run_with_timeout_kills_a_hung_command() {
+        // ~30 s of pings; must be cut off after 300 ms and killed.
+        let mut c = std::process::Command::new("ping");
+        c.args(["-n", "30", "127.0.0.1"]);
+        let started = std::time::Instant::now();
+        assert_eq!(super::run_with_timeout(c, std::time::Duration::from_millis(300)), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]

@@ -28,8 +28,8 @@ Rules for every shot:
 ## 2. Unknown instead of guessing
 
 - State: close crop (about 900x500 of the window, scaled up to fill the canvas) of one or two launcher sections showing
-  a mix of Up to date and Unknown rows. Ubisoft Connect and Riot Client are the launchers that always report Unknown
-  by design, so use one of them next to Steam or GOG.
+  a mix of Up to date and Unknown rows. Ubisoft Connect and Age of the Ring always report Unknown by design, so use
+  one of them next to Steam or GOG. (Riot shows no game list at all; do not use it here.)
 - Steps: expand those sections, scroll so both are in view, capture and crop. Do not crop out the status labels.
 - Caption: "If a launcher doesn't expose update info, we say Unknown. We don't guess."
 
@@ -48,7 +48,7 @@ Rules for every shot:
   README text, in the app palette: Game list / Update status / Launch button / Update button, one row per launcher.
   Source: `docs/ph/truth-table.html`; if a provider changes, update the HTML and re-render.
 - Status wording must stay as in README: Steam, GOG, Wargaming, Prism = update status; Epic, EA, Battle.net = live
-  "Updating"; Ubisoft, Riot, Age of the Ring = Unknown.
+  "Updating"; Ubisoft, Age of the Ring = Unknown; Riot, Rockstar = no game list, no status.
 - Caption: "What it can see per launcher. The gaps are real, and we show them."
 
 ## 5. Privacy frame
@@ -56,7 +56,9 @@ Rules for every shot:
 - State: the first-run welcome dialog as shipped. It only shows once per profile (localStorage key `lp.onboardingSeen`).
 - Steps: from a clean state, clear that key (or use a fresh Windows user / WebView profile), start the release build,
   capture while the dialog is up over the dashboard.
-- Caption: "No accounts. No telemetry. Everything is read locally."
+- Caption: "No accounts. No telemetry. No analytics."
+  Do NOT say "everything is read locally" or "nothing leaves your PC": installed GOG game ids and Modrinth mod ids
+  are sent to GOG / Modrinth (see PRIVACY.md). The shipped dialog text must also say this before this shot is taken.
 - Do not add an installer size to this frame unless re-measured on the shipping release (the v0.8.3 installer was
   2,445,734 bytes, about 2.3 MB; re-check for the release you ship).
 
@@ -65,7 +67,8 @@ Rules for every shot:
 - Recommended size 1270x760 if a video is uploaded; keep the GIF under Product Hunt's upload limit (check the guide).
 - State: library with at least one real pending update.
 - Steps: (1) start the app and show launcher sections loading in one by one; (2) all sections settle; (3) click Update
-  on one game; (4) the launcher (e.g. Steam) opens on that game; (5) stop. If the end state isn't what the app
+  on one Steam game; (4) Steam starts validating that game (`steam://validate`); (5) stop. Only Steam gets a per-game
+  request; for other launchers Update only opens the launcher, so do not imply otherwise. If the end state isn't what the app
   actually does at that moment, trim the clip instead of staging it.
 - Caption (on the first frame / description): "Launch, see what needs updating, click Update."
 
@@ -82,9 +85,12 @@ Rules for every shot:
 - Logo: `docs/logo.png` resized to 240x240 (confirm it is square and under 2 MB).
 - First-comment / tagline text must match README claims. Do not state numbers of users, downloads or supported games
   unless read from the live release page at the time of posting.
-- Replace `docs/screenshot.png` (used by the landing page and README) with shot 1 once captured; the current file is
-  older than v0.8.3. If the new image dimensions differ from 1116x759, update the `width`/`height` attributes on the
-  `<img>` in `docs/index.html`.
+- **Retake every screenshot after each release that changes UI text**, from the installed release build.
+  `docs/screenshot.png` (landing page + README) and all `docs/ph/*.png` currently show v0.9.0 (header reads
+  "LaunchPilot v0.9.0") and pre-0.9.2 wording (e.g. the old "nothing about your library ever leaves this machine"
+  onboarding line in shot 05, Riot listed with games in shot 03). Retake them after the 0.9.2 release, and re-render
+  `03-truth-table.png` from `docs/ph/truth-table.html`. If image dimensions change, update the `width`/`height`
+  attributes on the `<img>` in `docs/index.html`.
 
 ## Capture log (v0.9.0 working tree, `tauri dev` debug build, real library on this PC)
 

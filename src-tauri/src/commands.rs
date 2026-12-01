@@ -70,7 +70,7 @@ fn extract_icon_data_uri(path: &std::path::Path) -> Option<String> {
     // docs for it say so). These calls now run on pool threads, not the main
     // UI thread that Tauri/WebView2 already set up as an STA, so init here
     // and pair it with CoUninitialize when the guard drops.
-    let _com = ComGuard::init();
+    let _com = crate::providers::ComGuard::init();
 
     unsafe {
         let mut info: SHFILEINFOW = std::mem::zeroed();
@@ -156,33 +156,6 @@ fn extract_icon_data_uri(path: &std::path::Path) -> Option<String> {
 #[cfg(not(windows))]
 fn extract_icon_data_uri(_path: &std::path::Path) -> Option<String> {
     None
-}
-
-/// RAII COM initialisation for the current thread (apartment-threaded, the
-/// model the shell icon APIs expect). Only uninitialises if this call
-/// actually added a reference (`S_OK`/`S_FALSE`); an already-initialised
-/// thread in a different mode (`RPC_E_CHANGED_MODE`) is left alone.
-#[cfg(windows)]
-struct ComGuard(bool);
-
-#[cfg(windows)]
-impl ComGuard {
-    fn init() -> Self {
-        use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
-        // SAFETY: plain FFI call with a null reserved pointer, as documented.
-        let hr = unsafe { CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32) };
-        ComGuard(hr >= 0)
-    }
-}
-
-#[cfg(windows)]
-impl Drop for ComGuard {
-    fn drop(&mut self) {
-        if self.0 {
-            // SAFETY: balances the successful CoInitializeEx in `init`.
-            unsafe { windows_sys::Win32::System::Com::CoUninitialize() };
-        }
-    }
 }
 
 #[tauri::command]

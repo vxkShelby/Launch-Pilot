@@ -48,9 +48,29 @@ struct BuildsResponse {
     items: Vec<BuildItem>,
 }
 
+/// Fields of one builds-endpoint item. Real response for product 1207658762
+/// (fetched 2026-11-30): `{"total_count":3,"count":2,"has_private_branches":
+/// true,"items":[{"build_id":"51034416826149239","branch":null,"public":true,
+/// "version_name":"1.16",...},...]}` — `branch` is `null` for the default
+/// branch; `total_count` > `count` with `has_private_branches` shows other
+/// branches exist but are not listed. A named branch (beta) is never the
+/// update target for a default-branch install.
 #[derive(Deserialize)]
 struct BuildItem {
     build_id: String,
+    #[serde(default)]
+    branch: Option<String>,
+    #[serde(default = "default_true")]
+    public: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Newest default-branch, public build id (items are newest-first).
+fn latest_default_branch_build(resp: BuildsResponse) -> Option<String> {
+    resp.items.into_iter().find(|b| b.branch.is_none() && b.public).map(|b| b.build_id)
 }
 
 /// At most this many build lookups in flight at once. They all go to one
@@ -71,11 +91,16 @@ fn valid_install_date(s: &str) -> Option<String> {
 }
 
 impl GogProvider {
+    /// OUTBOUND REQUEST. Sends: one HTTPS GET to content-system.gog.com per
+    /// installed GOG game, on every refresh, with that game's public GOG
+    /// product id in the URL path (plus, as with any request, the user's IP
+    /// address and reqwest's default headers). No account, cookie, token,
+    /// machine id or other local data is sent.
     fn latest_build_id(client: &reqwest::blocking::Client, product_id: &str) -> Option<String> {
         super::uri_safe_id(product_id).ok()?; // id goes into the URL path
         let url = format!("https://content-system.gog.com/products/{product_id}/os/windows/builds?generation=2");
         let resp: BuildsResponse = client.get(url).send().ok()?.json().ok()?;
-        resp.items.into_iter().next().map(|b| b.build_id)
+        latest_default_branch_build(resp)
     }
 }
 
@@ -150,6 +175,7 @@ impl LauncherProvider for GogProvider {
         // rather than a thread and a fresh client per game.
         let client = reqwest::blocking::Client::builder()
             .timeout(std::time::Duration::from_secs(4))
+            .connect_timeout(std::time::Duration::from_secs(2))
             .build()
             .ok();
         let mut latest: Vec<Option<String>> = Vec::with_capacity(entries.len());
@@ -217,7 +243,7 @@ impl LauncherProvider for GogProvider {
             return super::spawn_exe(&exe, None);
         }
         let id = super::uri_safe_id(game_id)?;
-        open::that(format!("goggalaxy://openGameView/{id}")).map_err(|e| e.to_string())
+        super::open_uri(&format!("goggalaxy://openGameView/{id}"))
     }
 
     // GOG's own per-game registry entry has a real, exact `exe` value
@@ -289,6 +315,31 @@ mod tests {
     #[test]
     fn both_missing_is_unknown() {
         assert_eq!(derive_status(None, None), UpdateStatus::Unknown);
+    }
+
+    fn builds(json: &str) -> BuildsResponse {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn real_response_shape_picks_newest_default_branch_build() {
+        // Trimmed real response for product 1207658762.
+        let real = r#"{"total_count":3,"count":2,"items":[
+            {"build_id":"51034416826149239","product_id":"1207658762","os":"windows","branch":null,"version_name":"1.16","tags":["csb_10_3_0_w_2"],"public":true,"date_published":"2018-03-13T12:35:59+0000","generation":2},
+            {"build_id":"1411","product_id":"1207658762","os":"windows","branch":null,"version_name":"","tags":[],"public":true,"date_published":"2015-01-04T23:27:17+0000","generation":1,"legacy_build_id":26785637}],
+            "has_private_branches":true}"#;
+        assert_eq!(latest_default_branch_build(builds(real)), Some("51034416826149239".to_string()));
+    }
+
+    #[test]
+    fn newer_beta_branch_build_is_not_the_update_target() {
+        // Same shape with a newer item on a named branch in front.
+        let json = r#"{"items":[
+            {"build_id":"999","branch":"beta","public":true},
+            {"build_id":"500","branch":null,"public":false},
+            {"build_id":"100","branch":null,"public":true}]}"#;
+        assert_eq!(latest_default_branch_build(builds(json)), Some("100".to_string()));
+        assert_eq!(latest_default_branch_build(builds(r#"{"items":[{"build_id":"9","branch":"beta"}]}"#)), None);
     }
 
     #[test]

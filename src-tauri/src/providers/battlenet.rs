@@ -171,11 +171,7 @@ impl LauncherProvider for BattleNetProvider {
                 if uid == "battle.net" || uid.is_empty() {
                     continue;
                 }
-                let name = KNOWN_PRODUCTS
-                    .iter()
-                    .find(|(id, _)| *id == uid)
-                    .map(|(_, n)| n.to_string())
-                    .unwrap_or_else(|| uid.to_string());
+                let name = product_name(uid, entry.get_value::<String, _>("DisplayName").ok());
                 let version: Option<String> = entry.get_value("DisplayVersion").ok();
 
                 games.push(Game {
@@ -215,13 +211,31 @@ impl LauncherProvider for BattleNetProvider {
     }
 
     fn trigger_update(&self, _game_id: &str) -> Result<(), String> {
-        open::that("battlenet://").map_err(|e| e.to_string())
+        super::open_uri("battlenet://")
     }
+}
+
+/// Known product table, then the uninstall key's own `DisplayName` (present
+/// on the reference machine's StarCraft II entry), then the raw uid.
+fn product_name(uid: &str, display_name: Option<String>) -> String {
+    KNOWN_PRODUCTS
+        .iter()
+        .find(|(id, _)| *id == uid)
+        .map(|(_, n)| n.to_string())
+        .or_else(|| display_name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()))
+        .unwrap_or_else(|| uid.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_uid_uses_display_name_before_raw_uid() {
+        assert_eq!(product_name("zz_new", Some("New Game".into())), "New Game");
+        assert_eq!(product_name("zz_new", Some("  ".into())), "zz_new");
+        assert_eq!(product_name("zz_new", None), "zz_new");
+    }
 
     // Line shape copied from this machine's real battle.net-*.log.
     fn line_op(op: &str, status: &str, uid: &str) -> String {

@@ -63,9 +63,9 @@
   --font-ui: "IBM Plex Sans", "Segoe UI", Avenir, Helvetica, Arial, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
 
-  /* Two text sizes: caption 12px, body 14px. */
-  --fs-cap: 12px;
-  --fs-body: 14px;
+  /* Two text sizes: caption 12px, body 14px at 100% (rem, so zoom scales them). */
+  --fs-cap: 0.8572rem;
+  --fs-body: 1rem;
   --radius-control: 4px;
   --radius-overlay: 8px;
   --status-w: 9rem;
@@ -91,7 +91,7 @@
   --led-on-glow: rgba(111, 191, 106, 0.55);
 
   font-family: var(--font-ui);
-  font-size: 14px;
+  font-size: 87.5%; /* 14px at the default 16px; follows the WebView's base size */
   line-height: 1.5;
   color: var(--ink);
   background-color: var(--bg-0);
@@ -215,6 +215,7 @@ select:focus-visible {
 .topbar {
   flex-shrink: 0;
   display: flex;
+  flex-wrap: wrap; /* large text: controls move to a second line instead of being clipped */
   align-items: center;
   gap: 1.25rem;
   padding: 0.7rem 1.25rem;
@@ -244,7 +245,7 @@ select:focus-visible {
 }
 
 .stats {
-  flex: 1 1 auto;
+  flex: 1 1 8rem;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -262,6 +263,7 @@ select:focus-visible {
 .controls {
   margin-left: auto;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
   flex-shrink: 1;
@@ -1035,4 +1037,51 @@ kbd {
 
 #confirm-space:not(:empty) {
   margin: 0.25rem 0 0.75rem;
+}
+
+/* ------------------------------------------------------ text size (zoom)
+   Ctrl+Plus / Ctrl+Minus / Ctrl+0 set data-zoom on <html> (main.ts). */
+:root[data-zoom="110"] { font-size: calc(87.5% * 1.1); }
+:root[data-zoom="125"] { font-size: calc(87.5% * 1.25); }
+:root[data-zoom="150"] { font-size: calc(87.5% * 1.5); }
+:root[data-zoom="175"] { font-size: calc(87.5% * 1.75); }
+:root[data-zoom="200"] { font-size: calc(87.5% * 2); }
+
+/* Large text or a narrow viewport: actions go under the name instead of
+   squeezing it to nothing. Same rules twice (zoom attribute / width). */
+:root:is([data-zoom="150"], [data-zoom="175"], [data-zoom="200"]) .game-row {
+  grid-template-columns: auto minmax(0, 1fr);
+  row-gap: 0.2rem;
+}
+:root:is([data-zoom="150"], [data-zoom="175"], [data-zoom="200"]) .row-actions {
+  grid-column: 1 / -1;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+:root:is([data-zoom="150"], [data-zoom="175"], [data-zoom="200"]) :is(.row-sub, .row-msg) {
+  grid-column: 1 / -1;
+}
+:root:is([data-zoom="150"], [data-zoom="175"], [data-zoom="200"]) .hint {
+  display: none;
+}
+@media (max-width: 560px) {
+  .game-row {
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: 0.2rem;
+  }
+  .row-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+  .row-sub,
+  .row-msg {
+    grid-column: 1 / -1;
+  }
+}
+
+/* An ignored update stays listed (with Restore); its label says "(ignored)".
+   No opacity: that would push the dim text under AA contrast. */
+.game-row-ignored .status {
+  font-style: italic;
 }

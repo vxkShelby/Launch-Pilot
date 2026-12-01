@@ -79,7 +79,14 @@ pub fn run() {
                 shell::show_main(app);
             }
         }))
-        .plugin(tauri_plugin_opener::init())
+        // OUTBOUND REQUEST (started by the frontend's update check). Sends:
+        // an HTTPS GET for the `latest.json` endpoint in tauri.conf.json
+        // (github.com/.../releases/latest/download/latest.json), and only on
+        // "Install & restart" a GET for the installer URL listed in it.
+        // Headers: User-Agent "tauri-plugin-updater/<plugin version>" and an
+        // Accept header (plugin source, updater.rs). The endpoint URL has no
+        // {{current_version}}/{{target}}/{{arch}} placeholders, so nothing
+        // else is added. No library, game or account data is sent.
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())

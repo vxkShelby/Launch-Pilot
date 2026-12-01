@@ -16,6 +16,16 @@ dist-ssr
 src-tauri/*.key
 src-tauri/target
 
+# Secrets anywhere in the tree (private keys, certificates, env files).
+# *.key does not match the public half (*.key.pub), which stays committable.
+*.key
+*.pem
+.env
+.env.*
+
+# Local review notes, build logs and scratch screenshots; never shipped.
+.research/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
@@ -26,3 +36,6 @@ src-tauri/target
 *.njsproj
 *.sln
 *.sw?
+
+# Claude Code session lock
+.claude/scheduled_tasks.lock

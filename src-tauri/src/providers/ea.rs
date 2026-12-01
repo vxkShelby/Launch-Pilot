@@ -179,7 +179,7 @@ impl LauncherProvider for EaProvider {
     }
 
     fn trigger_update(&self, _game_id: &str) -> Result<(), String> {
-        open::that("origin2://").map_err(|e| e.to_string())
+        super::open_uri("origin2://")
     }
 
     // Real, exact per-game icon: the same uninstall registry entries this
@@ -201,12 +201,7 @@ impl LauncherProvider for EaProvider {
                     continue;
                 };
                 let icon: String = entry.get_value("DisplayIcon").ok()?;
-                let trimmed = icon.trim_matches('"');
-                let path = match trimmed.rsplit_once(',') {
-                    Some((p, index)) if index.trim().parse::<i32>().is_ok() => p,
-                    _ => trimmed,
-                };
-                return Some(std::path::PathBuf::from(path));
+                return Some(std::path::PathBuf::from(display_icon_path(&icon)));
             }
         }
         None
@@ -227,9 +222,29 @@ impl LauncherProvider for EaProvider {
     }
 }
 
+/// `DisplayIcon` -> file path: drop a trailing `,<icon index>` first, then
+/// surrounding quotes, so `"X:\g\game.exe",0` works as well as the quoted
+/// and bare forms seen on the reference machine.
+fn display_icon_path(icon: &str) -> &str {
+    let icon = icon.trim();
+    let path = match icon.rsplit_once(',') {
+        Some((p, index)) if index.trim().parse::<i32>().is_ok() => p,
+        _ => icon,
+    };
+    path.trim().trim_matches('"')
+}
+
 #[cfg(test)]
 mod tests {
-    use super::estimated_size_bytes;
+    use super::{display_icon_path, estimated_size_bytes};
+
+    #[test]
+    fn display_icon_quoted_and_or_indexed() {
+        assert_eq!(display_icon_path("\"X:\\g\\game.exe\",0"), "X:\\g\\game.exe");
+        assert_eq!(display_icon_path("\"X:\\Origin\\Battlefield 6\\bf6.exe\""), "X:\\Origin\\Battlefield 6\\bf6.exe");
+        assert_eq!(display_icon_path("X:\\g\\game.exe,-101"), "X:\\g\\game.exe");
+        assert_eq!(display_icon_path("X:\\g,h\\game.exe"), "X:\\g,h\\game.exe");
+    }
 
     #[test]
     fn estimated_size_kb_converts_to_bytes_and_zero_is_unknown() {

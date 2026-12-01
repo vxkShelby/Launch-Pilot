@@ -13,7 +13,7 @@
     <header class="topbar">
       <div class="brand">
         <h1>LaunchPilot</h1>
-        <span class="version muted">v0.9.1</span>
+        <span class="version muted">v0.9.2</span>
       </div>
       <div id="stats" class="stats muted"></div>
       <div class="controls">
@@ -58,10 +58,11 @@
     <main class="container" id="container">
       <div id="banner-area">
         <div id="update-banner" class="banner" hidden>
-          <span id="update-status" role="status" aria-live="polite"></span>
+          <span id="update-status"></span>
           <button id="update-install-btn" hidden>Install &amp; restart</button>
         </div>
-        <p id="action-status" class="banner banner-quiet" role="status" aria-live="polite" hidden></p>
+        <!-- Text here is also spoken through #sr-status (a hidden region may not be announced). -->
+        <p id="action-status" class="banner banner-quiet" hidden></p>
       </div>
       <div id="game-list" aria-busy="true"><p class="muted empty-state" id="initial-loading">Loading games&hellip;</p></div>
       <p id="empty-state" class="muted empty-state" hidden></p>
@@ -73,7 +74,7 @@
 
     <footer class="statusbar">
       <span id="last-checked" class="muted"></span>
-      <span class="hint muted">Ctrl+F filter &middot; F5 refresh &middot; Esc close</span>
+      <span class="hint muted">Ctrl+F filter &middot; F5 refresh &middot; Ctrl+/- text size &middot; Esc close</span>
     </footer>
 
     <!-- Screen-reader-only live region: announces a refresh once, not once per launcher. -->
@@ -83,8 +84,12 @@
       <div class="dialog-card">
         <h2 id="onboarding-title">Welcome to LaunchPilot</h2>
         <p class="onboarding-intro">
-          LaunchPilot reads what your installed launchers already know, locally — no accounts, no
-          telemetry, nothing about your library ever leaves this machine.
+          LaunchPilot reads what your installed launchers already know from files on this PC. No
+          accounts, no telemetry, no analytics. It goes online only to check GitHub for its own updates
+          (and PrismLauncher's latest release, if you use it), to ask GOG for the latest build of your
+          installed GOG games (by product id), and to ask Modrinth about the mods in your PrismLauncher
+          instances (by project id, Minecraft version and loader). Game names, folder paths and anything
+          identifying you are not sent; those services see your IP address, as with any web request.
         </p>
         <ul class="onboarding-legend">
           <li><span class="status status-up_to_date">Up to date</span> No update pending.</li>
@@ -92,7 +97,8 @@
           <li><span class="status status-updating">Updating…</span> Install is in progress.</li>
           <li>
             <span class="status status-unknown">Unknown</span>
-            This launcher doesn't expose real update info, so LaunchPilot won't guess.
+            No reliable update info: the launcher doesn't expose it, or the online check failed.
+            LaunchPilot won't guess.
           </li>
           <li>
             <span class="running-dot running-dot-on"></span><span class="running-dot running-dot-off"></span>
@@ -101,8 +107,8 @@
         </ul>
         <p class="onboarding-intro">
           Fields a launcher doesn't provide (size, last played, build) are left out, never guessed.
-          Use Ignore on a pending update to leave it out of the counts and Update all; restore it in
-          Settings. A tray icon, new-update notifications and Start with Windows are also in
+          Use Ignore on a pending update to leave that update out of the counts, notifications and
+          Update all; it stays listed with a Restore button. A tray icon, new-update notifications and Start with Windows are also in
           Settings; all three are off until you turn them on.
         </p>
         <form method="dialog" class="dialog-actions">
@@ -134,8 +140,8 @@
         <section class="settings-section" aria-labelledby="background-title">
           <h3 id="background-title">Background</h3>
           <p class="muted settings-note">
-            All off by default. Nothing is sent anywhere: notifications are local Windows toasts and these
-            choices are stored on this PC only.
+            All off by default. These options send nothing anywhere: notifications are local Windows toasts
+            and these choices are stored on this PC only.
           </p>
           <label class="settings-check">
             <input type="checkbox" id="opt-tray" />
@@ -157,14 +163,32 @@
         </section>
         <section class="settings-section" aria-labelledby="ignored-title">
           <h3 id="ignored-title">Ignored updates</h3>
+          <p class="muted settings-note">
+            An ignore covers the update that was pending when you clicked it. It ends by itself when
+            LaunchPilot next sees the game up to date, updating, on a different installed build, or no
+            longer installed, so a later update shows up again.
+          </p>
           <p id="ignored-empty" class="muted settings-note">Nothing ignored.</p>
           <ul id="ignored-list" class="ignored-list"></ul>
+        </section>
+        <section class="settings-section" aria-labelledby="privacy-title">
+          <h3 id="privacy-title">Network and privacy</h3>
+          <p class="muted settings-note">
+            No accounts, no telemetry, no analytics. LaunchPilot makes only these requests: GitHub, to check
+            for and (when you click Install) download its own updates, and for PrismLauncher's latest
+            release if PrismLauncher is installed; GOG's public content API, with the product ids of your
+            installed GOG games, to read their latest build; Modrinth's public API, with the project ids of
+            the mods in your PrismLauncher instances plus their Minecraft version and loader, to check for
+            mod updates. Game names, folder paths and personal identifiers are not sent. Update and Open
+            buttons hand off to the launchers, which then go online on their own.
+          </p>
         </section>
         <section class="settings-section" aria-labelledby="shortcuts-title">
           <h3 id="shortcuts-title">Keyboard shortcuts</h3>
           <ul class="shortcut-list">
             <li><kbd>Ctrl</kbd>+<kbd>F</kbd> Focus the filter box</li>
             <li><kbd>F5</kbd> or <kbd>Ctrl</kbd>+<kbd>R</kbd> Refresh now</li>
+            <li><kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>Ctrl</kbd>+<kbd>-</kbd> / <kbd>Ctrl</kbd>+<kbd>0</kbd> Larger / smaller / normal text</li>
             <li><kbd>Esc</kbd> Close a dialog, or clear the filter</li>
           </ul>
         </section>
@@ -183,7 +207,8 @@
         <ul id="confirm-space" class="confirm-list"></ul>
         <p id="confirm-warn" class="settings-note confirm-warn" role="alert" hidden></p>
         <p class="muted settings-note">
-          LaunchPilot asks each launcher to start the update. What happens next is up to the launcher.
+          Only Steam takes a request for a specific game; other launchers are opened once and you start the
+          updates there. What happens next is up to each launcher.
         </p>
         <form method="dialog" class="dialog-actions">
           <button value="cancel">Cancel</button>

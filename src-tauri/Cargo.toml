@@ -1,6 +1,6 @@
 [package]
 name = "launchpilot"
-version = "0.9.1"
+version = "0.9.2"
 description = "Unified game-launcher update manager"
 authors = ["mmedv"]
 edition = "2021"
@@ -19,15 +19,17 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
-tauri-plugin-opener = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-autostart = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-open = "5"
 quick-xml = "0.42"
+# TLS roots: rustls with the bundled webpki roots only, so a root that lives
+# only in the Windows store (TLS-inspecting AV / corporate proxy) is not
+# trusted and GOG/GitHub/Modrinth checks fall back to Unknown. Known, not
+# changed here (review L11).
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 base64 = "0.22"
 

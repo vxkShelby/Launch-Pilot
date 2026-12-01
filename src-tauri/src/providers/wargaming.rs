@@ -1,19 +1,24 @@
 // Wargaming.net Game Center provider (World of Tanks, World of Warships,
 // World of Warplanes).
 //
-// Detection + game discovery: %ProgramData%\Wargaming.net\GameCenter\
-// preferences.xml — real, live-read XML (verified against a real World of
-// Tanks install on this machine) whose <games_manager><games><game>
-// <working_dir> entries list every game GameCenter manages, independent of
-// an earlier, wrong path (apps\<id>\ under the same ProgramData root, which
-// turned out to be empty and unrelated).
+// Install location: Game Center writes its own install folder as plain text
+// (no BOM, no newline) to %ProgramData%\Wargaming.net\GameCenter\data\
+// wgc_path.dat — verified on the reference machine, where it reads
+// "X:\Wargaming.net\GameCenter" and that folder holds wgc.exe and
+// preferences.xml. The ProgramData folder itself only has `apps\` and
+// `data\` there, so preferences.xml is NOT under ProgramData on that machine;
+// the old ProgramData location is kept only as a fallback.
 //
-// Update status: each game's own <working_dir>\game_info.xml has a real,
-// already-present "installed vs. available" comparison per component —
-// `<version name="client" installed="2.4.0.24018" available="2.4.0.24018"/>`
-// — verified live. This is a genuine local update-pending signal, better
-// than most other providers here: if any component's installed/available
-// differ, an update is available; otherwise up to date.
+// Game discovery: <install>\preferences.xml, whose
+// <games_manager><games><game><working_dir> entries list every game Game
+// Center manages (verified: one entry, "X:\World_of_Tanks_EU").
+//
+// Update status: each game's own <working_dir>\game_info.xml has an
+// "installed vs. available" pair per component under <part_versions> —
+// `<version name="client" installed="2.4.2.24136" available="2.4.2.24136"/>`
+// (verified live). Any differing pair = update available; every pair equal =
+// up to date. No pair read, or an XML error (e.g. the file read while Game
+// Center rewrites it) = Unknown, never "up to date".
 use super::{Game, LauncherProvider, UpdateStatus};
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -21,123 +26,157 @@ use std::path::PathBuf;
 
 pub struct WargamingProvider;
 
-impl WargamingProvider {
-    fn preferences_path(&self) -> Option<PathBuf> {
-        let program_data = std::env::var("ProgramData").ok()?;
-        Some(PathBuf::from(program_data).join("Wargaming.net\\GameCenter\\preferences.xml"))
+/// Contents of `wgc_path.dat` -> install dir. Tolerates a BOM, NULs and
+/// trailing whitespace; empty -> None.
+fn install_dir_from_dat(raw: &str) -> Option<PathBuf> {
+    let s = raw.trim_start_matches('\u{feff}').trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    (!s.is_empty()).then(|| PathBuf::from(s))
+}
+
+/// Text of one XML reference (`amp`, `#38`, ...) as a string.
+fn resolve_ref(name: &str) -> String {
+    quick_xml::escape::unescape(&format!("&{name};")).map(|c| c.into_owned()).unwrap_or_default()
+}
+
+/// `<games><game><working_dir>` texts from preferences.xml, entities decoded.
+fn parse_working_dirs(xml: &str) -> Vec<String> {
+    let mut reader = Reader::from_str(xml);
+    let mut dirs = Vec::new();
+    let mut in_games = false;
+    let mut current: Option<String> = None;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) if e.local_name().as_ref() == "games" => in_games = true,
+            Ok(Event::End(e)) if e.local_name().as_ref() == "games" => in_games = false,
+            Ok(Event::Start(e)) if in_games && e.local_name().as_ref() == "working_dir" => current = Some(String::new()),
+            Ok(Event::Text(t)) => {
+                if let Some(c) = current.as_mut() {
+                    c.push_str(&t);
+                }
+            }
+            Ok(Event::GeneralRef(r)) => {
+                if let Some(c) = current.as_mut() {
+                    c.push_str(&resolve_ref(&r));
+                }
+            }
+            Ok(Event::End(e)) if e.local_name().as_ref() == "working_dir" => {
+                if let Some(dir) = current.take().filter(|d| !d.trim().is_empty()) {
+                    dirs.push(dir.trim().to_string());
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    dirs
+}
+
+/// game_info.xml -> Game. Pure, so the Unknown-vs-UpToDate rule is testable.
+fn parse_game_info(xml: &str, working_dir: &str) -> Game {
+    let mut reader = Reader::from_str(xml);
+    let mut id = None;
+    let mut version_name = None;
+    let mut compared = 0usize;
+    let mut differs = false;
+    let mut clean_eof = false;
+    // Open elements; a file cut off mid-write ends at EOF with this > 0.
+    let mut depth = 0i32;
+    let mut current_tag: Option<String> = None;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                depth += 1;
+                current_tag = Some(e.local_name().as_ref().to_string());
+            }
+            Ok(Event::Text(t)) => match current_tag.as_deref() {
+                Some("id") => id = Some(t.trim().to_string()),
+                Some("version_name") => version_name = Some(t.trim().to_string()),
+                _ => {}
+            },
+            Ok(Event::Empty(e)) if e.local_name().as_ref() == "version" => {
+                let mut installed = None;
+                let mut available = None;
+                for attr in e.attributes().flatten() {
+                    match attr.key.as_ref() {
+                        "installed" => installed = Some(attr.value.into_owned()),
+                        "available" => available = Some(attr.value.into_owned()),
+                        _ => {}
+                    }
+                }
+                if let (Some(i), Some(a)) = (installed, available) {
+                    compared += 1;
+                    differs |= i != a;
+                }
+            }
+            Ok(Event::End(_)) => {
+                depth -= 1;
+                current_tag = None;
+            }
+            Ok(Event::Eof) => {
+                clean_eof = depth == 0;
+                break;
+            }
+            Err(_) => break,
+            _ => {}
+        }
     }
 
-    fn working_dirs(&self) -> Vec<String> {
-        let Some(path) = self.preferences_path() else {
-            return Vec::new();
-        };
-        let Ok(content) = std::fs::read_to_string(&path) else {
-            return Vec::new();
-        };
+    let status = if !clean_eof || compared == 0 {
+        UpdateStatus::Unknown
+    } else if differs {
+        UpdateStatus::UpdateAvailable
+    } else {
+        UpdateStatus::UpToDate
+    };
+    let folder_name = PathBuf::from(working_dir)
+        .file_name()
+        .and_then(|f| f.to_str())
+        .unwrap_or("game")
+        .replace('_', " ");
+    Game {
+        launcher: "wargaming",
+        id: id.filter(|s| !s.is_empty()).unwrap_or_else(|| folder_name.clone()),
+        name: folder_name,
+        installed_build: version_name.filter(|s| !s.is_empty()),
+        status,
+        ..Game::default()
+    }
+}
 
-        let mut reader = Reader::from_str(&content);
-        let mut dirs = Vec::new();
-        let mut in_games = false;
-        let mut in_working_dir = false;
-        let mut buf = Vec::new();
+impl WargamingProvider {
+    /// Game Center's install folder from `data\wgc_path.dat`.
+    fn install_dir() -> Option<PathBuf> {
+        let program_data = std::env::var("ProgramData").ok()?;
+        let dat = PathBuf::from(program_data).join("Wargaming.net\\GameCenter\\data\\wgc_path.dat");
+        install_dir_from_dat(&std::fs::read_to_string(dat).ok()?)
+    }
 
-        loop {
-            match reader.read_event_into(&mut buf) {
-                Ok(Event::Start(e)) if e.local_name().as_ref() == "games" => in_games = true,
-                Ok(Event::End(e)) if e.local_name().as_ref() == "games" => in_games = false,
-                Ok(Event::Start(e)) if in_games && e.local_name().as_ref() == "working_dir" => {
-                    in_working_dir = true;
-                }
-                Ok(Event::Text(t)) if in_working_dir => dirs.push(t.as_ref().to_string()),
-                Ok(Event::End(e)) if e.local_name().as_ref() == "working_dir" => in_working_dir = false,
-                Ok(Event::Eof) => break,
-                Err(_) => break,
-                _ => {}
-            }
-            buf.clear();
+    /// `<install>\preferences.xml`, else the older ProgramData location.
+    fn preferences_path() -> Option<PathBuf> {
+        if let Some(p) = Self::install_dir().map(|d| d.join("preferences.xml")).filter(|p| p.is_file()) {
+            return Some(p);
         }
-        dirs
+        let program_data = std::env::var("ProgramData").ok()?;
+        Some(PathBuf::from(program_data).join("Wargaming.net\\GameCenter\\preferences.xml")).filter(|p| p.is_file())
     }
 
     fn read_game_info(working_dir: &str) -> Option<Game> {
         let content = std::fs::read_to_string(PathBuf::from(working_dir).join("game_info.xml")).ok()?;
-        let mut reader = Reader::from_str(&content);
-        let mut buf = Vec::new();
-
-        let mut id = None;
-        let mut version_name = None;
-        let mut has_pending_update = false;
-        let mut current_tag: Option<String> = None;
-
-        loop {
-            match reader.read_event_into(&mut buf) {
-                Ok(Event::Start(e)) => current_tag = Some(e.local_name().as_ref().to_string()),
-                Ok(Event::Text(t)) => {
-                    if let Some(tag) = &current_tag {
-                        match tag.as_str() {
-                            "id" => id = Some(t.as_ref().to_string()),
-                            "version_name" => version_name = Some(t.as_ref().to_string()),
-                            _ => {}
-                        }
-                    }
-                }
-                Ok(Event::Empty(e)) if e.local_name().as_ref() == "version" => {
-                    let mut installed = None;
-                    let mut available = None;
-                    for attr in e.attributes().flatten() {
-                        match attr.key.as_ref() {
-                            "installed" => installed = Some(attr.value.into_owned()),
-                            "available" => available = Some(attr.value.into_owned()),
-                            _ => {}
-                        }
-                    }
-                    if let (Some(i), Some(a)) = (installed, available) {
-                        if i != a {
-                            has_pending_update = true;
-                        }
-                    }
-                }
-                Ok(Event::End(_)) => current_tag = None,
-                Ok(Event::Eof) => break,
-                Err(_) => break,
-                _ => {}
-            }
-            buf.clear();
-        }
-
-        let folder_name = PathBuf::from(working_dir)
-            .file_name()
-            .and_then(|f| f.to_str())
-            .unwrap_or("game")
-            .replace('_', " ");
-
-        Some(Game {
-            launcher: "wargaming",
-            id: id.unwrap_or_else(|| folder_name.clone()),
-            name: folder_name,
-            installed_build: version_name,
-            status: if has_pending_update { UpdateStatus::UpdateAvailable } else { UpdateStatus::UpToDate },
-            ..Game::default()
-        })
+        Some(parse_game_info(&content, working_dir))
     }
 
-    // Game Center's client (wgc.exe) has no registry footprint either
-    // (verified: no HKLM uninstall/App Paths entry exists for it on this
-    // machine) — its real location was only found by resolving this
-    // machine's own Desktop shortcut, which pointed at
-    // <drive>:\Wargaming.net\GameCenter\wgc.exe. Same disclosed heuristic
-    // as the Age of the Ring provider: scan drive letters for that path
-    // rather than hardcode this machine's drive letter.
+    /// `<install>\wgc.exe` from wgc_path.dat; without that file, the old
+    /// drive-letter scan for `<drive>:\Wargaming.net\GameCenter\wgc.exe`
+    /// (fixed/removable drives only).
     fn find_client_exe() -> Option<PathBuf> {
-        // Fixed/removable drives only: probing a mapped network drive whose
-        // server is down blocks until the redirector times out.
-        for drive in super::scannable_drive_letters() {
-            let candidate = PathBuf::from(format!("{drive}:\\Wargaming.net\\GameCenter\\wgc.exe"));
-            if candidate.exists() {
-                return Some(candidate);
-            }
+        if let Some(exe) = Self::install_dir().map(|d| d.join("wgc.exe")).filter(|p| p.is_file()) {
+            return Some(exe);
         }
-        None
+        super::scannable_drive_letters()
+            .into_iter()
+            .map(|drive| PathBuf::from(format!("{drive}:\\Wargaming.net\\GameCenter\\wgc.exe")))
+            .find(|p| p.exists())
     }
 }
 
@@ -151,11 +190,13 @@ impl LauncherProvider for WargamingProvider {
     }
 
     fn detect(&self) -> bool {
-        self.preferences_path().is_some_and(|p| p.exists())
+        Self::preferences_path().is_some()
     }
 
     fn list_games(&self) -> Result<Vec<Game>, String> {
-        Ok(self.working_dirs().iter().filter_map(|dir| Self::read_game_info(dir)).collect())
+        let path = Self::preferences_path().ok_or("Wargaming Game Center preferences.xml not found")?;
+        let content = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        Ok(parse_working_dirs(&content).iter().filter_map(|dir| Self::read_game_info(dir)).collect())
     }
 
     fn trigger_update(&self, _game_id: &str) -> Result<(), String> {
@@ -169,5 +210,92 @@ impl LauncherProvider for WargamingProvider {
 
     fn icon_source(&self) -> Option<PathBuf> {
         Self::find_client_exe()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Shape of the reference machine's preferences.xml `<games_manager>`
+    /// block (other sections and values trimmed; path made generic).
+    const PREFERENCES: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<protocol name="preferences" version="2.16"><application/>
+<games_manager><games><game><working_dir>D:\World_of_Tanks_EU</working_dir><auto_update>true</auto_update></game></games><game_update_interval>7200000</game_update_interval><current_game>D:\World_of_Tanks_EU</current_game><selectedGames><WOT>D:\World_of_Tanks_EU</WOT></selectedGames></games_manager></protocol>"#;
+
+    /// Shape of the reference machine's World of Tanks game_info.xml.
+    fn game_info(parts: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<protocol name="game_info" version="2.16" wgc_publisher_id="wargaming">
+    <game>
+        <id>WOT.EU.PRODUCTION</id>
+        <installed>true</installed>
+        <version_name>2.4.2.5524</version_name>
+        <update_urls><value>https://example.invalid/</value></update_urls>
+        <corrupt_parts/>
+        <part_versions>{parts}
+        </part_versions>
+        <parameters><value name="preinstall_balloon_shown">false</value></parameters>
+        <dlc/>
+    </game>
+</protocol>"#
+        )
+    }
+
+    const EQUAL_PARTS: &str = r#"
+            <version name="client" installed="2.4.2.24136" available="2.4.2.24136"/>
+            <version name="hdcontent" installed="2.4.2.24136" available="2.4.2.24136"/>
+            <version name="locale" installed="2.4.2.2665505" available="2.4.2.2665505"/>"#;
+
+    #[test]
+    fn wgc_path_dat_is_read_as_the_install_dir() {
+        assert_eq!(install_dir_from_dat("X:\\Wargaming.net\\GameCenter"), Some(PathBuf::from("X:\\Wargaming.net\\GameCenter")));
+        assert_eq!(install_dir_from_dat("\u{feff}C:\\WGC\r\n\0"), Some(PathBuf::from("C:\\WGC")));
+        assert_eq!(install_dir_from_dat("  \r\n"), None);
+    }
+
+    #[test]
+    fn preferences_working_dirs_come_only_from_games() {
+        assert_eq!(parse_working_dirs(PREFERENCES), vec!["D:\\World_of_Tanks_EU".to_string()]);
+    }
+
+    #[test]
+    fn working_dir_entities_are_decoded() {
+        let xml = "<games_manager><games><game><working_dir>D:\\Tanks &amp; Ships&#33;</working_dir></game></games></games_manager>";
+        assert_eq!(parse_working_dirs(xml), vec!["D:\\Tanks & Ships!".to_string()]);
+    }
+
+    #[test]
+    fn equal_pairs_are_up_to_date() {
+        let g = parse_game_info(&game_info(EQUAL_PARTS), "D:\\World_of_Tanks_EU");
+        assert_eq!(g.status, UpdateStatus::UpToDate);
+        assert_eq!(g.id, "WOT.EU.PRODUCTION");
+        assert_eq!(g.name, "World of Tanks EU");
+        assert_eq!(g.installed_build.as_deref(), Some("2.4.2.5524"));
+    }
+
+    #[test]
+    fn a_differing_pair_is_update_available() {
+        let parts = r#"<version name="client" installed="2.4.2.24136" available="2.5.0.100"/>"#;
+        assert_eq!(parse_game_info(&game_info(parts), "D:\\W").status, UpdateStatus::UpdateAvailable);
+    }
+
+    #[test]
+    fn no_version_pairs_is_unknown_not_up_to_date() {
+        assert_eq!(parse_game_info(&game_info(""), "D:\\W").status, UpdateStatus::Unknown);
+        // Pair with one attribute missing does not count as compared.
+        let half = r#"<version name="client" installed="1"/>"#;
+        assert_eq!(parse_game_info(&game_info(half), "D:\\W").status, UpdateStatus::Unknown);
+    }
+
+    #[test]
+    fn truncated_or_broken_xml_is_unknown() {
+        let full = game_info(EQUAL_PARTS);
+        // Cut mid-way through, as if read while Game Center rewrites it.
+        let cut = &full[..full.find("</part_versions>").unwrap()];
+        assert_eq!(parse_game_info(cut, "D:\\W").status, UpdateStatus::Unknown);
+        let broken = format!("{cut}<<<");
+        assert_eq!(parse_game_info(&broken, "D:\\W").status, UpdateStatus::Unknown);
     }
 }

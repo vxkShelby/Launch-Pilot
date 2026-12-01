@@ -1,0 +1,30 @@
+version: 2
+# Weekly, one grouped PR per ecosystem, so pinned action SHAs and lockfiles
+# get security bumps without a flood of single-package PRs.
+# Caution when merging: Tauri's npm packages (@tauri-apps/*) and crates
+# (tauri, tauri-plugin-*) must stay on matching minors (see commit 9ef7fd9);
+# cargo and npm PRs are separate, so merge them together.
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: cargo
+    directory: /src-tauri
+    schedule:
+      interval: weekly
+    groups:
+      cargo:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      npm:
+        patterns: ["*"]

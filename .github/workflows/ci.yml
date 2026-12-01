@@ -1,0 +1,55 @@
+name: ci
+
+# Runs the checks that release.yml runs, but before a tag exists, so a broken
+# build or test is caught on the branch instead of on a pushed release tag.
+# No secrets are used here.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+
+      # Shared with release.yml; sed strips the CRLF the Windows checkout adds.
+      - name: Verify version consistency
+        shell: bash
+        run: sed 's/\r$//' .github/scripts/check-version.sh | bash
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      # Also required by cargo test: generate_context! needs ../dist.
+      - name: Build frontend
+        run: npm run build
+
+      - name: Rust tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+      # cargo fmt --check is not run: the tree is not rustfmt-clean today
+      # (checked locally before this workflow was added). Add it after a
+      # one-time `cargo fmt` commit.

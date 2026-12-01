@@ -214,11 +214,14 @@ pub fn set_setting(app: AppHandle, key: String, value: bool) -> Result<SettingsV
             } else {
                 next.notify = value;
             }
+            // Only a tray created by THIS call may be undone on a failed save;
+            // one that already existed stays (in-memory `tray` is still true).
+            let created_tray = key == "tray" && value && !tray_exists(&app);
             if key == "tray" && value {
                 build_tray(&app).map_err(|e| format!("could not create the tray icon: {e}"))?;
             }
             if let Err(e) = save(&next) {
-                if key == "tray" && value {
+                if created_tray {
                     remove_tray(&app);
                 }
                 return Err(e);

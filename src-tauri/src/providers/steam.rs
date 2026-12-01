@@ -27,6 +27,16 @@ const STATE_UPDATE_REQUIRED: u64 = 2;
 const STATE_FULLY_INSTALLED: u64 = 4;
 const STATE_UPDATE_RUNNING: u64 = 1024;
 
+/// Steam appids that have an appmanifest but are not games, so they get no
+/// row, no Launch button and no place in the pending count. Only ids seen on
+/// the reference machine are listed (all 61 of its manifests were checked;
+/// manifests carry no app-type field to filter on generically):
+///   228980 "Steamworks Common Redistributables" (installdir "Steamworks
+///   Shared") — Steam's shared runtime installers (DirectX, VC++ ...).
+/// Proton / Steam Linux Runtime / SDK appids were not present locally and
+/// are deliberately not guessed here.
+const NON_GAME_APPIDS: &[&str] = &["228980"];
+
 /// Standalone so it can be unit-tested directly against raw StateFlags/
 /// buildid combinations without needing a real manifest file on disk — this
 /// exact decision has already shipped two real bugs (see file-top comment),
@@ -90,6 +100,9 @@ fn game_from_manifest(content: &str) -> Option<Game> {
     let state = root.get("AppState")?.as_block()?;
 
     let id = state.get("appid")?.as_str()?.to_string();
+    if NON_GAME_APPIDS.contains(&id.as_str()) {
+        return None;
+    }
     let name = state.get("name")?.as_str()?.to_string();
     let flags = num(state, "StateFlags").unwrap_or(0);
     let buildid = state.get("buildid").and_then(|v| v.as_str());
@@ -230,7 +243,7 @@ impl LauncherProvider for SteamProvider {
         // is Valve's own documented mechanism for re-verifying a game's
         // files, which re-downloads anything missing or out of date.
         let id = super::uri_safe_id(game_id)?;
-        open::that(format!("steam://validate/{id}")).map_err(|e| e.to_string())
+        super::open_uri(&format!("steam://validate/{id}"))
     }
 
     // steam://rungameid/<appid> is Valve's own documented protocol — the
@@ -245,10 +258,10 @@ impl LauncherProvider for SteamProvider {
     // rungameid hands the problem to Steam, which already knows how to
     // launch any of its games correctly — install-script/multi-exe games
     // included — so no InstallScripts guard is needed here anymore. Same
-    // `open` crate + protocol-URI pattern already used by trigger_update.
+    // `open_uri` (ShellExecuteW) protocol-URI pattern used by trigger_update.
     fn launch(&self, game_id: &str) -> Result<(), String> {
         let id = super::uri_safe_id(game_id)?;
-        open::that(format!("steam://rungameid/{id}")).map_err(|e| e.to_string())
+        super::open_uri(&format!("steam://rungameid/{id}"))
     }
 
     fn supports_launch(&self) -> bool {
@@ -311,6 +324,14 @@ mod tests {
         assert_eq!(g.status, UpdateStatus::UpdateAvailable);
         assert_eq!(g.update_bytes_total, None);
         assert_eq!(g.update_bytes_done, None);
+    }
+
+    #[test]
+    fn steamworks_redistributables_manifest_is_not_a_game() {
+        // Head of the reference machine's appmanifest_228980.acf.
+        let redist = "\"AppState\"\n{\n\t\"appid\"\t\t\"228980\"\n\t\"universe\"\t\t\"1\"\n\t\"name\"\t\t\"Steamworks Common Redistributables\"\n\t\"StateFlags\"\t\t\"4\"\n\t\"installdir\"\t\t\"Steamworks Shared\"\n\t\"buildid\"\t\t\"24098430\"\n\t\"TargetBuildID\"\t\t\"24098430\"\n}\n";
+        assert!(game_from_manifest(redist).is_none());
+        assert!(game_from_manifest(&manifest(4, 1, 1, 0, 0, 0, 0)).is_some());
     }
 
     #[test]

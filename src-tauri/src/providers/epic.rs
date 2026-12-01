@@ -75,7 +75,9 @@ impl EpicProvider {
     /// here since Epic's own bIsIncompleteInstall flag doesn't by itself
     /// distinguish "downloading right now" from "started once, now stalled."
     fn is_actively_staging(staging_location: &str) -> bool {
-        if staging_location.is_empty() {
+        // Read from a manifest file: only a local drive path is scanned, never
+        // a UNC/network location (which would open an SMB connection).
+        if !super::is_local_drive_path(staging_location) {
             return false;
         }
         let Ok(entries) = std::fs::read_dir(staging_location) else {
@@ -96,9 +98,18 @@ impl LauncherProvider for EpicProvider {
     }
 
     fn detect(&self) -> bool {
+        // Seen on one real install: the key lives in the 64-bit view
+        // (HKLM\SOFTWARE\Epic Games\EpicGamesLauncher) and the WOW6432Node one
+        // is absent. The old code checked only WOW6432Node, so that install
+        // showed "not found" despite 6 manifests. Other installs may differ,
+        // so both views are accepted.
         let hklm = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
-        hklm.open_subkey("SOFTWARE\\WOW6432Node\\Epic Games\\EpicGamesLauncher")
-            .is_ok()
+        [
+            "SOFTWARE\\Epic Games\\EpicGamesLauncher",
+            "SOFTWARE\\WOW6432Node\\Epic Games\\EpicGamesLauncher",
+        ]
+        .iter()
+        .any(|key| hklm.open_subkey(key).is_ok())
     }
 
     fn list_games(&self) -> Result<Vec<Game>, String> {
@@ -140,8 +151,7 @@ impl LauncherProvider for EpicProvider {
         Ok(games)
     }
 
-    // NOT verified locally — Epic Games Launcher isn't installed on this
-    // machine. CORROBORATED: its own installer registers the process as
+    // Process name not observed running here. CORROBORATED: its own installer registers the process as
     // "EpicGamesLauncher.exe" — the same name Epic uses in its own
     // launcher's window title and multiple third-party tools (e.g.
     // Legendary's Windows helper scripts) match against.
@@ -214,6 +224,21 @@ mod tests {
         );
         assert_eq!(exe_from_command("C:\\x\\a.exe %1"), Some(PathBuf::from("C:\\x\\a.exe")));
         assert_eq!(exe_from_command(""), None);
+    }
+
+    #[test]
+    fn unc_or_relative_staging_location_is_never_scanned() {
+        for bad in ["", "\\\\host\\share", "//host/share", "\\\\?\\C:\\x", "relative\\bps", "C:rel"] {
+            assert!(!EpicProvider::is_actively_staging(bad), "{bad:?}");
+            assert!(!crate::providers::is_local_drive_path(bad), "{bad:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn system_drive_path_counts_as_local() {
+        let sys = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+        assert!(crate::providers::is_local_drive_path(&format!("{sys}\\Windows")));
     }
 
     #[test]

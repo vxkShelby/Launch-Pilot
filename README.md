@@ -4,11 +4,12 @@
 
 # LaunchPilot
 
-**One dashboard for every game launcher on your PC.**
+**One dashboard for eleven game launchers on your PC.**
 
-See what needs updating across Steam, Epic, GOG, EA, Ubisoft Connect, Battle.net, Riot, PrismLauncher, Wargaming Game Center, and Age of the Ring — and trigger updates without opening ten different apps.
+See what needs updating across Steam, Epic, GOG, EA, Ubisoft Connect, Battle.net, Riot, PrismLauncher, Wargaming Game Center, Rockstar Games Launcher and Age of the Ring, and hand updates off to each launcher from one window.
 
 [![release](https://img.shields.io/github/v/release/vxkShelby/Launch-Pilot?label=release)](https://github.com/vxkShelby/Launch-Pilot/releases/latest)
+[![ci](https://github.com/vxkShelby/Launch-Pilot/actions/workflows/ci.yml/badge.svg)](https://github.com/vxkShelby/Launch-Pilot/actions/workflows/ci.yml)
 [![release workflow](https://github.com/vxkShelby/Launch-Pilot/actions/workflows/release.yml/badge.svg)](https://github.com/vxkShelby/Launch-Pilot/actions/workflows/release.yml)
 [![downloads](https://img.shields.io/github/downloads/vxkShelby/Launch-Pilot/total)](https://github.com/vxkShelby/Launch-Pilot/releases)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6)
@@ -21,20 +22,21 @@ See what needs updating across Steam, Epic, GOG, EA, Ubisoft Connect, Battle.net
 ## Why
 
 Every launcher has its own "check for updates" button, buried in its own window. LaunchPilot reads
-what each launcher already knows locally — no accounts, no passwords, no scraping — and puts it in
+what each launcher already knows locally (plus GOG's, Modrinth's and GitHub's public version APIs, see
+[Privacy](#privacy--support)) — no accounts, no passwords, no scraping — and puts it in
 one dense, dark dashboard. Nothing here is invented: if a launcher doesn't expose a real way to know
 whether an update is pending, LaunchPilot says **Unknown** instead of guessing.
 
 ## What it does
 
-- Lists installed games per launcher, each in its own collapsible section, with the launcher's and each game's real local icon.
+- Lists installed games per launcher, each in its own collapsible section, with local icons where one can be found (see below).
 - Shows a status per game: **Up to date**, **Update available**, **Updating…**, or **Unknown**.
-- **Update** button on games with an update available, and **Update all (N)** to trigger every pending one in sequence. Update opens the real launcher on that game (see the table); the launcher does the download.
-- **Launch** button on games for Steam, GOG Galaxy, EA app and Ubisoft Connect (Ubisoft games installed through Steam are launched via Steam). Other launchers have no verified per-game launch path, so no button is shown.
+- **Update** button on games with an update available, and **Update all (N)** for every pending one in sequence. Only Steam receives a per-game request (`steam://validate/<appid>`, Steam's verify-files command); GOG Galaxy opens on the game's page; EA, Ubisoft, Battle.net, PrismLauncher, Wargaming, Riot and Age of the Ring are just opened, and you start the update there. Update all sends the Steam requests and opens every other launcher once (GOG Galaxy included). Epic and Rockstar have no Update button (see the table). LaunchPilot never downloads games itself.
+- **Launch** button on games for Steam (`steam://rungameid`), GOG Galaxy (the exe GOG registers), EA app (the exe in the game's uninstall entry) and Ubisoft Connect (best-match exe in the install folder: the exe named like the folder, else the largest one; Ubisoft games installed through Steam are launched via Steam). Other launchers get no Launch button.
 - Shows whether each launcher's process is running (a dot next to its name).
 - Filter box, manual refresh, and auto-refresh (Off / 15 / 30 / 60 minutes, default 30).
 - A first-run welcome dialog that explains the status labels and the "Unknown means we won't guess" rule.
-- Updates itself: checks this repo's releases on startup and on the refresh timer, and installs signed updates.
+- Updates itself: checks this repo's releases on startup and on the refresh timer, shows a banner, and installs only when you click **Install & restart**. Update files are signed (minisign) and verified before install.
 
 ## What's real, per launcher
 
@@ -43,14 +45,14 @@ whether an update is pending, LaunchPilot says **Unknown** instead of guessing.
 | Launcher | Detect | Game list | Update status | Launch button | Update trigger |
 |---|:---:|:---:|:---:|:---:|---|
 | **Steam** | ✅ | ✅ | ✅ (`StateFlags` + build id vs. target build id) | ✅ `steam://rungameid/<appid>` | `steam://validate/<appid>` |
-| **Epic Games** | ✅ | ✅ | live "Updating" (`bIsIncompleteInstall` + staging writes) | — | none (no update-only mechanism exists; opens the Epic client) |
-| **GOG Galaxy** | ✅ | ✅ | ✅ installed build vs. `content-system.gog.com` (no login) | ✅ game exe | `goggalaxy://openGameView/<id>` |
-| **EA app** | ✅ | ✅ (registry) | live "Updating" (recent `.tmp` staging writes); a stalled `.tmp` shows "Update available" | ✅ game exe | `origin2://` (opens client) |
-| **Ubisoft Connect** | ✅ | ✅ (registry + Steam cross-detect) | Unknown *(no local field exists)* | ✅ game exe, or via Steam for Steam-installed titles | `uplay://` (opens client) |
+| **Epic Games** | ✅ | ✅ | live "Updating" (`bIsIncompleteInstall` + staging writes) | — | none (no update-only mechanism exists; no Update button) |
+| **GOG Galaxy** | ✅ | ✅ | ✅ installed build vs. `content-system.gog.com` (no login) | ✅ exe registered by GOG | `goggalaxy://openGameView/<id>` (opens the game page) |
+| **EA app** | ✅ | ✅ (registry) | live "Updating" (recent `.tmp` staging writes); a stalled `.tmp` shows "Update available" | ✅ exe from the uninstall entry | `origin2://` (opens client) |
+| **Ubisoft Connect** | ✅ | ✅ (registry + Steam cross-detect) | Unknown *(no local field exists)* | ✅ best-match exe (heuristic), or via Steam for Steam-installed titles | `uplay://` (opens client) |
 | **Battle.net** | ✅ | ✅ (registry, known-product table) | live "Updating" (log-based) | — | `battlenet://` (opens client) |
-| **Riot Client** | ✅ | ✅ (light) | Unknown *(no local field exists)* | — | launches `RiotClientServices.exe` |
+| **Riot Client** | ✅ (unverified: no Riot install was available to test) | not available | not available | — | opens the Riot client |
 | **PrismLauncher** | ✅ | ✅ | ✅ launcher itself (GitHub releases) + per-mod (Modrinth pack instances only) | — | launches `prismlauncher.exe` |
-| **Wargaming Game Center** | ✅ | ✅ (`preferences.xml`) | ✅ (`game_info.xml` installed vs. available) | — | launches `wgc.exe` (found by drive scan, heuristic) |
+| **Wargaming Game Center** | ✅ | ✅ (`preferences.xml`) | ✅ (`game_info.xml` installed vs. available; Unknown if nothing could be read) | — | launches `wgc.exe` (install folder from Game Center's `wgc_path.dat`, else a drive scan) |
 | **Rockstar Games Launcher** | ✅ (registry + `Launcher.exe`) | — *(game list is opaque binary)* | — | — | opens the launcher only |
 | **Age of the Ring** | heuristic (drive scan, no installer footprint) | ✅ (mod + 2 base games) | Unknown *(no local field exists)* | — | launches `AotR_Launcher.exe` |
 
@@ -60,15 +62,20 @@ local data honestly supports; the rest is one click into the real launcher. Ubis
 status comes from a command-line check (`-upc_desktop_mode` marks the background helper, not the
 real client).
 
-Every launcher and game also shows its real local icon (pulled from Windows' own icon cache for
-that launcher's client exe, or that specific game's own exe/registry-declared icon), never a
-bundled or guessed image. Where none is found, none is shown.
+Launcher icons come from each launcher's client exe. Game icons exist only for Steam, GOG, EA and
+Ubisoft: GOG's and EA's come from the exe the launcher registered; Steam's and Ubisoft's come from
+the best-match exe in the install folder (named like the folder, else the largest `.exe`), so a
+wrong exe's icon is possible there. No bundled or downloaded images; where no icon is found, none is
+shown.
 
 ## Privacy & support
 
-No accounts, no telemetry, no analytics. The only network requests are each launcher's public update
-endpoint (e.g. GOG, GitHub, Modrinth) and a check for a newer LaunchPilot release. See
-[PRIVACY.md](PRIVACY.md) for exactly what LaunchPilot does and doesn't send. Bug reports and questions go through
+No accounts, no telemetry, no analytics. LaunchPilot does send some requests, and they are not
+anonymous about your library: on every refresh, GOG receives the product id of each installed GOG
+game, and Modrinth receives the project id of each file in your Modrinth-pack PrismLauncher
+instances together with the instance's Minecraft version and loader. GitHub is asked for the latest
+PrismLauncher release and for a newer LaunchPilot. [PRIVACY.md](PRIVACY.md) lists every request and
+every file and registry value LaunchPilot writes. Bug reports and questions go through
 [SUPPORT.md](SUPPORT.md) (GitHub Issues + Discussions).
 
 ## Dev
@@ -78,11 +85,15 @@ npm install
 npm run tauri dev
 ```
 
-Rust unit tests:
+Rust unit tests (the crate embeds the built frontend, so build it first):
 
 ```bash
+npm run build
 cd src-tauri && cargo test
 ```
+
+CI (`.github/workflows/ci.yml`) runs the version-consistency check, `npm ci`, `npm run build` and
+`cargo test --locked` on every pull request and push to `main`.
 
 ## Self-update signing (CI secrets)
 
@@ -101,7 +112,13 @@ both up somewhere durable (password manager) outside this repo.
 ## Releasing
 
 Push a tag matching `v*` (e.g. `v0.2.0`) or run the `release` workflow manually. `tauri-action`
-builds the signed Windows installer + `latest.json` and attaches them to a draft GitHub Release —
-review and publish it. The app checks
+builds the Windows installer, its minisign update signature and `latest.json` and attaches them to a
+draft GitHub Release. Write the release notes (and the matching [CHANGELOG.md](CHANGELOG.md) entry)
+before publishing it. The workflow refuses to rebuild a version whose release is already published;
+bump the version instead.
+
+The installer is **not** Authenticode code-signed, so Windows SmartScreen may warn on first
+download. The minisign signature only protects self-updates: an installed copy verifies a downloaded
+update against the public key built into it before running it. The app checks
 `https://github.com/vxkShelby/Launch-Pilot/releases/latest/download/latest.json` on startup and on
 its configurable auto-refresh timer.

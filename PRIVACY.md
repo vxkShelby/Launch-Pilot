@@ -1,31 +1,84 @@
 # Privacy
 
-LaunchPilot collects nothing and sends nothing.
+LaunchPilot has no accounts, no telemetry and no analytics. It does make a
+few network requests to look up update information, and some of those
+requests reveal which games or mods you have installed. This page lists every
+one of them, and everything LaunchPilot writes on your PC.
 
-- **No accounts.** There's no sign-in, no server-side user record.
-- **No telemetry, no analytics.** The app doesn't phone home. There is no
-  event tracking, no crash reporting service, no usage metrics of any kind.
-- **No network calls except the two that are the whole point:** checking a
-  launcher's own public update endpoint (e.g. GOG's `content-system.gog.com`)
-  to read version info, and checking `github.com/vxkShelby/Launch-Pilot`
-  for a newer LaunchPilot release. Neither sends anything about you or your
-  library — they're plain unauthenticated GET/HEAD requests.
-- **Everything else is read locally.** Installed games, launcher state, and
-  update status all come from files and registry keys already on your own
-  machine (the same ones each launcher reads itself).
-- **Crash logs stay on your machine.** If LaunchPilot crashes, one line is
-  appended to `%APPDATA%\LaunchPilot\crash.log`. That file never leaves your
-  computer unless you attach it yourself to a bug report.
-- **Optional background features (all off by default).** In Settings you can
-  turn on a tray icon (the app keeps running after you close the window),
-  update notifications, and start-with-Windows. Turning them on stores two
-  flags in `%APPDATA%\LaunchPilot\settings.json`; start-with-Windows adds a
-  `LaunchPilot` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
-  (plus the `StartupApproved` flag Windows manages itself), and turning it off
-  removes it. Notifications are local Windows toasts showing a game name from
-  your own library; nothing is sent anywhere. With the tray on, the periodic
-  update check (including the check for a newer LaunchPilot release) can run
-  while the window is hidden.
+- **No accounts.** There is no sign-in and no server-side user record.
+  LaunchPilot never asks for a password and never sends a login, cookie or
+  account token.
+- **No telemetry, no analytics.** No event tracking, no crash-reporting
+  service, no usage metrics. LaunchPilot has no server of its own; every
+  request below goes to the third party named in the table.
 
-If this ever changes, it'll be in a release's changelog, not buried in an
-update.
+## What is sent over the network
+
+All requests are plain HTTPS GETs. Like any web request, each one shows the
+receiving server your IP address. Nothing else about you (no name, no Windows
+user name, no device or install identifier) is attached. Headers are the
+HTTP client's defaults plus a User-Agent: `LaunchPilot` for Modrinth and the
+PrismLauncher check, `tauri-plugin-updater/<version>` for LaunchPilot's own
+update check and download.
+
+| Host | Why | What the request contains | When |
+|---|---|---|---|
+| `content-system.gog.com` | Latest build of each installed GOG game, to compare with the installed build | The GOG **product id of each installed GOG game**, one request per game (`/products/<id>/os/windows/builds`) | Every refresh, only if GOG Galaxy is detected |
+| `api.modrinth.com` | Latest version of each mod / pack file in a PrismLauncher instance that was installed from a Modrinth pack | The **Modrinth project id of each file**, plus that instance's **Minecraft version** and, for mods, its **mod loader** (e.g. Fabric) as query parameters. User-Agent `LaunchPilot` | Every refresh, one request per file, only for Modrinth-pack instances |
+| `api.github.com` | Latest PrismLauncher release, to compare with the installed PrismLauncher | Nothing beyond the fixed URL `/repos/PrismLauncher/PrismLauncher/releases/latest`. User-Agent `LaunchPilot` | Every refresh, only if PrismLauncher is detected |
+| `github.com` (this repository's releases) | Is there a newer LaunchPilot? | Nothing beyond the fixed URL `/vxkShelby/Launch-Pilot/releases/latest/download/latest.json` | At startup and on each auto-refresh tick (default every 30 minutes; Off disables the timer) |
+| `api.github.com` (this repository's release assets) | Download the LaunchPilot update installer | The asset URL listed in `latest.json` (`/repos/vxkShelby/Launch-Pilot/releases/assets/<id>`) | Only when you click **Install & restart**. The download is verified against the minisign public key built into the app before it is run |
+
+"Refresh" means app start, the Refresh button / F5, the auto-refresh timer,
+and the tray menu's **Refresh now**. With the tray option on, these timer
+requests also run while the window is hidden.
+
+**What GOG and Modrinth can learn:** GOG receives the list of GOG games
+installed on your PC; Modrinth receives the list of mods and pack files in
+your Modrinth-pack instances with their Minecraft version and loader. Both
+see your IP address with it. Nothing is sent for Steam, Epic, EA, Ubisoft,
+Battle.net, Riot, Wargaming, Rockstar or Age of the Ring: their status comes
+only from files, registry keys and running processes on your PC.
+
+**What is never sent:** your game names, install paths, play times, disk
+sizes, Windows user name, the list of ignored games, your settings, and the
+crash log.
+
+**Hand-offs to launchers.** The Update, Launch and Open buttons pass a link
+(`steam://`, `goggalaxy://`, `origin2://`, `uplay://`, `battlenet://`) or
+start the launcher's own exe. What that launcher then does online is
+governed by that launcher's own privacy policy, not this one.
+
+The app's web view is locked down by a Content Security Policy that blocks
+any network access from the interface itself; fonts and icons are local.
+
+## What is stored on your PC
+
+| What | Where | Written when |
+|---|---|---|
+| Crash / error log (one line per entry, with a timestamp) | `%APPDATA%\LaunchPilot\crash.log` | When the app crashes, fails to start, or the tray icon cannot be created |
+| Background settings (`tray`, `notify` flags) | `%APPDATA%\LaunchPilot\settings.json` (written via `settings.json.tmp`) | When you change a background option in Settings |
+| Start with Windows | Registry value `LaunchPilot` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (the app path plus `--minimized`); Windows may also keep its own `StartupApproved` flag for it | Only while start-with-Windows is on; turning it off removes the value |
+| Interface preferences: `lp.refreshIntervalMinutes`, `lp.zoom`, `lp.onboardingSeen`, `lp.theme`, `lp.sort`, `lp.ignored` (the **name, launcher and id of each game you chose to ignore**, and the build it was ignored at where known) | The app's WebView2 local storage, in its profile folder under `%LOCALAPPDATA%` | When you change them |
+| Library report | Your clipboard | Only when you click **Copy report** |
+| Update installer | A temporary download | Only when you click **Install & restart** |
+
+None of these files is uploaded anywhere. `crash.log` leaves your PC only if
+you attach it to a bug report yourself.
+
+## Optional background features (all off by default)
+
+In Settings you can turn on:
+
+- **Tray icon**: the app keeps running after you close the window, and the
+  refresh timer (including the GOG / Modrinth / GitHub requests above) keeps
+  running while it is hidden.
+- **Update notifications**: local Windows toasts that show game names from
+  your own library. They are shown by Windows on your PC; nothing is sent.
+- **Start with Windows**: adds the `Run` value described above.
+
+## Changes to this policy
+
+Any change to what LaunchPilot sends or stores is listed in
+[CHANGELOG.md](CHANGELOG.md) under a **Privacy** tag and in the release notes
+of the version that makes it. This file is updated in the same release.

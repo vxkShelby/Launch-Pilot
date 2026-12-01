@@ -67,7 +67,7 @@ td.c{text-align:center}
     <tbody>
       <tr><td class="name">Steam</td><td class="c yes">yes</td>
         <td><span class="pill p-real">Update available</span><span class="note">build id vs. target build id, live Updating</span></td>
-        <td class="c yes">yes</td><td>Asks Steam to validate that game</td></tr>
+        <td class="c yes">yes</td><td>Asks Steam to validate that game (only per-game request)</td></tr>
       <tr><td class="name">GOG Galaxy</td><td class="c yes">yes</td>
         <td><span class="pill p-real">Update available</span><span class="note">installed build vs. GOG's public API</span></td>
         <td class="c yes">yes</td><td>Opens the game in Galaxy</td></tr>
@@ -89,8 +89,8 @@ td.c{text-align:center}
       <tr><td class="name">Ubisoft Connect</td><td class="c yes">yes</td>
         <td><span class="pill p-unk">Unknown</span><span class="note">no local update field exists</span></td>
         <td class="c yes">yes</td><td>Opens the launcher</td></tr>
-      <tr><td class="name">Riot Client</td><td class="c yes">yes</td>
-        <td><span class="pill p-unk">Unknown</span><span class="note">no local update field exists</span></td>
+      <tr><td class="name">Riot Client</td><td class="c no">no</td>
+        <td><span class="pill p-none">No game list, no status</span><span class="note">detection untested on a real install</span></td>
         <td class="c no">no</td><td>Opens the launcher</td></tr>
       <tr><td class="name">Age of the Ring</td><td class="c yes">yes</td>
         <td><span class="pill p-unk">Unknown</span><span class="note">found by drive scan, no installer footprint</span></td>
@@ -101,11 +101,11 @@ td.c{text-align:center}
     </tbody>
   </table>
   <div class="legend">
-    <span><span class="pill p-real">Update available</span> a pending update was read locally or from the launcher's own API</span>
+    <span><span class="pill p-real">Update available</span> a pending update was read locally or from a public API (GOG, GitHub, Modrinth)</span>
     <span><span class="pill p-live">Updating</span> only an install running right now</span>
     <span><span class="pill p-unk">Unknown</span> no honest local signal, so no guess</span>
   </div>
 </div>
-<div class="foot"><span>Read from the v0.9.1 provider code</span><span>LaunchPilot</span></div>
+<div class="foot"><span>Read from the provider code</span><span>LaunchPilot</span></div>
 </body>
 </html>

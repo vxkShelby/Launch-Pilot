@@ -26,12 +26,21 @@ impl Value {
     }
 }
 
+/// Nesting limit. Real Steam files nest a handful of levels; a corrupt file
+/// with unbounded `{` would otherwise overflow the thread stack (an abort,
+/// no panic hook). 512 keeps the existing 500-deep test valid while staying
+/// far below the stack limit.
+const MAX_DEPTH: usize = 512;
+
 pub fn parse(input: &str) -> Option<HashMap<String, Value>> {
     let mut chars = input.chars().peekable();
-    parse_block(&mut chars)
+    parse_block(&mut chars, 0)
 }
 
-fn parse_block(chars: &mut std::iter::Peekable<std::str::Chars>) -> Option<HashMap<String, Value>> {
+fn parse_block(chars: &mut std::iter::Peekable<std::str::Chars>, depth: usize) -> Option<HashMap<String, Value>> {
+    if depth > MAX_DEPTH {
+        return None;
+    }
     let mut map = HashMap::new();
     loop {
         skip_whitespace(chars);
@@ -50,7 +59,7 @@ fn parse_block(chars: &mut std::iter::Peekable<std::str::Chars>) -> Option<HashM
                     }
                     Some('{') => {
                         chars.next();
-                        let block = parse_block(chars)?;
+                        let block = parse_block(chars, depth + 1)?;
                         map.insert(key, Value::Block(block));
                     }
                     _ => return None,
@@ -141,5 +150,12 @@ mod tests {
         let depth = 500;
         let input = "\"a\"".to_string() + &" { \"a\"".repeat(depth) + &" \"1\"" + &" }".repeat(depth);
         assert!(parse(&input).is_some());
+    }
+
+    #[test]
+    fn pathologically_deep_nesting_is_rejected_not_a_stack_overflow() {
+        let depth = 100_000;
+        let input = "\"a\"".to_string() + &" { \"a\"".repeat(depth);
+        assert!(parse(&input).is_none());
     }
 }
