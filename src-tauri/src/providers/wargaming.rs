@@ -149,7 +149,8 @@ impl WargamingProvider {
     fn install_dir() -> Option<PathBuf> {
         let program_data = std::env::var("ProgramData").ok()?;
         let dat = PathBuf::from(program_data).join("Wargaming.net\\GameCenter\\data\\wgc_path.dat");
-        install_dir_from_dat(&std::fs::read_to_string(dat).ok()?)
+        // A path read from a data file is only trusted on a local drive (no UNC / network share).
+        install_dir_from_dat(&std::fs::read_to_string(dat).ok()?).filter(|d| d.to_str().is_some_and(super::is_local_drive_path))
     }
 
     /// `<install>\preferences.xml`, else the older ProgramData location.

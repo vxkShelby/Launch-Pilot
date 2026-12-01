@@ -37,7 +37,8 @@ impl RiotProvider {
 
     fn client_exe(&self) -> Option<PathBuf> {
         let content = std::fs::read_to_string(self.installs_json()?).ok()?;
-        client_exe_from_installs(&content, |p| p.is_file())
+        // A path read from a data file is only trusted on a local drive (no UNC / network share).
+        client_exe_from_installs(&content, |p| p.to_str().is_some_and(super::is_local_drive_path) && p.is_file())
     }
 }
 
