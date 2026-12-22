@@ -39,6 +39,17 @@ winreg = "0.56"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp"] }
 tauri-plugin-single-instance = "2"
 
+# Smaller target\debug: file:line backtraces for our crate, no debuginfo for
+# dependencies (debugger variable inspection is lost; raise locally if needed).
+# incremental stays at the dev default (true): it speeds rebuilds of this crate.
+# https://doc.rust-lang.org/cargo/reference/profiles.html#debug
+# https://doc.rust-lang.org/cargo/reference/profiles.html#incremental
+# https://doc.rust-lang.org/cargo/reference/profiles.html#overrides
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
