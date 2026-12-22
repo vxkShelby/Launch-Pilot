@@ -5,7 +5,7 @@ LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md
 is updated in the same release. Releases before v0.7.0 have no entries here
 (see the git history).
 
-## Unreleased
+## 0.9.4 - 2026-12-22
 
 ### Features
 - Steam rows note "N Workshop items not on the latest version" when
@@ -57,6 +57,17 @@ is updated in the same release. Releases before v0.7.0 have no entries here
   that could not be read for a moment.
 - `%USERPROFILE%` in copied paths and messages replaces only the whole
   profile folder, not the start of a longer folder name.
+
+### Dependencies
+- Tauri 2.13.1 (crates and npm packages together, tilde-pinned), tauri-build 2.8.1,
+  plugin-process 2.4.0, single-instance 2.5.5. Tauri 2.13's default permission
+  set also allows `resolve_external_bin` and four tray commands that the
+  window never uses; they are denied explicitly in `capabilities/default.json`.
+  UNVERIFIED in the running app: the tray menu and a real self-update with
+  the new updater build.
+- base64 0.23, winreg 0.56, windows-sys 0.61, TypeScript 7.1.2.
+- Development builds use line-table debug info (`[profile.dev]`), which keeps
+  `target\debug` much smaller. Release builds are unchanged.
 
 ### Repository
 - Release workflow: a failing `gh` check of the existing release now stops
