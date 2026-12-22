@@ -10,10 +10,11 @@ edition = "2021"
 
 # This manifest is also the workspace root, so target\ and Cargo.lock stay in
 # src-tauri\ where the release workflow and tauri-cli expect them.
-# launchpilot-core: providers + command logic, no Tauri.
+# launchpilot-core: providers + command logic, no Tauri. launchpilot-native:
+# the egui front end (not shipped; see .research/native-progress.md).
 [workspace]
-members = ["crates/launchpilot-core"]
-default-members = [".", "crates/launchpilot-core"]
+members = ["crates/launchpilot-core", "crates/launchpilot-native"]
+default-members = [".", "crates/launchpilot-core", "crates/launchpilot-native"]
 
 [lib]
 # The `_lib` suffix may seem redundant but it is necessary

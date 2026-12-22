@@ -1,0 +1,125 @@
+//! What the web UI kept in localStorage (`lp.*` keys), persisted to
+//! `%APPDATA%\LaunchPilot\native-ui.json`. A missing or corrupt file means
+//! defaults, like localStorage being empty. The web UI's localStorage lives in
+//! the WebView2 profile and is NOT migrated (UNVERIFIED whether it could be
+//! read without WebView2; not attempted).
+
+use launchpilot_core::logic::{IgnoredEntry, StoredSnapshot};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SortMode {
+    #[default]
+    Name,
+    Status,
+    LastPlayed,
+    PlayTime,
+    Size,
+}
+
+impl SortMode {
+    pub const ALL: [(SortMode, &'static str); 5] = [
+        (SortMode::Name, "Name"),
+        (SortMode::Status, "Status"),
+        (SortMode::LastPlayed, "Last played"),
+        (SortMode::PlayTime, "Most played (Steam)"),
+        (SortMode::Size, "Size"),
+    ];
+    pub fn label(self) -> &'static str {
+        Self::ALL.iter().find(|(m, _)| *m == self).map_or("Name", |(_, l)| l)
+    }
+}
+
+/// Same choices as the web UI (`REFRESH_CHOICES`, `ZOOM_STEPS`).
+pub const REFRESH_CHOICES: [u32; 4] = [0, 15, 30, 60];
+pub const TEXT_STEPS: [u32; 6] = [100, 110, 125, 150, 175, 200];
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Prefs {
+    pub theme: Theme,
+    pub refresh_minutes: u32,
+    /// Text size in percent, 100..=200.
+    pub text_pct: u32,
+    pub compact: bool,
+    pub sort: SortMode,
+    pub urgent_first: bool,
+    pub lane_order: Vec<String>,
+    /// key `launcher:gameId`.
+    pub ignored: BTreeMap<String, IgnoredEntry>,
+    pub last_seen: Option<StoredSnapshot>,
+    /// Quiet hours "HH:MM" (toasts held while inside); empty = off.
+    pub quiet_from: String,
+    pub quiet_to: String,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs {
+            theme: Theme::System,
+            refresh_minutes: 30,
+            text_pct: 100,
+            compact: false,
+            sort: SortMode::Name,
+            urgent_first: true,
+            lane_order: Vec::new(),
+            ignored: BTreeMap::new(),
+            last_seen: None,
+            quiet_from: String::new(),
+            quiet_to: String::new(),
+        }
+    }
+}
+
+impl Prefs {
+    /// Out-of-range values from a hand-edited file are clamped, not trusted.
+    pub fn sanitized(mut self) -> Self {
+        self.text_pct = self.text_pct.clamp(100, 200);
+        if !REFRESH_CHOICES.contains(&self.refresh_minutes) {
+            self.refresh_minutes = 30;
+        }
+        self
+    }
+}
+
+fn path() -> std::path::PathBuf {
+    launchpilot_core::data_dir().join("native-ui.json")
+}
+
+pub fn load() -> Prefs {
+    std::fs::read_to_string(path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<Prefs>(&s).ok())
+        .unwrap_or_default()
+        .sanitized()
+}
+
+pub fn save(p: &Prefs) -> Result<(), String> {
+    launchpilot_core::shell::write_json_atomic(&path(), p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn garbage_and_out_of_range_values_fall_back_to_safe_defaults() {
+        assert!(serde_json::from_str::<Prefs>("nope").is_err());
+        let p: Prefs = serde_json::from_str(r#"{"text_pct": 900, "refresh_minutes": 7, "theme": "dark"}"#).unwrap();
+        let p = p.sanitized();
+        assert_eq!((p.text_pct, p.refresh_minutes, p.theme), (200, 30, Theme::Dark));
+        let round: Prefs = serde_json::from_str(&serde_json::to_string(&Prefs::default()).unwrap()).unwrap();
+        assert_eq!(round, Prefs::default());
+    }
+}
