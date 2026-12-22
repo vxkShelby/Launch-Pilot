@@ -261,7 +261,7 @@ mod autostart {
         if let Ok(approved) = hkcu.open_subkey_with_flags(APPROVED, KEY_READ | KEY_SET_VALUE) {
             if approved.get_raw_value(name).is_ok_and(|v| !approved_bytes_enabled(&v.bytes)) {
                 let enabled = winreg::RegValue {
-                    bytes: vec![2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                    bytes: vec![2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0].into(),
                     vtype: REG_BINARY,
                 };
                 let _ = approved.set_raw_value(name, &enabled);
