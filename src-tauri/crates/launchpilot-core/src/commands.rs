@@ -1,25 +1,21 @@
 use crate::providers::{all_providers, redact_user_paths, running_process_names, Game, UpdateStatus};
 use serde::{Deserialize, Serialize};
 
-// Threading: Tauri runs a plain `fn` command inline on the thread that
-// handles the IPC message, so a provider that waits on a registry scan, a
-// PowerShell spawn or a 4 s network timeout froze the window. Every command
-// that does real work below is `async` and hands its body to
-// `spawn_blocking` (Tauri's own runtime pool), so the webview thread never
-// waits on provider I/O and the per-launcher `provider_data` calls the
-// frontend fires together really do run concurrently.
+// Threading: every function here blocks (registry scans, PowerShell spawns,
+// 4 s network timeouts). Front ends must call them off their UI thread: the
+// Tauri crate wraps each in `spawn_blocking`, the native app runs them on its
+// worker threads. Ids coming from a UI go through `is_safe_id` here.
 
 /// Static id list — fast, no registry/network/process work — so the
 /// frontend can draw a section per launcher immediately and fill each one
 /// in as its own `provider_data` call resolves, instead of one big call
 /// blocking the whole dashboard behind whichever provider is slowest
 /// (GOG's network round-trip, a big Steam library, etc.).
-#[tauri::command]
 pub fn launcher_ids() -> Vec<&'static str> {
     all_providers().iter().map(|p| p.id()).collect()
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone, Debug)]
 pub struct ProviderResult {
     pub id: &'static str,
     pub name: &'static str,
@@ -36,15 +32,60 @@ pub struct ProviderResult {
     pub error: Option<String>,
 }
 
+/// A small shell icon: `width * height` pixels, top-down rows, BGRA order as
+/// GetDIBits returns them.
+#[derive(Clone, Debug)]
+pub struct IconPixels {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+impl IconPixels {
+    /// A minimal, valid 32bpp BMP file around the pixel data as a
+    /// `data:image/bmp;base64` string the web frontend drops into `<img src>`.
+    pub fn bmp_data_uri(&self) -> String {
+        let (width, height) = (self.width as i32, self.height as i32);
+        let pixel_data_size = self.bgra.len() as u32;
+        let file_header_size: u32 = 14;
+        let info_header_size: u32 = 40;
+        let file_size = file_header_size + info_header_size + pixel_data_size;
+
+        let mut bmp_bytes = Vec::with_capacity(file_size as usize);
+        bmp_bytes.extend_from_slice(b"BM");
+        bmp_bytes.extend_from_slice(&file_size.to_le_bytes());
+        bmp_bytes.extend_from_slice(&0u16.to_le_bytes());
+        bmp_bytes.extend_from_slice(&0u16.to_le_bytes());
+        bmp_bytes.extend_from_slice(&(file_header_size + info_header_size).to_le_bytes());
+        bmp_bytes.extend_from_slice(&info_header_size.to_le_bytes());
+        bmp_bytes.extend_from_slice(&width.to_le_bytes());
+        bmp_bytes.extend_from_slice(&(-height).to_le_bytes()); // negative = top-down in-file too
+        bmp_bytes.extend_from_slice(&1u16.to_le_bytes());
+        bmp_bytes.extend_from_slice(&32u16.to_le_bytes());
+        bmp_bytes.extend_from_slice(&0u32.to_le_bytes());
+        bmp_bytes.extend_from_slice(&pixel_data_size.to_le_bytes());
+        bmp_bytes.extend_from_slice(&0i32.to_le_bytes());
+        bmp_bytes.extend_from_slice(&0i32.to_le_bytes());
+        bmp_bytes.extend_from_slice(&0u32.to_le_bytes());
+        bmp_bytes.extend_from_slice(&0u32.to_le_bytes());
+        bmp_bytes.extend_from_slice(&self.bgra);
+
+        use base64::Engine;
+        format!(
+            "data:image/bmp;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&bmp_bytes)
+        )
+    }
+}
+
 /// Reads the real icon Windows itself associates with a local exe/file
 /// (the exact icon shown in Explorer/the taskbar for that file — via the
-/// standard shell + GDI APIs), and returns it as a `data:image/bmp;base64`
-/// string the frontend can drop straight into an `<img src>`. No icon is
+/// standard shell + GDI APIs) as BGRA pixels. No icon is
 /// fabricated or guessed: this only ever runs against a path a provider
 /// already resolved as its own real, verified client exe. Returns None on
 /// any failure (missing file, API error) — the frontend just shows no icon.
 #[cfg(windows)]
-fn extract_icon_data_uri(path: &std::path::Path) -> Option<String> {
+fn icon_pixels(path: &std::path::Path) -> Option<IconPixels> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Graphics::Gdi::{
         DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
@@ -133,72 +174,46 @@ fn extract_icon_data_uri(path: &std::path::Path) -> Option<String> {
             return None;
         }
 
-        // Build a minimal, valid 32bpp BMP file around the pixel data
-        // GetDIBits already gave us in Windows' native BGRA order.
-        let pixel_data_size = pixels.len() as u32;
-        let file_header_size: u32 = 14;
-        let info_header_size: u32 = 40;
-        let file_size = file_header_size + info_header_size + pixel_data_size;
-
-        let mut bmp_bytes = Vec::with_capacity(file_size as usize);
-        bmp_bytes.extend_from_slice(b"BM");
-        bmp_bytes.extend_from_slice(&file_size.to_le_bytes());
-        bmp_bytes.extend_from_slice(&0u16.to_le_bytes());
-        bmp_bytes.extend_from_slice(&0u16.to_le_bytes());
-        bmp_bytes.extend_from_slice(&(file_header_size + info_header_size).to_le_bytes());
-        bmp_bytes.extend_from_slice(&info_header_size.to_le_bytes());
-        bmp_bytes.extend_from_slice(&width.to_le_bytes());
-        bmp_bytes.extend_from_slice(&(-height).to_le_bytes()); // negative = top-down in-file too
-        bmp_bytes.extend_from_slice(&1u16.to_le_bytes());
-        bmp_bytes.extend_from_slice(&32u16.to_le_bytes());
-        bmp_bytes.extend_from_slice(&0u32.to_le_bytes());
-        bmp_bytes.extend_from_slice(&pixel_data_size.to_le_bytes());
-        bmp_bytes.extend_from_slice(&0i32.to_le_bytes());
-        bmp_bytes.extend_from_slice(&0i32.to_le_bytes());
-        bmp_bytes.extend_from_slice(&0u32.to_le_bytes());
-        bmp_bytes.extend_from_slice(&0u32.to_le_bytes());
-        bmp_bytes.extend_from_slice(&pixels);
-
-        use base64::Engine;
-        Some(format!(
-            "data:image/bmp;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(&bmp_bytes)
-        ))
+        Some(IconPixels {
+            width: width as u32,
+            height: height as u32,
+            bgra: pixels,
+        })
     }
 }
 
 #[cfg(not(windows))]
-fn extract_icon_data_uri(_path: &std::path::Path) -> Option<String> {
+fn icon_pixels(_path: &std::path::Path) -> Option<IconPixels> {
     None
 }
 
-#[tauri::command]
-pub async fn launcher_icon(launcher: String) -> Option<String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let provider = all_providers().into_iter().find(|p| p.id() == launcher)?;
-        let path = provider.icon_source()?;
-        extract_icon_data_uri(&path)
-    })
-    .await
-    .unwrap_or(None)
+#[cfg(test)]
+fn extract_icon_data_uri(path: &std::path::Path) -> Option<String> {
+    icon_pixels(path).map(|p| p.bmp_data_uri())
 }
 
-#[tauri::command]
-pub async fn game_icon(launcher: String, game_id: String) -> Option<String> {
-    if !is_safe_id(&game_id) {
+/// The launcher client's own icon. Blocking (shell/GDI calls).
+pub fn launcher_icon(launcher: &str) -> Option<IconPixels> {
+    let provider = all_providers().into_iter().find(|p| p.id() == launcher)?;
+    let path = provider.icon_source()?;
+    icon_pixels(&path)
+}
+
+/// One game's icon. Blocking. Unsafe ids give None.
+pub fn game_icon(launcher: &str, game_id: &str) -> Option<IconPixels> {
+    if !is_safe_id(game_id) {
         return None;
     }
-    tauri::async_runtime::spawn_blocking(move || {
-        let provider = all_providers().into_iter().find(|p| p.id() == launcher)?;
-        let path = provider.game_icon_source(&game_id)?;
-        extract_icon_data_uri(&path)
-    })
-    .await
-    .unwrap_or(None)
+    let provider = all_providers().into_iter().find(|p| p.id() == launcher)?;
+    let path = provider.game_icon_source(game_id)?;
+    icon_pixels(&path)
 }
 
-/// Blocking body of `provider_data`, split out so it runs on a pool thread.
-fn provider_data_blocking(launcher: &str) -> Option<ProviderResult> {
+/// Per-launcher detect() + list_games() + running-check, so a front end can
+/// run one of these per launcher in parallel and render each as it finishes
+/// rather than waiting for the slowest provider. None for an undetected
+/// launcher (nothing installed). Blocking.
+pub fn provider_data(launcher: &str) -> Option<ProviderResult> {
     let provider = all_providers().into_iter().find(|p| p.id() == launcher)?;
     if !provider.detect() {
         return None;
@@ -236,18 +251,6 @@ fn provider_data_blocking(launcher: &str) -> Option<ProviderResult> {
     })
 }
 
-/// Per-launcher detect() + list_games() + running-check, so the frontend
-/// can fire one of these per launcher in parallel and render each as it
-/// finishes rather than waiting for the slowest provider. Resolves to None
-/// for an undetected launcher (nothing installed) so the frontend can drop
-/// it; rejects (Err string) only if the worker thread itself fails.
-#[tauri::command]
-pub async fn provider_data(launcher: String) -> Result<Option<ProviderResult>, String> {
-    tauri::async_runtime::spawn_blocking(move || provider_data_blocking(&launcher))
-        .await
-        .map_err(|e| format!("provider check failed: {e}"))
-}
-
 /// Command-layer guard for ids coming from the frontend. Ids are whatever the
 /// providers themselves emit — Prism instance folder names ("Modern
 /// Industrialization Extra"), Wargaming folder names, registry subkey names —
@@ -264,7 +267,7 @@ pub async fn provider_data(launcher: String) -> Result<Option<ProviderResult>, S
 /// com.epicgames.launcher://) are additionally held to the strict
 /// `providers::uri_safe_id` shape by those providers, so loosening this
 /// layer does not loosen what reaches a URI.
-fn is_safe_id(id: &str) -> bool {
+pub fn is_safe_id(id: &str) -> bool {
     if id.is_empty() {
         return true;
     }
@@ -278,51 +281,34 @@ fn is_safe_id(id: &str) -> bool {
         .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
 }
 
-#[tauri::command]
-pub async fn trigger_update(launcher: String, game_id: String) -> Result<(), String> {
-    if !is_safe_id(&game_id) {
-        return Err(format!("invalid game id: {game_id:?}"));
-    }
-    tauri::async_runtime::spawn_blocking(move || {
-        let provider = all_providers()
-            .into_iter()
-            .find(|p| p.id() == launcher)
-            .ok_or_else(|| format!("unknown launcher: {launcher}"))?;
-        provider.trigger_update(&game_id).map_err(|e| redact_user_paths(&e))
-    })
-    .await
-    .map_err(|e| e.to_string())?
+fn find_provider(launcher: &str) -> Result<Box<dyn crate::providers::LauncherProvider>, String> {
+    all_providers()
+        .into_iter()
+        .find(|p| p.id() == launcher)
+        .ok_or_else(|| format!("unknown launcher: {launcher}"))
 }
 
-#[tauri::command]
-pub async fn launch_game(launcher: String, game_id: String) -> Result<(), String> {
-    if !is_safe_id(&game_id) {
+/// Starts the launcher's own update path for one game (empty id = open the
+/// launcher). Blocking. Errors are user-showable, profile path redacted.
+pub fn trigger_update(launcher: &str, game_id: &str) -> Result<(), String> {
+    if !is_safe_id(game_id) {
         return Err(format!("invalid game id: {game_id:?}"));
     }
-    tauri::async_runtime::spawn_blocking(move || {
-        let provider = all_providers()
-            .into_iter()
-            .find(|p| p.id() == launcher)
-            .ok_or_else(|| format!("unknown launcher: {launcher}"))?;
-        provider.launch(&game_id).map_err(|e| redact_user_paths(&e))
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    find_provider(launcher)?.trigger_update(game_id).map_err(|e| redact_user_paths(&e))
 }
 
-/// Report-only list of Steam leftovers (see leftovers.rs). Reads folders
-/// only; nothing is deleted and no delete command exists.
-#[tauri::command]
-pub async fn find_leftovers() -> Result<Vec<crate::leftovers::Leftover>, String> {
-    tauri::async_runtime::spawn_blocking(crate::leftovers::find)
-        .await
-        .map_err(|e| format!("leftover scan failed: {e}"))
+/// Starts a game through its launcher. Blocking. Same error rules as above.
+pub fn launch_game(launcher: &str, game_id: &str) -> Result<(), String> {
+    if !is_safe_id(game_id) {
+        return Err(format!("invalid game id: {game_id:?}"));
+    }
+    find_provider(launcher)?.launch(game_id).map_err(|e| redact_user_paths(&e))
 }
 
 // ---------------------------------------------------------------- free space
 /// One pending game as the frontend knows it. `bytes` is the launcher-reported
 /// download size (`update_bytes_total`), `None` when it has none.
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone, Debug)]
 pub struct PendingItem {
     pub launcher: String,
     pub game_id: String,
@@ -330,7 +316,7 @@ pub struct PendingItem {
 }
 
 /// Pending downloads that land on one drive.
-#[derive(Serialize, Debug, PartialEq, Eq)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct DriveSpace {
     /// `"D:"`.
     pub drive: String,
@@ -343,7 +329,7 @@ pub struct DriveSpace {
     pub free_bytes: Option<u64>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Debug)]
 pub struct SpaceReport {
     pub drives: Vec<DriveSpace>,
     /// Games whose download drive is not known (non-Steam launchers, UNC
@@ -414,30 +400,25 @@ fn free_bytes_on(_drive: &str) -> Option<u64> {
 
 /// For the Update-all confirmation: where will the pending downloads land and
 /// how much room is there. Only launchers that report an install root
-/// (Steam) are placed on a drive; everything else is `unplaced`.
-#[tauri::command]
-pub async fn update_space(items: Vec<PendingItem>) -> Result<SpaceReport, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let providers = all_providers();
-        let placed: Vec<(Option<String>, Option<u64>)> = items
-            .iter()
-            .map(|item| {
-                let drive = is_safe_id(&item.game_id)
-                    .then(|| providers.iter().find(|p| p.id() == item.launcher))
-                    .flatten()
-                    .and_then(|p| p.install_root(&item.game_id))
-                    .and_then(|root| drive_of(&root.to_string_lossy()));
-                (drive, item.bytes)
-            })
-            .collect();
-        let (mut drives, unplaced) = group_by_drive(&placed);
-        for d in &mut drives {
-            d.free_bytes = free_bytes_on(&d.drive);
-        }
-        SpaceReport { drives, unplaced }
-    })
-    .await
-    .map_err(|e| format!("free-space check failed: {e}"))
+/// (Steam) are placed on a drive; everything else is `unplaced`. Blocking.
+pub fn update_space(items: &[PendingItem]) -> SpaceReport {
+    let providers = all_providers();
+    let placed: Vec<(Option<String>, Option<u64>)> = items
+        .iter()
+        .map(|item| {
+            let drive = is_safe_id(&item.game_id)
+                .then(|| providers.iter().find(|p| p.id() == item.launcher))
+                .flatten()
+                .and_then(|p| p.install_root(&item.game_id))
+                .and_then(|root| drive_of(&root.to_string_lossy()));
+            (drive, item.bytes)
+        })
+        .collect();
+    let (mut drives, unplaced) = group_by_drive(&placed);
+    for d in &mut drives {
+        d.free_bytes = free_bytes_on(&d.drive);
+    }
+    SpaceReport { drives, unplaced }
 }
 
 /// Why a launcher's rows are always Unknown when the provider gave no reason of its own. Only launchers

@@ -10,9 +10,9 @@ pub mod steam;
 pub mod ubisoft;
 pub mod wargaming;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateStatus {
     UpToDate,
@@ -42,7 +42,7 @@ pub enum UpdateStatus {
 /// Battle.net / Ubisoft / Wargaming sizes (their Uninstall `EstimatedSize` is
 /// empty on the reference machine); GOG size (the registry value there is an
 /// installer stub, not the game size).
-#[derive(Serialize, Clone, Default)]
+#[derive(Serialize, Clone, Default, Debug)]
 pub struct Game {
     pub launcher: &'static str,
     pub id: String,

@@ -324,8 +324,7 @@ impl LauncherProvider for SteamProvider {
         // No public "force update" API exists for Steam. steam://validate
         // is Valve's own documented mechanism for re-verifying a game's
         // files, which re-downloads anything missing or out of date.
-        let id = super::uri_safe_id(game_id)?;
-        super::open_uri(&format!("steam://validate/{id}"))
+        super::open_uri(&validate_uri(game_id)?)
     }
 
     // steam://rungameid/<appid> is Valve's own documented protocol — the
@@ -342,8 +341,7 @@ impl LauncherProvider for SteamProvider {
     // included — so no InstallScripts guard is needed here anymore. Same
     // `open_uri` (ShellExecuteW) protocol-URI pattern used by trigger_update.
     fn launch(&self, game_id: &str) -> Result<(), String> {
-        let id = super::uri_safe_id(game_id)?;
-        super::open_uri(&format!("steam://rungameid/{id}"))
+        super::open_uri(&run_uri(game_id)?)
     }
 
     fn supports_launch(&self) -> bool {
@@ -351,8 +349,28 @@ impl LauncherProvider for SteamProvider {
     }
 }
 
+/// `steam://validate/<appid>` for Update; the id must pass `uri_safe_id`.
+pub fn validate_uri(game_id: &str) -> Result<String, String> {
+    Ok(format!("steam://validate/{}", super::uri_safe_id(game_id)?))
+}
+
+/// `steam://rungameid/<appid>` for Launch; the id must pass `uri_safe_id`.
+pub fn run_uri(game_id: &str) -> Result<String, String> {
+    Ok(format!("steam://rungameid/{}", super::uri_safe_id(game_id)?))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn update_and_launch_uris_are_built_only_from_safe_ids() {
+        assert_eq!(super::validate_uri("730").unwrap(), "steam://validate/730");
+        assert_eq!(super::run_uri("730").unwrap(), "steam://rungameid/730");
+        for bad in ["730/../x", "7 30", "", "730?x=1"] {
+            assert!(super::validate_uri(bad).is_err(), "{bad}");
+            assert!(super::run_uri(bad).is_err(), "{bad}");
+        }
+    }
+
     use super::*;
 
     /// Manifest-shaped fixture: field names, order and tab layout copied

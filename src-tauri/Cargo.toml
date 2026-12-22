@@ -8,6 +8,13 @@ edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+# This manifest is also the workspace root, so target\ and Cargo.lock stay in
+# src-tauri\ where the release workflow and tauri-cli expect them.
+# launchpilot-core: providers + command logic, no Tauri.
+[workspace]
+members = ["crates/launchpilot-core"]
+default-members = [".", "crates/launchpilot-core"]
+
 [lib]
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
@@ -24,19 +31,13 @@ tauri-plugin-updater = "~2.14"
 tauri-plugin-process = "~2.4"
 tauri-plugin-notification = "2"
 tauri-plugin-autostart = "2"
-serde = { version = "1", features = ["derive"] }
+launchpilot-core = { path = "crates/launchpilot-core" }
+# tauri::generate_context! expands to serde_json paths.
 serde_json = "1"
-quick-xml = "0.42"
-# TLS roots: rustls with the bundled webpki roots only, so a root that lives
-# only in the Windows store (TLS-inspecting AV / corporate proxy) is not
-# trusted and GOG/GitHub/Modrinth checks fall back to Unknown. Known, not
-# changed here (review L11).
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-base64 = "0.23"
+serde = { version = "1", features = ["derive"] }
 
 [target.'cfg(windows)'.dependencies]
-winreg = "0.56"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 tauri-plugin-single-instance = "2"
 
 # Smaller target\debug: file:line backtraces for our crate, no debuginfo for

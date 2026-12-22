@@ -1,0 +1,25 @@
+[package]
+name = "launchpilot-core"
+version = "0.9.4"
+description = "LaunchPilot launcher providers and command logic, no UI toolkit dependency"
+authors = ["mmedv"]
+license = "MIT"
+edition = "2021"
+publish = false
+
+[dependencies]
+# serde stays: the Tauri crate serialises these types for its IPC, providers parse JSON,
+# and settings.json is read/written here.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+quick-xml = "0.42"
+# TLS roots: rustls with the bundled webpki roots only, so a root that lives
+# only in the Windows store (TLS-inspecting AV / corporate proxy) is not
+# trusted and GOG/GitHub/Modrinth checks fall back to Unknown. Known, not
+# changed here (review L11).
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+base64 = "0.23"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp"] }
