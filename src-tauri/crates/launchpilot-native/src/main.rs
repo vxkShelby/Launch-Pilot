@@ -125,6 +125,8 @@ fn already_running() -> bool {
 }
 
 fn main() -> eframe::Result {
+    // Metrics count from here, so window and GL creation are included.
+    let t0 = std::time::Instant::now();
     install_crash_logger();
     // Demo/test runs may overlap a real one; only real runs are single-instance.
     if !flag("--demo") && already_running() {
@@ -150,7 +152,8 @@ fn main() -> eframe::Result {
             let mut backend = demo.map_or_else(app::Backend::real, demo_backend);
             backend.persist &= !flag("--no-persist");
             let prefs = if backend.persist { prefs::load() } else { prefs::Prefs::default() };
-            let app = app::App::new(backend, prefs, Some(cc.egui_ctx.clone()));
+            let mut app = app::App::new(backend, prefs, Some(cc.egui_ctx.clone()));
+            app.metrics.start = Some(t0);
             Ok(Box::new(NativeApp {
                 app,
                 exit_at: exit_after.map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms)),

@@ -233,6 +233,8 @@ impl App {
         }
         while let Ok(done) = self.action_rx.try_recv() {
             self.busy_actions.remove(&done.key);
+            // Spoken once through the live status line, as the web app's showRowMsg → announce().
+            self.status_line = done.text.clone();
             self.row_msgs.insert(
                 done.key,
                 RowMsg { until: Instant::now() + if done.is_error { Duration::from_secs(30) } else { Duration::from_secs(15) }, text: done.text, is_error: done.is_error },
@@ -586,7 +588,7 @@ impl App {
             let checked = if busy {
                 format!("Checking launchers {}/{}…", self.refresher.settled, self.refresher.total)
             } else {
-                self.last_checked.map(|t| format!("Last checked {}", view::format_time_ms(t, now_ms()))).unwrap_or_default()
+                self.last_checked.map(|t| format!("Last checked {}", view::rel_time(t, now_ms()))).unwrap_or_default()
             };
             if !checked.is_empty() {
                 ui.weak(checked);
@@ -1012,13 +1014,21 @@ mod ui_tests {
         h.get_by_label("Update Counter-Strike 2").click();
         for _ in 0..100 {
             h.run_steps(1);
-            if h.query_by_label_contains("Asked Steam to verify").is_some() {
+            if h.query_all_by_label_contains("Asked Steam to verify").next().is_some() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(*calls.lock().unwrap(), ["steam:730:true"]);
-        h.get_by_label_contains("Asked Steam to verify \"Counter-Strike 2\"");
+        // Shown under the row and spoken once via the polite live status line
+        // (accesskit_windows maps Live::Polite to UIA LiveSetting).
+        use egui_kittest::kittest::NodeT;
+        let live: Vec<_> = h
+            .get_all_by_label_contains("Asked Steam to verify \"Counter-Strike 2\"")
+            .map(|n| n.accesskit_node().live())
+            .collect();
+        assert_eq!(live.len(), 2, "row message + status line");
+        assert!(live.contains(&egui::accesskit::Live::Polite), "{live:?}");
     }
 
     #[test]
