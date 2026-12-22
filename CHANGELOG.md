@@ -5,7 +5,12 @@ LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md
 is updated in the same release. Releases before v0.7.0 have no entries here
 (see the git history).
 
-## Unreleased (0.9.3)
+## Unreleased
+
+### Repository
+- MIT license (`LICENSE`), declared in `Cargo.toml` and `package.json`.
+
+## 0.9.3 - 2026-12-22
 
 ### Launchers
 - **Privacy:** Battle.net now shows a real "Update available" / "Up to date".
@@ -78,7 +83,6 @@ is updated in the same release. Releases before v0.7.0 have no entries here
 - Dependabot groups Tauri updates per ecosystem and skips reqwest 0.13
   (keeps the bundled certificate roots) and windows-sys beyond 0.61.
 - SECURITY.md, CONTRIBUTING.md and a pull request template.
-- MIT license (`LICENSE`), declared in `Cargo.toml` and `package.json`.
 
 ## 0.9.2 - 2026-12-01
 
