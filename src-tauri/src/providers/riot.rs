@@ -24,9 +24,16 @@ pub struct RiotProvider;
 /// `exists` says the path is a real RiotClientServices.exe.
 fn client_exe_from_installs(json: &str, exists: impl Fn(&std::path::Path) -> bool) -> Option<PathBuf> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    ["rc_default", "rc_live"].iter().filter_map(|k| v.get(*k)?.as_str()).map(PathBuf::from).find(|p| {
-        p.file_name().and_then(|f| f.to_str()).is_some_and(|f| f.eq_ignore_ascii_case("RiotClientServices.exe")) && exists(p)
-    })
+    ["rc_default", "rc_live"]
+        .iter()
+        .filter_map(|k| v.get(*k)?.as_str())
+        .map(PathBuf::from)
+        .find(|p| {
+            p.file_name()
+                .and_then(|f| f.to_str())
+                .is_some_and(|f| f.eq_ignore_ascii_case("RiotClientServices.exe"))
+                && exists(p)
+        })
 }
 
 impl RiotProvider {

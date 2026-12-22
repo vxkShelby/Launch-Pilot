@@ -220,7 +220,9 @@ mod tests {
         // Shape read from this machine's registry.
         assert_eq!(
             exe_from_command("\"X:\\Epic Games\\Launcher\\Portal\\Binaries\\Win64\\EpicGamesLauncher.exe\" %1"),
-            Some(PathBuf::from("X:\\Epic Games\\Launcher\\Portal\\Binaries\\Win64\\EpicGamesLauncher.exe"))
+            Some(PathBuf::from(
+                "X:\\Epic Games\\Launcher\\Portal\\Binaries\\Win64\\EpicGamesLauncher.exe"
+            ))
         );
         assert_eq!(exe_from_command("C:\\x\\a.exe %1"), Some(PathBuf::from("C:\\x\\a.exe")));
         assert_eq!(exe_from_command(""), None);

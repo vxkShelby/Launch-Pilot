@@ -49,7 +49,7 @@ whether an update is pending, LaunchPilot says **Unknown** instead of guessing.
 | **GOG Galaxy** | ✅ | ✅ | ✅ installed build vs. `content-system.gog.com` (no login) | ✅ exe registered by GOG | `goggalaxy://openGameView/<id>` (opens the game page) |
 | **EA app** | ✅ | ✅ (registry) | live "Updating" (recent `.tmp` staging writes); a stalled `.tmp` shows "Update available" | ✅ exe from the uninstall entry | `origin2://` (opens client) |
 | **Ubisoft Connect** | ✅ | ✅ (registry + Steam cross-detect) | Unknown *(no local field exists)* | ✅ best-match exe (heuristic), or via Steam for Steam-installed titles | `uplay://` (opens client) |
-| **Battle.net** | ✅ | ✅ (registry, known-product table) | live "Updating" (log-based) | — | `battlenet://` (opens client) |
+| **Battle.net** | ✅ | ✅ (registry, known-product table) | live "Updating" (log-based); "Update available" only when Blizzard's version list shows a higher build than the local `.build.info` (otherwise Unknown) | — | `battlenet://` (opens client) |
 | **Riot Client** | ✅ (unverified: no Riot install was available to test) | not available | not available | — | opens the Riot client |
 | **PrismLauncher** | ✅ | ✅ | ✅ launcher itself (GitHub releases) + per-mod (Modrinth pack instances only) | — | launches `prismlauncher.exe` |
 | **Wargaming Game Center** | ✅ | ✅ (`preferences.xml`) | ✅ (`game_info.xml` installed vs. available; Unknown if nothing could be read) | — | launches `wgc.exe` (install folder from Game Center's `wgc_path.dat`, else a drive scan) |
@@ -75,8 +75,15 @@ anonymous about your library: on every refresh, GOG receives the product id of e
 game, and Modrinth receives the project id of each file in your Modrinth-pack PrismLauncher
 instances together with the instance's Minecraft version and loader. GitHub is asked for the latest
 PrismLauncher release and for a newer LaunchPilot. [PRIVACY.md](PRIVACY.md) lists every request and
-every file and registry value LaunchPilot writes. Bug reports and questions go through
-[SUPPORT.md](SUPPORT.md) (GitHub Issues + Discussions).
+every file and registry value LaunchPilot writes, and what to delete by hand after uninstalling.
+Bug reports and questions go through [SUPPORT.md](SUPPORT.md) (GitHub Issues + Discussions).
+
+- [CHANGELOG.md](CHANGELOG.md): what changed in each version (**Privacy** tags mark changes to
+  requests or stored data)
+- [SECURITY.md](SECURITY.md): supported versions, how to report a vulnerability privately, what
+  is in scope
+- [CONTRIBUTING.md](CONTRIBUTING.md): build setup, tests, the Tauri version-lock rule, adding a
+  launcher
 
 ## Dev
 
@@ -92,8 +99,10 @@ npm run build
 cd src-tauri && cargo test
 ```
 
-CI (`.github/workflows/ci.yml`) runs the version-consistency check, `npm ci`, `npm run build` and
-`cargo test --locked` on every pull request and push to `main`.
+CI (`.github/workflows/ci.yml`) runs the version-consistency check (including the Tauri npm/crate
+major.minor lock), `npm ci`, `npm audit --omit=dev --audit-level=high`, `npm run build`,
+`cargo test --locked` and `cargo deny check advisories bans` on every pull request and push to
+`main`. Build environment and details: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Self-update signing (CI secrets)
 
@@ -113,8 +122,10 @@ both up somewhere durable (password manager) outside this repo.
 
 Push a tag matching `v*` (e.g. `v0.2.0`) or run the `release` workflow manually. `tauri-action`
 builds the Windows installer, its minisign update signature and `latest.json` and attaches them to a
-draft GitHub Release. Write the release notes (and the matching [CHANGELOG.md](CHANGELOG.md) entry)
-before publishing it. The workflow refuses to rebuild a version whose release is already published;
+draft GitHub Release. The release body, and the `notes` in `latest.json` that the in-app update
+banner shows, are taken from the version's section in [CHANGELOG.md](CHANGELOG.md)
+(`## 0.9.3 - <date>` or `## Unreleased (0.9.3)`), so write that section before tagging; review
+the draft before publishing it. The workflow refuses to rebuild a version whose release is already published;
 bump the version instead.
 
 The installer is **not** Authenticode code-signed, so Windows SmartScreen may warn on first

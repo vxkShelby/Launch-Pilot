@@ -25,7 +25,11 @@ pub fn parse(input: &str) -> HashMap<String, String> {
 /// reference machine: `JvmArgs="-XX:..."`, `...ColumnsVisibility="{\"Image\":true}"`).
 /// Other backslash sequences are kept as written.
 fn qt_value(v: &str) -> String {
-    let inner = if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') { &v[1..v.len() - 1] } else { v };
+    let inner = if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
+        &v[1..v.len() - 1]
+    } else {
+        v
+    };
     let mut out = String::with_capacity(inner.len());
     let mut chars = inner.chars().peekable();
     while let Some(c) = chars.next() {

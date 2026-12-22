@@ -18,8 +18,9 @@
 // each with a real build_id — no API key, no login, verified live against
 // a real installed game on this machine (Celtic Kings - Rage of War,
 // product 1207658762). The registry's own BUILDID value (also verified
-// present) is the installed build; if it doesn't match the newest one from
-// the API, an update is available. This is the same public endpoint GOG's
+// present) is the installed build; if it is an older public default-branch
+// build, an update is available (see `status_against_default_branch` for the
+// beta-branch case). This is the same public endpoint GOG's
 // own gogdl downloader and Heroic Games Launcher use. Best-effort: any
 // network failure (offline, GOG API down, unpublished/delisted product)
 // just falls back to honest Unknown rather than blocking the dashboard.
@@ -27,17 +28,6 @@
 // goggalaxy:// protocol, focused on the game's page.
 use super::{Game, LauncherProvider, UpdateStatus};
 use serde::Deserialize;
-
-/// Standalone so build-id comparison across all four `Option` combinations
-/// can be unit-tested directly, without a real registry entry or network
-/// round-trip.
-fn derive_status(installed: Option<&str>, latest: Option<&str>) -> UpdateStatus {
-    match (installed, latest) {
-        (Some(i), Some(l)) if i != l => UpdateStatus::UpdateAvailable,
-        (Some(_), Some(_)) => UpdateStatus::UpToDate,
-        _ => UpdateStatus::Unknown,
-    }
-}
 
 pub struct GogProvider;
 
@@ -69,8 +59,41 @@ fn default_true() -> bool {
 }
 
 /// Newest default-branch, public build id (items are newest-first).
+#[cfg(test)]
 fn latest_default_branch_build(resp: BuildsResponse) -> Option<String> {
-    resp.items.into_iter().find(|b| b.branch.is_none() && b.public).map(|b| b.build_id)
+    default_branch_builds(resp).into_iter().next()
+}
+
+/// Public default-branch build ids, newest first.
+fn default_branch_builds(resp: BuildsResponse) -> Vec<String> {
+    resp.items
+        .into_iter()
+        .filter(|b| b.branch.is_none() && b.public)
+        .map(|b| b.build_id)
+        .collect()
+}
+
+/// Installed `BUILDID` against the default branch's builds (review L4). The
+/// registry holds no branch name, so the branch is told only by where the
+/// installed build appears: newest -> up to date; an older default-branch
+/// build -> update available; not listed (a beta/private-branch build, or an
+/// unpublished one) -> Unknown with a reason, never "update available".
+fn status_against_default_branch(installed: Option<&str>, builds: Option<&[String]>) -> (UpdateStatus, Option<String>) {
+    let Some(installed) = installed else {
+        return (UpdateStatus::Unknown, Some("installed build id not found in the registry".into()));
+    };
+    let Some(builds) = builds else {
+        return (UpdateStatus::Unknown, Some("GOG build list could not be fetched".into()));
+    };
+    match builds.iter().position(|b| b == installed) {
+        Some(0) => (UpdateStatus::UpToDate, None),
+        Some(_) => (UpdateStatus::UpdateAvailable, None),
+        None if builds.is_empty() => (UpdateStatus::Unknown, Some("GOG lists no public build for this game".into())),
+        None => (
+            UpdateStatus::Unknown,
+            Some("installed build is not a public default-branch build (beta branch?); its branch cannot be checked".into()),
+        ),
+    }
 }
 
 /// At most this many build lookups in flight at once. They all go to one
@@ -86,7 +109,9 @@ fn valid_install_date(s: &str) -> Option<String> {
     let b = s.trim().as_bytes();
     let shape = b"dddd-dd-dd dd:dd:dd";
     let ok = b.len() == shape.len()
-        && b.iter().zip(shape).all(|(c, p)| if *p == b'd' { c.is_ascii_digit() } else { c == p });
+        && b.iter()
+            .zip(shape)
+            .all(|(c, p)| if *p == b'd' { c.is_ascii_digit() } else { c == p });
     ok.then(|| String::from_utf8_lossy(b).into_owned())
 }
 
@@ -96,11 +121,11 @@ impl GogProvider {
     /// product id in the URL path (plus, as with any request, the user's IP
     /// address and reqwest's default headers). No account, cookie, token,
     /// machine id or other local data is sent.
-    fn latest_build_id(client: &reqwest::blocking::Client, product_id: &str) -> Option<String> {
+    fn default_builds(client: &reqwest::blocking::Client, product_id: &str) -> Option<Vec<String>> {
         super::uri_safe_id(product_id).ok()?; // id goes into the URL path
         let url = format!("https://content-system.gog.com/products/{product_id}/os/windows/builds?generation=2");
-        let resp: BuildsResponse = client.get(url).send().ok()?.json().ok()?;
-        latest_default_branch_build(resp)
+        let resp: BuildsResponse = client.get(url).send().ok()?.error_for_status().ok()?.json().ok()?;
+        Some(default_branch_builds(resp))
     }
 }
 
@@ -120,9 +145,7 @@ impl LauncherProvider for GogProvider {
 
     fn list_games(&self) -> Result<Vec<Game>, String> {
         let hklm = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
-        let games_key = hklm
-            .open_subkey(GAMES_KEY)
-            .map_err(|_| "GOG Galaxy not installed")?;
+        let games_key = hklm.open_subkey(GAMES_KEY).map_err(|_| "GOG Galaxy not installed")?;
 
         struct Entry {
             id: String,
@@ -165,8 +188,17 @@ impl LauncherProvider for GogProvider {
 
             let version: Option<String> = game_key.get_value("ver").ok();
             let build_id: Option<String> = game_key.get_value("BUILDID").ok();
-            let install_date = game_key.get_value::<String, _>("INSTALLDATE").ok().and_then(|s| valid_install_date(&s));
-            entries.push(Entry { id, name, version, build_id, install_date });
+            let install_date = game_key
+                .get_value::<String, _>("INSTALLDATE")
+                .ok()
+                .and_then(|s| valid_install_date(&s));
+            entries.push(Entry {
+                id,
+                name,
+                version,
+                build_id,
+                install_date,
+            });
         }
 
         // Each entry's latest-build lookup is its own network round-trip
@@ -178,14 +210,14 @@ impl LauncherProvider for GogProvider {
             .connect_timeout(std::time::Duration::from_secs(2))
             .build()
             .ok();
-        let mut latest: Vec<Option<String>> = Vec::with_capacity(entries.len());
+        let mut latest: Vec<Option<Vec<String>>> = Vec::with_capacity(entries.len());
         for batch in entries.chunks(MAX_CONCURRENT_LOOKUPS) {
-            let results: Vec<Option<String>> = std::thread::scope(|scope| {
+            let results: Vec<Option<Vec<String>>> = std::thread::scope(|scope| {
                 let handles: Vec<_> = batch
                     .iter()
                     .map(|entry| {
                         let client = client.as_ref();
-                        scope.spawn(move || client.and_then(|c| Self::latest_build_id(c, &entry.id)))
+                        scope.spawn(move || client.and_then(|c| Self::default_builds(c, &entry.id)))
                     })
                     .collect();
                 // A panicked lookup becomes "unknown", never a missing game.
@@ -197,14 +229,18 @@ impl LauncherProvider for GogProvider {
         let games = entries
             .into_iter()
             .zip(latest)
-            .map(|(entry, latest)| Game {
-                launcher: "gog",
-                status: derive_status(entry.build_id.as_deref(), latest.as_deref()),
-                id: entry.id,
-                name: entry.name,
-                installed_build: entry.version,
-                install_date: entry.install_date,
-                ..Game::default()
+            .map(|(entry, builds)| {
+                let (status, status_reason) = status_against_default_branch(entry.build_id.as_deref(), builds.as_deref());
+                Game {
+                    launcher: "gog",
+                    status,
+                    status_reason,
+                    id: entry.id,
+                    name: entry.name,
+                    installed_build: entry.version,
+                    install_date: entry.install_date,
+                    ..Game::default()
+                }
             })
             .collect();
         Ok(games)
@@ -292,29 +328,36 @@ impl LauncherProvider for GogProvider {
 mod tests {
     use super::*;
 
-    #[test]
-    fn different_build_ids_report_update_available() {
-        assert_eq!(derive_status(Some("100"), Some("101")), UpdateStatus::UpdateAvailable);
+    fn status(installed: Option<&str>, builds: Option<&[&str]>) -> UpdateStatus {
+        let builds: Option<Vec<String>> = builds.map(|b| b.iter().map(|s| s.to_string()).collect());
+        status_against_default_branch(installed, builds.as_deref()).0
     }
 
     #[test]
-    fn equal_build_ids_report_up_to_date() {
-        assert_eq!(derive_status(Some("100"), Some("100")), UpdateStatus::UpToDate);
+    fn older_default_branch_build_reports_update_available() {
+        assert_eq!(status(Some("100"), Some(&["101", "100"])), UpdateStatus::UpdateAvailable);
     }
 
     #[test]
-    fn missing_installed_build_is_unknown() {
-        assert_eq!(derive_status(None, Some("101")), UpdateStatus::Unknown);
+    fn newest_default_branch_build_is_up_to_date() {
+        assert_eq!(status(Some("101"), Some(&["101", "100"])), UpdateStatus::UpToDate);
     }
 
     #[test]
-    fn missing_latest_build_is_unknown() {
-        assert_eq!(derive_status(Some("100"), None), UpdateStatus::Unknown);
+    fn beta_build_not_on_the_default_branch_is_unknown_with_a_reason() {
+        assert_eq!(status(Some("999"), Some(&["101", "100"])), UpdateStatus::Unknown);
+        assert!(status_against_default_branch(Some("999"), Some(&["101".to_string()]))
+            .1
+            .unwrap()
+            .contains("beta"));
     }
 
     #[test]
-    fn both_missing_is_unknown() {
-        assert_eq!(derive_status(None, None), UpdateStatus::Unknown);
+    fn missing_installed_or_latest_build_is_unknown() {
+        assert_eq!(status(None, Some(&["101"])), UpdateStatus::Unknown);
+        assert_eq!(status(Some("100"), None), UpdateStatus::Unknown);
+        assert_eq!(status(None, None), UpdateStatus::Unknown);
+        assert_eq!(status(Some("100"), Some(&[])), UpdateStatus::Unknown);
     }
 
     fn builds(json: &str) -> BuildsResponse {
@@ -339,14 +382,23 @@ mod tests {
             {"build_id":"500","branch":null,"public":false},
             {"build_id":"100","branch":null,"public":true}]}"#;
         assert_eq!(latest_default_branch_build(builds(json)), Some("100".to_string()));
-        assert_eq!(latest_default_branch_build(builds(r#"{"items":[{"build_id":"9","branch":"beta"}]}"#)), None);
+        assert_eq!(
+            latest_default_branch_build(builds(r#"{"items":[{"build_id":"9","branch":"beta"}]}"#)),
+            None
+        );
     }
 
     #[test]
     fn install_date_passes_only_the_observed_shape() {
         assert_eq!(valid_install_date("2025-10-20 22:19:49"), Some("2025-10-20 22:19:49".to_string()));
         assert_eq!(valid_install_date(" 2025-10-20 22:19:49 "), Some("2025-10-20 22:19:49".to_string()));
-        for bad in ["", "2025-10-20", "20.10.2025 22:19:49", "2025-10-20T22:19:49", "abcd-ef-gh ii:jj:kk"] {
+        for bad in [
+            "",
+            "2025-10-20",
+            "20.10.2025 22:19:49",
+            "2025-10-20T22:19:49",
+            "abcd-ef-gh ii:jj:kk",
+        ] {
             assert_eq!(valid_install_date(bad), None, "{bad:?}");
         }
     }

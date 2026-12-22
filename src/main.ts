@@ -3,8 +3,20 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-
-type UpdateStatus = "up_to_date" | "update_available" | "updating" | "unknown";
+import {
+  type UpdateStatus,
+  type IgnoredEntry,
+  type Snapshot,
+  ignoreVerdict,
+  diffPending,
+  diffSnapshots,
+  changesText,
+  orderLanes,
+  moveLane,
+  playTimeText,
+  groupLeftovers,
+  type Leftover,
+} from "./logic";
 
 // Every field below mirrors the backend JSON (snake_case). `null` always means
 // "no verified source" and is rendered as nothing, never as 0 / "never".
@@ -21,6 +33,10 @@ interface Game {
   update_bytes_total: number | null;
   update_bytes_done: number | null;
   update_scheduled: number | null;
+  // Steam only; unit (minutes) inferred by the backend, shown as "about N h".
+  play_time_minutes: number | null;
+  // Omitted from the JSON when there is nothing to say.
+  status_reason?: string;
 }
 
 interface ProviderResult {
@@ -34,14 +50,20 @@ interface ProviderResult {
 }
 
 // One entry per launcher id. "absent" = provider_data resolved null (not installed).
+// Times are LaunchPilot's own clock (ms) when the read settled. A failed read
+// keeps the last good list (`last`) so it can be shown, marked as old.
+interface GoodRead {
+  result: ProviderResult;
+  checkedAt: number;
+}
 type LaneState =
   | { kind: "loading" }
   | { kind: "absent" }
-  | { kind: "ok"; result: ProviderResult }
-  | { kind: "error"; name: string; message: string; retrying: boolean };
+  | ({ kind: "ok" } & GoodRead)
+  | { kind: "error"; name: string; message: string; retrying: boolean; failedAt: number; last?: GoodRead };
 
 type StatusFilter = "all" | "pending" | "up_to_date" | "unknown";
-type SortMode = "name" | "status" | "last_played" | "size";
+type SortMode = "name" | "status" | "last_played" | "play_time" | "size";
 type Theme = "system" | "dark" | "light";
 
 const STATUS_LABEL: Record<UpdateStatus, string> = {
@@ -64,6 +86,14 @@ const LAUNCHER_LABEL: Record<string, string> = {
   wargaming: "Wargaming Game Center",
   ageofthering: "Age of the Ring",
 };
+
+// Providers whose list_games always returns [] (src-tauri/src/providers riot.rs,
+// rockstar.rs; keep in sync). For every other launcher an empty list was read and is empty.
+const DETECT_ONLY = new Set(["riot", "rockstar"]);
+
+const PLAY_TIME_TIP = "From Steam's own localconfig.vdf. Steam doesn't document the unit; LaunchPilot reads it as minutes, so this is rounded.";
+
+const UNKNOWN_TIP ="No reliable update info: the launcher doesn't expose it, or the online check failed. LaunchPilot won't guess.";
 
 // Backend contract: EA's size_bytes comes from the installer-written
 // Uninstall EstimatedSize, so it is approximate. Other launchers' sizes are not flagged.
@@ -91,6 +121,12 @@ const ONBOARDING_SEEN_KEY = "lp.onboardingSeen";
 const THEME_KEY = "lp.theme";
 const SORT_KEY = "lp.sort";
 const IGNORED_KEY = "lp.ignored";
+const DENSITY_KEY = "lp.density";
+const LANE_ORDER_KEY = "lp.laneOrder";
+const URGENT_FIRST_KEY = "lp.urgentFirst";
+const LAST_SEEN_KEY = "lp.lastSeen";
+// No answer from trigger_update / launch_game by then: stop waiting (the call may still act).
+const ACTION_TIMEOUT_MS = 30_000;
 
 // ---------------------------------------------------------------- storage
 // localStorage can throw or come back empty (private window, blocked data).
@@ -121,6 +157,8 @@ let refreshQueued = false; // at most one trailing refresh while a pass runs
 let lastCheckedAt: Date | null = null;
 let updateAllRunning = false;
 let refreshTimer: number | undefined;
+let listError: string | null = null; // launcher_ids failed: shown in the empty state with Retry
+let firstPassDone = false;
 
 let statusFilter: StatusFilter = "all";
 let sortMode: SortMode = "name";
@@ -132,11 +170,9 @@ const restOpenState = new Map<string, boolean>();
 // key `${launcher}:${gameId}` -> display name (Settings restore list) and the
 // installed build at the time it was ignored. An ignore covers one pending
 // update only: see pruneIgnored().
-interface IgnoredEntry {
-  label: string;
-  build: string | null;
-}
 const ignored = new Map<string, IgnoredEntry>();
+// key -> successful reads in a row that did not list the game (in memory only).
+const ignoredMissing = new Map<string, number>();
 
 // Row messages live here, not in the DOM, so a re-render keeps them.
 // key = gameKey (a launcher-level "Open" row uses `${launcher}:`).
@@ -180,25 +216,24 @@ function saveIgnored() {
   store.set(IGNORED_KEY, JSON.stringify(Object.fromEntries(ignored)));
 }
 
-// Rule (also stated in Settings): an ignore covers the update that was pending
-// when you clicked it. It ends by itself once a successful read shows the game
-// up to date or updating, shows a different installed build, or no longer
-// lists the game. Unknown and failed reads keep it.
-function shouldDropIgnore(entry: IgnoredEntry, game: { status: UpdateStatus; installed_build: string | null } | undefined): boolean {
-  if (!game) return true;
-  if (game.status === "up_to_date" || game.status === "updating") return true;
-  return entry.build != null && game.installed_build != null && game.installed_build !== entry.build;
-}
-
+// Rule: see ignoreVerdict() in logic.ts. Call once per settled read.
 function pruneIgnored(): boolean {
   let changed = false;
   for (const [key, entry] of ignored) {
-    const lane = lanes.get(key.slice(0, key.indexOf(":")));
+    const launcher = key.slice(0, key.indexOf(":"));
+    const lane = lanes.get(launcher);
     if (lane?.kind !== "ok") continue;
-    if (shouldDropIgnore(entry, lane.result.games.find((g) => gameKey(g) === key))) {
-      ignored.delete(key);
-      changed = true;
+    const v = ignoreVerdict(entry, lane.result.games.find((g) => gameKey(g) === key), ignoredMissing.get(key) ?? 0);
+    if (v === "missing") {
+      ignoredMissing.set(key, (ignoredMissing.get(key) ?? 0) + 1);
+      continue;
     }
+    ignoredMissing.delete(key);
+    if (v === "keep") continue;
+    // A new build's update is a new update: let the notification diff see it.
+    if (v === "drop-new-build") knownPending.get(launcher)?.delete(key);
+    ignored.delete(key);
+    changed = true;
   }
   if (changed) saveIgnored();
   return changed;
@@ -226,6 +261,12 @@ function stepZoom(dir: -1 | 0 | 1) {
 }
 
 applyZoom(getZoom());
+
+function applyDensity(d: string) {
+  if (d === "compact") document.documentElement.dataset.density = "compact";
+  else delete document.documentElement.dataset.density;
+}
+applyDensity(store.get(DENSITY_KEY) ?? "");
 
 // ------------------------------------------------------------------ theme
 function applyTheme(theme: Theme) {
@@ -266,7 +307,27 @@ function formatSize(bytes: number | null): string {
     value /= 1024;
     u += 1;
   }
-  return `${u >= 3 ? value.toFixed(1) : value.toFixed(0)} ${units[u]}`;
+  return `${(u >= 3 ? SIZE_FMT1 : SIZE_FMT0).format(Number(value.toFixed(decimals)))} ${units[u]}`;
+}
+// OS locale, like the dates (e.g. "1,4 GB" on a Slovak system).
+const SIZE_FMT1 = new Intl.NumberFormat(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: false });
+const SIZE_FMT0 = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0, useGrouping: false });
+
+function formatTime(ms: number): string {
+  const d = new Date(ms);
+  return d.toDateString() === new Date().toDateString()
+    ? d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+// English words like the rest of the UI (numbers in dates still follow the OS locale).
+const REL_FMT = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+function relTime(ms: number): string {
+  const min = Math.round((Date.now() - ms) / 60000);
+  if (min < 1) return "just now";
+  if (min < 60) return REL_FMT.format(-min, "minute");
+  const h = Math.round(min / 60);
+  return h < 48 ? REL_FMT.format(-h, "hour") : REL_FMT.format(-Math.round(h / 24), "day");
 }
 
 // A corrupt manifest value must not render as "Invalid Date": callers skip "".
@@ -275,18 +336,19 @@ function validDate(unixSeconds: number): Date | null {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
+// Cached formatters: toLocale*String builds a new one per call, which made a
+// 1500-row rebuild several times slower.
+const DATE_FMT = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric" });
+const DATETIME_FMT = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+
 function formatDate(unixSeconds: number): string {
-  return validDate(unixSeconds)?.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) ?? "";
+  const d = validDate(unixSeconds);
+  return d ? DATE_FMT.format(d) : "";
 }
 
 function formatDateTime(unixSeconds: number): string {
-  return (validDate(unixSeconds)?.toLocaleString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }) ?? "");
+  const d = validDate(unixSeconds);
+  return d ? DATETIME_FMT.format(d) : "";
 }
 
 // install_date is "YYYY-MM-DD HH:MM:SS" in machine-local time with no timezone,
@@ -363,9 +425,11 @@ function compareGames(a: Game, b: Game): number {
   let r = 0;
   if (sortMode === "status") r = STATUS_RANK[a.status] - STATUS_RANK[b.status];
   else if (sortMode === "last_played") r = cmpNullLast(a.last_played, b.last_played, true);
+  else if (sortMode === "play_time") r = cmpNullLast(a.play_time_minutes ?? null, b.play_time_minutes ?? null, true);
   else if (sortMode === "size") r = cmpNullLast(a.size_bytes, b.size_bytes, true);
-  return r !== 0 ? r : a.name.localeCompare(b.name);
+  return r !== 0 ? r : NAME_COLLATOR.compare(a.name, b.name);
 }
+const NAME_COLLATOR = new Intl.Collator(); // same order as localeCompare, without a new collator per call
 
 // --------------------------------------------------------------- icons (H2)
 // Icons are requested only when their <img> becomes visible (rows inside a
@@ -410,7 +474,9 @@ function getIconObserver(): IntersectionObserver {
           });
         }
       },
-      { root: $("#container"), rootMargin: "200px" },
+      // Viewport root: at large text sizes the page scrolls instead of #container.
+      // Ancestor clipping still applies, so rows scrolled out of #container stay unrequested.
+      { root: null, rootMargin: "200px" },
     );
   }
   return iconObserver;
@@ -530,8 +596,9 @@ function buildSubLine(game: Game, result: ProviderResult): HTMLElement | null {
     }
     if (game.update_scheduled != null && formatDateTime(game.update_scheduled)) {
       const s = document.createElement("span");
-      s.textContent = `Scheduled ${formatDateTime(game.update_scheduled)}`;
-      s.title = "When the launcher plans to start this update";
+      const past = game.update_scheduled * 1000 < Date.now();
+      s.textContent = `${past ? "Was scheduled for" : "Scheduled"} ${formatDateTime(game.update_scheduled)}`;
+      s.title = past ? "The time the launcher had planned for this update has passed" : "When the launcher plans to start this update";
       parts.push(s);
     }
     if (game.status === "update_available" && !result.can_update) {
@@ -540,8 +607,14 @@ function buildSubLine(game: Game, result: ProviderResult): HTMLElement | null {
   }
   if (game.installed_build) parts.push(`Build ${game.installed_build}`);
   if (game.last_updated != null && formatDate(game.last_updated)) parts.push(`Updated ${formatDate(game.last_updated)}`);
-  if (game.last_played != null && formatDate(game.last_played)) parts.push(`Played ${formatDate(game.last_played)}`);
+  if (game.last_played != null && formatDate(game.last_played)) parts.push(`Last played ${formatDate(game.last_played)}`);
   if (game.install_date) parts.push(`Installed ${formatInstallDate(game.install_date)}`);
+  if (game.play_time_minutes != null) {
+    const pt = document.createElement("span");
+    pt.textContent = playTimeText(game.play_time_minutes);
+    pt.title = PLAY_TIME_TIP;
+    parts.push(pt);
+  }
 
   if (parts.length === 0) return null;
   const line = document.createElement("div");
@@ -581,12 +654,27 @@ function rowButtonsFocusIds(key: string): string[] {
   return ["update", "ignore", "restore", "launch"].map((p) => `${p}:${key}`);
 }
 
-function buildGameRow(game: Game, result: ProviderResult, isIgnored = false): HTMLElement {
+// trigger_update / launch_game with a time limit, so a call that never settles
+// (e.g. behind an unanswered UAC prompt) can't keep a button or Update all stuck.
+function invokeAction(cmd: "trigger_update" | "launch_game", launcher: string, gameId: string): Promise<unknown> {
+  return withTimeout(invoke(cmd, { launcher, gameId }), ACTION_TIMEOUT_MS).catch((err) => {
+    throw err instanceof Error && err.message.startsWith("timed out")
+      ? `no answer after ${ACTION_TIMEOUT_MS / 1000} s (the launcher may still act on it)`
+      : err;
+  });
+}
+
+// `stale` = this lane's latest check failed and these are the last good read's
+// games: no Update / Ignore on data that may be out of date.
+function buildGameRow(game: Game, result: ProviderResult, isIgnored = false, stale = false): HTMLElement {
   const row = document.createElement("div");
   row.className = isIgnored ? "game-row game-row-ignored" : "game-row";
   row.setAttribute("role", "listitem");
   const key = gameKey(game);
   row.dataset.key = key;
+  // j/k / arrow-key stop (not in the Tab order: the buttons are).
+  row.tabIndex = -1;
+  row.dataset.focusId = `row:${key}`;
   row.dataset.name = `${game.name} ${launcherLabel(game.launcher, result.name)}`.toLowerCase();
   // Ignored rows match only the "All" chip: they are out of the counts on purpose.
   row.dataset.status = isIgnored ? "ignored" : game.status;
@@ -594,7 +682,9 @@ function buildGameRow(game: Game, result: ProviderResult, isIgnored = false): HT
 
   const status = document.createElement("span");
   status.className = `status status-${game.status}`;
-  status.textContent = isIgnored ? `${STATUS_LABEL[game.status]} (ignored)` : STATUS_LABEL[game.status];
+  status.textContent = STATUS_LABEL[game.status];
+  if (game.status_reason) status.title = game.status_reason;
+  else if (game.status === "unknown") status.title = UNKNOWN_TIP;
 
   const nameWrap = document.createElement("span");
   nameWrap.className = "game-name";
@@ -603,6 +693,13 @@ function buildGameRow(game: Game, result: ProviderResult, isIgnored = false): HT
   name.textContent = game.name;
   name.title = game.name;
   nameWrap.append(buildGameIcon(game), name);
+  if (isIgnored) {
+    const tag = document.createElement("span");
+    tag.className = "tag";
+    tag.textContent = "Ignored";
+    tag.title = "Left out of the counts, notifications and Update all";
+    nameWrap.append(tag);
+  }
   if (game.size_bytes != null) {
     const size = document.createElement("span");
     size.className = "game-size";
@@ -617,17 +714,18 @@ function buildGameRow(game: Game, result: ProviderResult, isIgnored = false): HT
 
   // Only "update_available" gets the amber Update button — amber means
   // actionable, and re-triggering an update that is already running is not.
-  if (!isIgnored && game.status === "update_available" && result.can_update) {
+  if (!isIgnored && !stale && game.status === "update_available" && result.can_update) {
     const btn = document.createElement("button");
     btn.className = "btn-update";
-    btn.textContent = "Update";
+    const request = updateKind(game.launcher) === "request";
+    // Only Steam takes a per-game request; elsewhere the button only opens the launcher, and says so.
+    btn.textContent = request ? "Update" : "Open launcher";
     btn.dataset.focusId = `update:${key}`;
-    btn.setAttribute("aria-label", `Update ${game.name}`);
-    btn.title =
-      updateKind(game.launcher) === "request" ? `Ask ${launcherName} to verify this game` : `Open ${launcherName} to update it there`;
+    btn.setAttribute("aria-label", request ? `Update ${game.name}` : `Open ${launcherName} to update ${game.name}`);
+    btn.title = request ? `Ask ${launcherName} to verify this game` : `Open ${launcherName} to update it there`;
     btn.onclick = () => {
       btn.disabled = true;
-      invoke("trigger_update", { launcher: game.launcher, gameId: game.id })
+      invokeAction("trigger_update", game.launcher, game.id)
         .then(() => {
           showRowMsg(key, updateSentText(game, launcherName), false, 15_000);
           // Re-read a little later so the row shows what the launcher now reports.
@@ -641,7 +739,7 @@ function buildGameRow(game: Game, result: ProviderResult, isIgnored = false): HT
     actions.append(btn);
   }
 
-  if (!isIgnored && game.status === "update_available") {
+  if (!isIgnored && !stale && game.status === "update_available") {
     const ign = document.createElement("button");
     ign.className = "btn-quiet";
     ign.textContent = "Ignore";
@@ -685,7 +783,7 @@ function buildGameRow(game: Game, result: ProviderResult, isIgnored = false): HT
     launchBtn.setAttribute("aria-label", `Launch ${game.name}`);
     launchBtn.onclick = () => {
       launchBtn.disabled = true;
-      invoke("launch_game", { launcher: game.launcher, gameId: game.id })
+      invokeAction("launch_game", game.launcher, game.id)
         .catch((err) => showRowMsg(key, `Launch failed: ${err}`, true))
         .finally(() => {
           launchBtn.disabled = false;
@@ -697,6 +795,14 @@ function buildGameRow(game: Game, result: ProviderResult, isIgnored = false): HT
   row.append(status, nameWrap, actions);
   const sub = buildSubLine(game, result);
   if (sub) row.append(sub);
+  if (game.status_reason) {
+    // Visible, not only a tooltip; clamped to two lines by CSS, full text in the title.
+    const why = document.createElement("div");
+    why.className = "row-reason";
+    why.textContent = game.status === "unknown" ? `Why unknown: ${game.status_reason}` : `Note: ${game.status_reason}`;
+    why.title = game.status_reason;
+    row.append(why);
+  }
   attachRowMsg(row);
   return row;
 }
@@ -709,7 +815,30 @@ function buildChevron(): HTMLElement {
   return c;
 }
 
-function buildLauncherSection(launcher: string, result: ProviderResult): HTMLElement {
+// Text for a lane's "data from" marker; patched in place (renderLaneTimes) so a
+// refresh that read the same data does not need to rebuild the lane.
+function laneTimeText(state: LaneState): { text: string; title: string } {
+  if (state.kind === "ok") return { text: `data from ${formatTime(state.checkedAt)}`, title: `Read ${relTime(state.checkedAt)}` };
+  if (state.kind === "error" && state.last)
+    return {
+      text: `check failed ${formatTime(state.failedAt)} · data from ${formatTime(state.last.checkedAt)}`,
+      title: "The latest check failed; the list below is from the last check that worked",
+    };
+  return { text: "", title: "" };
+}
+
+function renderLaneTimes() {
+  document.querySelectorAll<HTMLElement>(".lane-time").forEach((el) => {
+    const s = lanes.get(el.dataset.launcher ?? "");
+    if (!s) return;
+    const t = laneTimeText(s);
+    if (el.textContent !== t.text) el.textContent = t.text;
+    el.title = t.title;
+  });
+}
+
+function buildLauncherSection(launcher: string, result: ProviderResult, staleErr?: Extract<LaneState, { kind: "error" }>): HTMLElement {
+  const stale = !!staleErr;
   const visible = visibleGamesOf(result);
   const ignoredGames = result.games.filter((g) => ignored.has(gameKey(g))).sort(compareGames);
   const ignoredCount = ignoredGames.length;
@@ -720,10 +849,11 @@ function buildLauncherSection(launcher: string, result: ProviderResult): HTMLEle
   const label = launcherLabel(launcher, result.name);
 
   const section = document.createElement("details");
-  section.className = "launcher-section";
+  section.className = stale ? "launcher-section lane-stale" : "launcher-section";
   section.dataset.launcher = launcher;
-  section.dataset.pending = String(pendingTotal);
-  section.open = openState.get(launcher) ?? pendingTotal > 0;
+  // Default-open: lanes with updates, and a lane whose check failed (its banner says why).
+  section.dataset.pending = String(stale ? 1 : pendingTotal);
+  section.open = openState.get(launcher) ?? (stale || pendingTotal > 0);
 
   const summary = document.createElement("summary");
   summary.dataset.focusId = `lane:${launcher}`;
@@ -734,12 +864,18 @@ function buildLauncherSection(launcher: string, result: ProviderResult): HTMLEle
     if (!isFiltering()) openState.set(launcher, !section.open);
   });
 
-  const title = document.createElement("span");
+  // A heading, so screen-reader users can jump launcher to launcher.
+  const title = document.createElement("h2");
   title.className = "lane-title";
   title.textContent = label;
   summary.appendChild(title);
 
-  if (pendingTotal > 0) {
+  if (stale) {
+    const badge = document.createElement("span");
+    badge.className = "lane-badge lane-badge-failed";
+    badge.textContent = "Check failed";
+    summary.appendChild(badge);
+  } else if (pendingTotal > 0) {
     const badge = document.createElement("span");
     badge.className = "lane-badge";
     badge.textContent = pendingLabel(counts);
@@ -760,19 +896,32 @@ function buildLauncherSection(launcher: string, result: ProviderResult): HTMLEle
   }
   if (ignoredCount > 0) metaText += ` · ${ignoredCount} ignored`;
   meta.textContent = metaText;
-  summary.appendChild(meta);
+  const time = document.createElement("span");
+  time.className = "lane-time";
+  time.dataset.launcher = launcher;
+  summary.append(meta, time);
   section.appendChild(summary);
 
   // role="list" only on containers whose direct children are the rows.
   const body = document.createElement("div");
   body.className = "launcher-body";
 
+  if (staleErr) {
+    const banner = document.createElement("div");
+    banner.className = "lane-banner";
+    const text = document.createElement("span");
+    text.className = "error-text";
+    text.textContent = `Check failed: ${staleErr.message}. Showing the list from the last check that worked; statuses may be out of date and are left out of the counts and Update all.`;
+    banner.append(text, buildRetryButton(launcher, staleErr));
+    body.appendChild(banner);
+  }
+
   if (needsUpdate.length > 0) {
     const pendingList = document.createElement("div");
     pendingList.className = "pending-list";
     pendingList.setAttribute("role", "list");
     pendingList.setAttribute("aria-label", `${label}: needs update`);
-    needsUpdate.forEach((g) => pendingList.appendChild(buildGameRow(g, result)));
+    needsUpdate.forEach((g) => pendingList.appendChild(buildGameRow(g, result, false, stale)));
     body.appendChild(pendingList);
   }
 
@@ -798,8 +947,8 @@ function buildLauncherSection(launcher: string, result: ProviderResult): HTMLEle
     const restBody = document.createElement("div");
     restBody.setAttribute("role", "list");
     restBody.setAttribute("aria-label", `${label}: other games`);
-    rest.forEach((g) => restBody.appendChild(buildGameRow(g, result)));
-    ignoredGames.forEach((g) => restBody.appendChild(buildGameRow(g, result, true)));
+    rest.forEach((g) => restBody.appendChild(buildGameRow(g, result, false, stale)));
+    ignoredGames.forEach((g) => restBody.appendChild(buildGameRow(g, result, true, stale)));
     restSection.appendChild(restBody);
     body.appendChild(restSection);
   }
@@ -826,15 +975,19 @@ function buildErrorRow(launcher: string, state: Extract<LaneState, { kind: "erro
   glyph.textContent = "!";
   const text = document.createElement("span");
   text.className = "error-text";
-  text.textContent = `${launcherLabel(launcher, state.name)} — check failed: ${state.message}`;
+  text.textContent = `${launcherLabel(launcher, state.name)} — check failed at ${formatTime(state.failedAt)}: ${state.message}`;
+  el.append(glyph, text, buildRetryButton(launcher, state));
+  return el;
+}
+
+function buildRetryButton(launcher: string, state: Extract<LaneState, { kind: "error" }>): HTMLButtonElement {
   const retry = document.createElement("button");
   retry.textContent = state.retrying ? "Retrying…" : "Retry";
   retry.disabled = state.retrying;
   retry.dataset.focusId = `retry:${launcher}`;
   retry.setAttribute("aria-label", `Retry ${launcherLabel(launcher, state.name)}`);
   retry.onclick = () => void retryLane(launcher);
-  el.append(glyph, text, retry);
-  return el;
+  return retry;
 }
 
 function buildConnectedRow(result: ProviderResult): HTMLElement {
@@ -845,14 +998,19 @@ function buildConnectedRow(result: ProviderResult): HTMLElement {
   const key = `${result.id}:`;
   row.dataset.key = key;
   const name = document.createElement("span");
-  name.append(buildLauncherIcon(result.id), buildRunningDot(result.running), launcherLabel(result.id, result.name));
+  const note = document.createElement("span");
+  note.className = "muted connected-note";
+  note.textContent = DETECT_ONLY.has(result.id)
+    ? "detected; LaunchPilot can't read this launcher's game list"
+    : "game list read: no installed games";
+  name.append(buildLauncherIcon(result.id), buildRunningDot(result.running), launcherLabel(result.id, result.name), note);
   const btn = document.createElement("button");
   btn.textContent = "Open";
   btn.dataset.focusId = `open:${result.id}`;
   btn.setAttribute("aria-label", `Open ${launcherLabel(result.id, result.name)}`);
   btn.onclick = () => {
     btn.disabled = true;
-    invoke("trigger_update", { launcher: result.id, gameId: "" })
+    invokeAction("trigger_update", result.id, "")
       .catch((err) => showRowMsg(key, `Open failed: ${err}`, true))
       .finally(() => {
         btn.disabled = false;
@@ -878,7 +1036,7 @@ function renderConnected() {
   section.className = "connected-only";
   const heading = document.createElement("p");
   heading.className = "muted";
-  heading.textContent = "Connected (no game list available):";
+  heading.textContent = "Installed, no games listed:";
   const wrap = document.createElement("div");
   wrap.setAttribute("role", "list");
   results.forEach((r) => wrap.appendChild(buildConnectedRow(r)));
@@ -891,7 +1049,9 @@ function laneElement(id: string, state: LaneState): HTMLElement | null {
     case "loading":
       return buildLoadingPlaceholder(id);
     case "error":
-      return buildErrorRow(id, state);
+      return state.last && state.last.result.games.length > 0
+        ? buildLauncherSection(id, state.last.result, state)
+        : buildErrorRow(id, state);
     case "ok":
       return state.result.games.length > 0 ? buildLauncherSection(id, state.result) : null;
     default:
@@ -899,7 +1059,21 @@ function laneElement(id: string, state: LaneState): HTMLElement | null {
   }
 }
 
-// Urgency order: lanes with updates, then failed checks, then the rest; ties keep backend order.
+// User's order (Settings) of launcher ids; ids not in it follow in backend order.
+function userLaneOrder(): string[] {
+  try {
+    const v: unknown = JSON.parse(store.get(LANE_ORDER_KEY) ?? "[]");
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function urgentFirst(): boolean {
+  return store.get(URGENT_FIRST_KEY) !== "0";
+}
+
+// Default: lanes with updates, then failed checks, then the rest (see orderLanes).
 function sortedLaneIds(): string[] {
   const rank = (id: string): number => {
     const s = lanes.get(id);
@@ -907,31 +1081,68 @@ function sortedLaneIds(): string[] {
     if (s?.kind === "error") return 1;
     return 2;
   };
-  return [...launcherIds].sort((a, b) => rank(a) - rank(b) || launcherIds.indexOf(a) - launcherIds.indexOf(b));
+  return orderLanes(launcherIds, rank, userLaneOrder(), urgentFirst());
 }
+
+// M1: lanes re-order on every pass. Only while the user is mid-interaction in
+// the list (pointer or key input there in the last second) is the move put
+// off, and then it runs as soon as that second has passed.
+const REORDER_QUIET_MS = 1000;
+let lastListInput = 0;
+let reorderTimer: number | undefined;
 
 function reorderList() {
   const list = $("#game-list");
   if (!list) return;
-  // Moving a node drops focus; don't shuffle under a keyboard user.
-  if (document.activeElement && list.contains(document.activeElement)) return;
+  const wait = lastListInput + REORDER_QUIET_MS - Date.now();
+  if (wait > 0) {
+    window.clearTimeout(reorderTimer);
+    reorderTimer = window.setTimeout(reorderList, wait + 20);
+    return;
+  }
   const want = sortedLaneIds()
     .map((id) => laneEls.get(id))
     .filter((el): el is HTMLElement => !!el);
-  want.forEach((el, i) => {
-    if (list.children[i] !== el) list.insertBefore(el, list.children[i] ?? null);
+  // moveBefore (Chromium 133+) keeps focus; elsewhere withFocusKept restores it.
+  type MoveList = HTMLElement & { moveBefore?: (n: Node, ref: Node | null) => void };
+  const l = list as MoveList;
+  const move = (el: Node, ref: Node | null) => (l.moveBefore ? l.moveBefore(el, ref) : list.insertBefore(el, ref));
+  withFocusKept(() => {
+    want.forEach((el, i) => {
+      if (list.children[i] !== el) move(el, list.children[i] ?? null);
+    });
+    const connected = list.querySelector(".connected-only");
+    if (connected && list.lastElementChild !== connected) move(connected, null);
   });
-  const connected = list.querySelector(".connected-only");
-  if (connected && list.lastElementChild !== connected) list.appendChild(connected);
+}
+
+// M5: what a lane's DOM depends on. Same signature = the lane is not rebuilt
+// (a timer refresh usually reads identical data). Times are patched separately.
+const laneSigs = new Map<string, string>();
+function laneSig(state: LaneState): string {
+  const read = state.kind === "ok" ? state.result : state.kind === "error" ? state.last?.result : undefined;
+  const now = Date.now();
+  return JSON.stringify([
+    state.kind,
+    state.kind === "error" ? [state.message, state.retrying, state.last ? 0 : state.failedAt] : 0,
+    read ?? null,
+    read ? read.games.filter((g) => ignored.has(gameKey(g))).map(gameKey) : 0,
+    read ? read.games.map((g) => (g.update_scheduled ?? Infinity) * 1000 < now) : 0,
+    sortMode,
+  ]);
 }
 
 // Replaces one lane's DOM in place (no full wipe), keeping everything else untouched.
-function renderLane(id: string) {
+// Returns false when nothing had to change.
+function renderLane(id: string): boolean {
   const list = $("#game-list");
-  if (!list) return;
+  if (!list) return false;
   list.querySelector("#initial-loading")?.remove();
   const state = lanes.get(id);
   const old = laneEls.get(id);
+  const sig = state ? laneSig(state) : "";
+  if (old?.isConnected && laneSigs.get(id) === sig) return false;
+  laneSigs.set(id, sig);
   const next = state ? laneElement(id, state) : null;
   if (next) {
     if (old && old.isConnected) old.replaceWith(next);
@@ -941,19 +1152,42 @@ function renderLane(id: string) {
     old?.remove();
     laneEls.delete(id);
   }
+  return true;
 }
 
 function setLane(id: string, state: LaneState) {
   const prev = lanes.get(id);
+  if (state.kind === "error" && !state.last) {
+    // Keep the last good list on screen (marked as old) instead of dropping it.
+    const last = prev?.kind === "ok" ? { result: prev.result, checkedAt: prev.checkedAt } : prev?.kind === "error" ? prev.last : undefined;
+    if (last) state = { ...state, last };
+  }
   // Speak a failed check once, not on every refresh that still fails.
   if (state.kind === "error" && !state.retrying && !(prev?.kind === "error" && prev.message === state.message)) {
     announce(`${launcherLabel(id, state.name)}: check failed: ${state.message}`);
   }
+  lanes.set(id, state);
+  let changed = false;
   withFocusKept(() => {
-    lanes.set(id, state);
-    renderLane(id);
-    renderConnected();
+    changed = renderLane(id);
+    if (changed) renderConnected();
   });
+  renderLaneTimes();
+  if (changed) scheduleUi();
+}
+
+// Coalesces the list-wide work (stats, filters, order) of several lanes that
+// settle close together into one pass. A timer, not rAF: rAF does not run while
+// the window is hidden in the tray.
+let uiTimer: number | undefined;
+function scheduleUi() {
+  if (uiTimer !== undefined) return;
+  uiTimer = window.setTimeout(() => {
+    uiTimer = undefined;
+    updateStats();
+    applyFilters();
+    reorderList();
+  }, 0);
 }
 
 function rebuildAll() {
@@ -962,8 +1196,9 @@ function rebuildAll() {
   withFocusKept(() => {
     for (const id of launcherIds) renderLane(id);
     renderConnected();
-    reorderList();
   });
+  renderLaneTimes();
+  reorderList();
   if (container) container.scrollTop = top;
   updateStats();
   applyFilters();
@@ -973,6 +1208,7 @@ function rebuildAll() {
 // One lane changed (Ignore / Restore): re-render only that lane.
 function refreshLaneUi(launcher: string) {
   withFocusKept(() => renderLane(launcher));
+  renderLaneTimes();
   updateStats();
   applyFilters();
   reorderList();
@@ -996,6 +1232,8 @@ function updateStats() {
 
   if (updateAllBtn && !updateAllRunning) {
     const n = updatableGames().length;
+    // Hiding the focused button would drop focus to <body>: hand it to Refresh first.
+    if (n === 0 && document.activeElement === updateAllBtn) $("#refresh-btn")?.focus();
     updateAllBtn.hidden = n === 0;
     updateAllBtn.textContent = `Update all (${n})`;
     updateAllBtn.setAttribute("aria-label", `Update all, ${plural(n, "game")}`);
@@ -1017,18 +1255,23 @@ function syncBusyButtons() {
   }
 }
 
-function setLastChecked(text: string) {
+function setLastChecked(text: string, title = "") {
   const el = $("#last-checked");
-  if (el) el.textContent = text;
+  if (!el) return;
+  el.textContent = text;
+  el.title = title;
 }
 
-// Shows the date too when the last check was not today (app left in the tray).
+// Relative ("5 minutes ago", kept current by a 1-minute timer), exact time in
+// the tooltip, and which launchers' latest check failed: old data is never shown as fresh.
 function renderLastChecked() {
   if (loadingNow || !lastCheckedAt) return;
-  const sameDay = lastCheckedAt.toDateString() === new Date().toDateString();
+  const failed = launcherIds.filter((id) => lanes.get(id)?.kind === "error").map((id) => launcherLabel(id));
   setLastChecked(
-    `Last checked ${sameDay ? lastCheckedAt.toLocaleTimeString() : lastCheckedAt.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`,
+    `Last checked ${relTime(lastCheckedAt.getTime())}${failed.length ? ` · check failed: ${failed.join(", ")}` : ""}`,
+    `Last check finished ${lastCheckedAt.toLocaleString()}`,
   );
+  renderLaneTimes();
 }
 
 function renderNotDetected() {
@@ -1037,7 +1280,8 @@ function renderNotDetected() {
   const list = $("#not-detected-list");
   if (!det || !summary || !list) return;
   const names = launcherIds.filter((id) => lanes.get(id)?.kind === "absent").map((id) => launcherLabel(id));
-  det.hidden = loadingNow || names.length === 0;
+  // Hidden only until the first pass has an answer, not during every refresh.
+  det.hidden = !firstPassDone || names.length === 0;
   summary.textContent = `Not found on this PC (${names.length})`;
   list.textContent = `${names.join(", ")}. LaunchPilot looked for these launchers and found no install.`;
 }
@@ -1059,10 +1303,16 @@ async function fetchLauncher(id: string): Promise<LaneState> {
     const result = await withTimeout(invoke<ProviderResult | null>("provider_data", { launcher: id }), PROVIDER_TIMEOUT_MS);
     if (!result) return { kind: "absent" };
     // A failed read is not "no games": say so.
-    if (result.error) return { kind: "error", name: result.name, message: result.error, retrying: false };
-    return { kind: "ok", result };
+    if (result.error) return { kind: "error", name: result.name, message: result.error, retrying: false, failedAt: Date.now() };
+    return { kind: "ok", result, checkedAt: Date.now() };
   } catch (err) {
-    return { kind: "error", name: launcherLabel(id), message: err instanceof Error ? err.message : String(err), retrying: false };
+    return {
+      kind: "error",
+      name: launcherLabel(id),
+      message: err instanceof Error ? err.message : String(err),
+      retrying: false,
+      failedAt: Date.now(),
+    };
   }
 }
 
@@ -1076,23 +1326,86 @@ async function retryLane(id: string) {
   // A refresh started meanwhile: its newer result wins.
   if (gen !== loadRequestId) return;
   setLane(id, next);
-  finishPass();
+  finishPass(true);
 }
 
+// The list is marked busy only for the first load: some screen readers skip
+// an aria-busy region, and later passes keep valid rows on screen throughout.
 function setBusy(busy: boolean) {
-  $("#game-list")?.setAttribute("aria-busy", String(busy));
+  if (!busy || !firstPassDone) $("#game-list")?.setAttribute("aria-busy", String(busy));
   $("#refresh-btn")?.setAttribute("aria-busy", String(busy));
+}
+
+// ------------------------------------------------------------ what changed
+interface StoredSnapshot {
+  at: number;
+  ok: string[]; // launchers read successfully in that check
+  games: Snapshot;
+}
+
+function takeSnapshot(at: number): StoredSnapshot {
+  const ok: string[] = [];
+  const games: Snapshot = {};
+  for (const [id, s] of lanes) {
+    if (s.kind !== "ok") continue;
+    ok.push(id);
+    for (const g of s.result.games) games[gameKey(g)] = { name: g.name, status: g.status };
+  }
+  return { at, ok, games };
+}
+
+function loadStoredSnapshot(): StoredSnapshot | null {
+  try {
+    const v = JSON.parse(store.get(LAST_SEEN_KEY) ?? "null") as StoredSnapshot | null;
+    return v && typeof v.at === "number" && Array.isArray(v.ok) && v.games && typeof v.games === "object" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+let lastSnapshot: StoredSnapshot | null = null;
+let fromEarlierSession = false;
+
+// Compares this completed check with the previous one (or, on the first check,
+// the last check of an earlier session) and shows what differs. Returns the text ("" = nothing).
+function showChanges(now: number): string {
+  if (!lastSnapshot) {
+    lastSnapshot = loadStoredSnapshot();
+    fromEarlierSession = true;
+  }
+  const next = takeSnapshot(now);
+  const prev = lastSnapshot;
+  lastSnapshot = next;
+  const earlier = fromEarlierSession;
+  fromEarlierSession = false;
+  store.set(LAST_SEEN_KEY, JSON.stringify(next));
+  if (!prev) return "";
+  const text = changesText(
+    diffSnapshots(prev.games, next.games, (l) => prev.ok.includes(l) && next.ok.includes(l), (k) => ignored.has(k)),
+  );
+  if (!text) return "";
+  const el = $("#changes");
+  const msg = $("#changes-text");
+  if (el && msg) {
+    msg.textContent = earlier
+      ? `Since LaunchPilot's last check in an earlier session (${formatTime(prev.at)}): ${text}.`
+      : `Since the previous check (${formatTime(prev.at)}): ${text}.`;
+    el.hidden = false;
+  }
+  return text;
 }
 
 // Loads each launcher independently and renders it the moment it resolves.
 // Existing lanes stay on screen until their replacement arrives (no wipe).
 // Only one pass runs at a time; a request during a pass queues one more.
-async function loadGames() {
+// `userStarted`: a timer pass speaks to screen readers only when something changed.
+async function loadGames(userStarted = false) {
   const list = $("#game-list");
   if (!list) return;
 
   if (updateAllRunning) {
-    setAction("Refresh queued until Update all finishes.");
+    // Update all re-reads when it finishes; its result banner stays.
+    refreshQueued = true;
     return;
   }
   if (loadingNow) {
@@ -1103,20 +1416,22 @@ async function loadGames() {
   refreshQueued = false;
   const requestId = ++loadRequestId;
   setBusy(true);
-  announce("Refreshing launchers…");
+  if (userStarted) announce("Refreshing launchers…");
+  const pendingBefore = countPending(allVisibleGames()).available;
   let completed = false;
 
   try {
     let ids: string[];
     try {
       ids = await withTimeout(invoke<string[]>("launcher_ids"), PROVIDER_TIMEOUT_MS);
+      listError = null;
     } catch (err) {
       list.querySelector("#initial-loading")?.remove();
-      const empty = $("#empty-state");
-      if (empty) {
-        empty.hidden = false;
-        empty.textContent = `Failed to list launchers: ${err instanceof Error ? err.message : err}`;
-      }
+      listError = `Could not list the launchers: ${err instanceof Error ? err.message : err}`;
+      if (launcherIds.length > 0) setAction(`${listError}. The list below is from the previous check.`, 60_000);
+      else announce(listError);
+      // A lane retry that this failed pass superseded must not stay "Retrying…".
+      for (const [id, s] of lanes) if (s.kind === "error" && s.retrying) setLane(id, { ...s, retrying: false });
       return;
     }
 
@@ -1135,22 +1450,26 @@ async function loadGames() {
           if (requestId !== loadRequestId) return;
           settled += 1;
           setLane(id, state);
-          updateStats();
-          applyFilters();
           if (settled < ids.length) setLastChecked(`Checking launchers ${settled}/${ids.length}…`);
         }),
       ),
     );
     lastCheckedAt = new Date();
     completed = true;
+    firstPassDone = true;
   } finally {
     loadingNow = false;
     setBusy(false);
-    finishPass();
+    finishPass(completed);
     renderLastChecked();
     if (completed) {
+      const changed = showChanges(lastCheckedAt!.getTime());
       const c = countPending(allVisibleGames());
-      announce(`Refresh finished. ${plural(allVisibleGames().length, "game")}, ${pendingLabel(c) || "no updates"}.`);
+      if (userStarted) {
+        announce(`Refresh finished. ${plural(allVisibleGames().length, "game")}, ${pendingLabel(c) || "no updates"}.${changed ? ` Changed: ${changed}.` : ""}`);
+      } else if (changed || c.available !== pendingBefore) {
+        announce(changed ? `Changed: ${changed}.` : `${pendingLabel(c) || "No updates"}.`);
+      }
     }
     if (refreshQueued) {
       refreshQueued = false;
@@ -1159,10 +1478,11 @@ async function loadGames() {
   }
 }
 
-// After all lanes of a pass (or one retry) have settled.
-function finishPass() {
+// After all lanes of a pass (or one retry) have settled. `readHappened` =
+// new launcher data arrived (not a pass that failed before reading anything).
+function finishPass(readHappened = false) {
   // Before the notification diff, so an ended ignore is not hidden from it.
-  if (pruneIgnored()) {
+  if (readHappened && pruneIgnored()) {
     rebuildAll();
     renderIgnoredList();
   }
@@ -1186,28 +1506,6 @@ let shellSettings: ShellSettings = { tray: false, notify: false, autostart: fals
 // absent from the map has never been read OK in this session: its first
 // successful read only seeds the map, so starting the app never notifies.
 const knownPending = new Map<string, Set<string>>();
-
-// Pure: one launcher's new baseline and the names to notify about.
-// Real transitions only: update_available now, and not pending at the last
-// good read. "updating" counts as known (updating -> update_available doesn't
-// re-notify), Unknown never qualifies, and Unknown does not erase the
-// baseline either: a game keeps its previous known state until a definitive
-// status (or its disappearance) replaces it, so a network blip can't re-notify.
-// `prev` undefined = first good read: only seeds, never notifies.
-function diffPending(
-  prev: ReadonlySet<string> | undefined,
-  games: ReadonlyArray<{ key: string; name: string; status: UpdateStatus }>,
-  isIgnored: (key: string) => boolean,
-): { next: Set<string>; fresh: string[] } {
-  const next = new Set<string>();
-  const fresh: string[] = [];
-  for (const g of games) {
-    const pending = g.status === "update_available" || g.status === "updating";
-    if (pending || (g.status === "unknown" && prev?.has(g.key))) next.add(g.key);
-    if (prev && g.status === "update_available" && !prev.has(g.key) && !isIgnored(g.key)) fresh.push(g.name);
-  }
-  return { next, fresh };
-}
 
 // A failed/absent lane keeps its previous baseline (a flaky launcher can't re-notify).
 function takeNewUpdates(): string[] {
@@ -1283,12 +1581,29 @@ function applyFilters() {
   const empty = $("#empty-state");
   if (!empty) return;
   let text = "";
-  if (filtering && hasLanes && !anyMatch) {
+  let button = "";
+  if (listError && launcherIds.length === 0) {
+    text = listError;
+    button = "Retry";
+  } else if (filtering && hasLanes && !anyMatch) {
     text = query !== "" ? `No games match "${search?.value.trim()}".` : "No games with this status.";
   } else if (!loadingNow && launcherIds.length > 0 && ![...lanes.values()].some((s) => s.kind === "ok" || s.kind === "error")) {
-    text = "No games found (no supported launcher detected, or none installed).";
+    text = `No supported launcher was found on this PC. LaunchPilot looked for: ${launcherIds.map((id) => launcherLabel(id)).join(", ")}.`;
+    button = "Look again";
   }
-  empty.textContent = text;
+  // Rebuilt only when it changes, so a focused Retry button is not replaced.
+  const sig = `${text}|${button}`;
+  if (empty.dataset.sig !== sig) {
+    empty.dataset.sig = sig;
+    empty.replaceChildren(text);
+    if (button) {
+      const b = document.createElement("button");
+      b.textContent = button;
+      b.className = "empty-btn";
+      b.onclick = () => void loadGames(true);
+      empty.append(" ", b);
+    }
+  }
   empty.hidden = text === "";
 }
 
@@ -1453,12 +1768,13 @@ async function runUpdateAll() {
   let requested = 0;
   const opened: string[] = [];
   let failedGames = 0;
+  let firstFailure = "";
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i];
     const label = launcherLabel(step.launcher);
     btn.textContent = `Working ${i + 1}/${steps.length}…`;
     try {
-      await invoke("trigger_update", { launcher: step.launcher, gameId: step.gameId });
+      await invokeAction("trigger_update", step.launcher, step.gameId);
       if (step.gameId) {
         requested += 1;
         showRowMsg(gameKey(step.games[0]), updateSentText(step.games[0], label), false, RESULT_MS);
@@ -1468,6 +1784,7 @@ async function runUpdateAll() {
       }
     } catch (err) {
       failedGames += step.games.length;
+      if (!firstFailure) firstFailure = `${step.gameId ? step.games[0].name : label}: ${err}`;
       for (const g of step.games) {
         showRowMsg(gameKey(g), step.gameId ? `Update failed: ${err}` : `Could not open ${label}: ${err}`, true, RESULT_MS);
       }
@@ -1477,7 +1794,9 @@ async function runUpdateAll() {
   const parts: string[] = [];
   if (requested > 0) parts.push(`Requests sent for ${plural(requested, "game")}`);
   if (opened.length > 0) parts.push(`opened ${opened.join(", ")}: start those updates there`);
-  if (failedGames > 0) parts.push(`${failedGames} failed (the reason is on ${failedGames === 1 ? "that row" : "those rows"})`);
+  // The first reason goes in the banner too: the failed row may be collapsed or filtered out.
+  if (failedGames > 0)
+    parts.push(`${failedGames} failed (${firstFailure}${failedGames > 1 ? "; the other reasons are on their rows" : ""})`);
   const text = parts.join("; ");
   setAction(`${text.charAt(0).toUpperCase()}${text.slice(1)}. Statuses below come from the launchers. (Shown for 2 minutes.)`, RESULT_MS);
   // Give the launchers a moment to write their new state, then re-read it.
@@ -1504,6 +1823,17 @@ function applyRefreshInterval() {
     void loadGames();
     void checkForUpdates();
   }, minutes * 60 * 1000);
+}
+
+// After sleep/resume or a long time hidden the interval may not have fired:
+// on becoming visible or focused, catch up if the last check is older than the interval.
+function refreshIfStale() {
+  const m = getRefreshMinutes();
+  if (m <= 0 || !lastCheckedAt || updateAllRunning || loadingNow) return;
+  if (Date.now() - lastCheckedAt.getTime() >= m * 60_000) {
+    void loadGames();
+    void checkForUpdates();
+  }
 }
 
 // ------------------------------------------------------------- self-update
@@ -1537,8 +1867,11 @@ async function checkForUpdates() {
     pendingUpdate = update;
     setUpdateBanner(`Update available: v${update.version}.`, true);
   } catch (err) {
-    // No retry/backoff: the next scheduled check (or launch) tries again.
-    setUpdateBanner(`Update check failed: ${err}`, false);
+    // No retry/backoff: the next scheduled check (or launch) tries again. A
+    // quiet, self-clearing line, not a warning that stays for the whole session.
+    setUpdateBanner("", false);
+    // Never over another message (e.g. an Update all result).
+    if ($("#action-status")?.hidden) setAction(`Could not check for a LaunchPilot update (${err}). It is tried again with the next refresh.`, 15_000);
   } finally {
     updateInFlight = false;
   }
@@ -1588,18 +1921,21 @@ function buildReport(): string {
     "",
     `Generated ${new Date().toLocaleString()}. ${plural(games.length, "game")}.`,
     "",
-    "| Launcher | Game | Status | Size | Build | Last played | Last updated |",
-    "|---|---|---|---|---|---|---|",
+    "| Launcher | Game | Status | Size | Build | Last played | Last updated | Play time | Status note |",
+    "|---|---|---|---|---|---|---|---|---|",
   ];
   for (const state of lanes.values()) {
     if (state.kind !== "ok") continue;
     for (const g of [...state.result.games].sort(compareGames)) {
       const size = g.size_bytes == null ? dash : `${APPROX_SIZE_LAUNCHERS.has(g.launcher) ? "approx. " : ""}${formatSize(g.size_bytes)}`;
       lines.push(
-        `| ${esc(launcherLabel(g.launcher, state.result.name))} | ${esc(g.name)} | ${STATUS_LABEL[g.status]}${ignored.has(gameKey(g)) ? " (ignored)" : ""} | ${size} | ${esc(g.installed_build ?? dash)} | ${(g.last_played != null && formatDate(g.last_played)) || dash} | ${(g.last_updated != null && formatDate(g.last_updated)) || dash} |`,
+        `| ${esc(launcherLabel(g.launcher, state.result.name))} | ${esc(g.name)} | ${STATUS_LABEL[g.status]}${ignored.has(gameKey(g)) ? " (ignored)" : ""} | ${size} | ${esc(g.installed_build ?? dash)} | ${(g.last_played != null && formatDate(g.last_played)) || dash} | ${(g.last_updated != null && formatDate(g.last_updated)) || dash} | ${g.play_time_minutes != null ? playTimeText(g.play_time_minutes) : dash} | ${g.status_reason ? esc(g.status_reason) : dash} |`,
       );
     }
   }
+  if (games.some((g) => g.play_time_minutes != null)) lines.push("", "Play time is read from Steam's localconfig.vdf; its unit (minutes) is inferred, so it is rounded.");
+  const failed = launcherIds.filter((id) => lanes.get(id)?.kind === "error").map((id) => launcherLabel(id));
+  if (failed.length) lines.push("", `Not included (latest check failed): ${failed.join(", ")}.`);
   return lines.join("\n") + "\n";
 }
 
@@ -1642,6 +1978,106 @@ async function copyReport() {
   }
 }
 
+// -------------------------------------------------------------- leftovers
+// find_leftovers walks folders on disk, so it runs only when this dialog opens,
+// never on the refresh timer. Report-only: there is no delete command.
+const LEFTOVER_KIND: Record<string, { title: string; note: string }> = {
+  orphan_folder: {
+    title: "Game folders no installed game points to",
+    note: "This can be user data or a tool (for example Steam Controller Configs). Check before removing it.",
+  },
+  orphan_shader_cache: {
+    title: "Shader caches without an installed game",
+    note: "Steam rebuilds shader caches when a game needs them.",
+  },
+  stuck_download: {
+    title: "Download folders without an installed game",
+    note: "Leftovers of a download that no installed game owns.",
+  },
+};
+
+let leftoversToken = 0;
+
+async function openLeftovers() {
+  const dlg = $<HTMLDialogElement>("#leftovers-panel");
+  const state = $("#leftovers-state");
+  const list = $("#leftovers-list");
+  const msg = $("#leftovers-msg");
+  if (!dlg || !state || !list) return;
+  const token = ++leftoversToken;
+  list.replaceChildren();
+  if (msg) msg.textContent = "";
+  state.classList.remove("opt-error");
+  state.textContent = "Looking through your Steam library folders… this can take a few seconds.";
+  dlg.setAttribute("aria-busy", "true");
+  if (!dlg.open) dlg.showModal();
+  let found: Leftover[];
+  try {
+    found = await withTimeout(invoke<Leftover[]>("find_leftovers"), 30_000);
+  } catch (err) {
+    if (token !== leftoversToken) return;
+    dlg.removeAttribute("aria-busy");
+    state.classList.add("opt-error");
+    state.textContent = `Could not look for leftovers: ${err}`;
+    return;
+  }
+  if (token !== leftoversToken) return;
+  dlg.removeAttribute("aria-busy");
+  if (found.length === 0) {
+    state.textContent = "Nothing found. Only Steam libraries on local drives are checked.";
+    return;
+  }
+  const known = found.filter((l) => l.size_bytes != null);
+  const unknown = found.length - known.length;
+  state.textContent =
+    `${plural(found.length, "folder")} found.` +
+    (known.length ? ` Known size: ${formatSize(known.reduce((s, l) => s + (l.size_bytes ?? 0), 0))}` : "") +
+    (known.length && unknown ? `; size unknown for ${unknown}.` : known.length ? "." : " Size unknown for all of them.");
+  for (const g of groupLeftovers(found)) {
+    const kind = LEFTOVER_KIND[g.kind] ?? { title: g.kind, note: "" };
+    const sec = document.createElement("section");
+    sec.className = "settings-section";
+    const h = document.createElement("h3");
+    h.textContent = `${launcherLabel(g.launcher)}: ${kind.title} (${g.items.length})`;
+    sec.append(h);
+    if (kind.note) {
+      const p = document.createElement("p");
+      p.className = "muted settings-note";
+      p.textContent = kind.note;
+      sec.append(p);
+    }
+    const ul = document.createElement("ul");
+    ul.className = "leftover-list";
+    for (const l of g.items) {
+      const li = document.createElement("li");
+      const path = document.createElement("code");
+      path.className = "leftover-path";
+      path.textContent = l.path_display;
+      const size = document.createElement("span");
+      size.className = "game-size";
+      size.textContent = l.size_bytes == null ? "size unknown" : formatSize(l.size_bytes);
+      if (l.size_bytes == null) size.title = "Too many files to count within the time limit; no partial sum is shown";
+      const btn = document.createElement("button");
+      btn.className = "btn-quiet";
+      btn.textContent = "Copy path";
+      btn.setAttribute("aria-label", `Copy path ${l.path_display}`);
+      btn.onclick = () => {
+        copyText(l.path_display)
+          .then(() => {
+            if (msg) msg.textContent = `Copied: ${l.path_display}`;
+          })
+          .catch((err) => {
+            if (msg) msg.textContent = `Could not copy the path: ${err}`;
+          });
+      };
+      li.append(path, size, btn);
+      ul.append(li);
+    }
+    sec.append(ul);
+    list.append(sec);
+  }
+}
+
 // -------------------------------------------------------------- settings UI
 function renderIgnoredList() {
   const ul = $("#ignored-list");
@@ -1672,10 +2108,89 @@ function renderIgnoredList() {
 }
 
 function setupDialog(dlg: HTMLDialogElement | null) {
-  // The dialog has no padding, so a click whose target is the dialog itself hit the backdrop.
-  dlg?.addEventListener("click", (e) => {
-    if (e.target === dlg) dlg.close();
+  // The dialog has no padding, so a click whose target is the dialog itself hit
+  // the backdrop. Both press and release must be there: selecting text inside and
+  // releasing over the backdrop must not close it.
+  let downOnBackdrop = false;
+  dlg?.addEventListener("mousedown", (e) => {
+    downOnBackdrop = e.target === dlg;
   });
+  dlg?.addEventListener("click", (e) => {
+    if (e.target === dlg && downOnBackdrop) dlg.close();
+    downOnBackdrop = false;
+  });
+}
+
+// Settings: launcher order with Up / Down buttons (persisted; no drag).
+function renderLaneOrderList(focusId = "") {
+  const ul = $("#lane-order-list");
+  if (!ul) return;
+  const saved = userLaneOrder();
+  const order = [...saved.filter((id) => launcherIds.includes(id)), ...launcherIds.filter((id) => !saved.includes(id))];
+  ul.replaceChildren();
+  order.forEach((id, i) => {
+    const li = document.createElement("li");
+    const name = document.createElement("span");
+    name.textContent = launcherLabel(id);
+    const mk = (dir: -1 | 1) => {
+      const b = document.createElement("button");
+      b.className = "btn-quiet order-btn";
+      b.textContent = dir < 0 ? "Up" : "Down";
+      b.dataset.focusId = `order:${id}:${dir}`;
+      b.setAttribute("aria-label", `Move ${launcherLabel(id)} ${dir < 0 ? "up" : "down"}`);
+      b.disabled = dir < 0 ? i === 0 : i === order.length - 1;
+      b.onclick = () => {
+        store.set(LANE_ORDER_KEY, JSON.stringify(moveLane(order, id, dir)));
+        // Keep focus on the same button, or its partner when it hit an end.
+        renderLaneOrderList(b.dataset.focusId ?? "");
+        reorderList();
+        announce(`${launcherLabel(id)} moved ${dir < 0 ? "up" : "down"}`);
+      };
+      return b;
+    };
+    li.append(name, mk(-1), mk(1));
+    ul.append(li);
+  });
+  if (focusId) {
+    const want = document.querySelector<HTMLButtonElement>(`[data-focus-id="${CSS.escape(focusId)}"]`);
+    const other = want?.parentElement?.querySelector<HTMLButtonElement>("button:not(:disabled)");
+    (want && !want.disabled ? want : other)?.focus();
+  }
+}
+
+// j/k or Up/Down move between visible lane headers and game rows; Enter on a
+// row moves into its buttons (Enter/Space on a header opens/closes it natively).
+// Never while typing in a field or with a dialog open.
+function handleListKeys(e: KeyboardEvent) {
+  if (e.ctrlKey || e.altKey || e.metaKey || document.querySelector("dialog[open]")) return;
+  const t = e.target as HTMLElement;
+  if (t.closest("input, select, textarea, [contenteditable]")) return;
+  const list = $("#game-list");
+  if (!list) return;
+  const inList = list.contains(t);
+  const arrow = e.key === "ArrowDown" || e.key === "ArrowUp";
+  // Arrows only act inside the list (elsewhere they scroll as usual); j/k work anywhere.
+  if (!(e.key === "j" || e.key === "k" || (arrow && inList) || (e.key === "Enter" && inList))) return;
+  const stops = [...list.querySelectorAll<HTMLElement>(".launcher-section > summary, .rest-section > summary, .game-row")].filter(
+    // checkVisibility also excludes rows inside a closed <details> (offsetParent does not).
+    (el) => (el.checkVisibility ? el.checkVisibility() : el.offsetParent !== null) && !el.closest("[hidden]"),
+  );
+  const cur = t.closest<HTMLElement>("summary, .game-row");
+  const i = cur ? stops.indexOf(cur) : -1;
+  if (e.key === "Enter") {
+    if (cur?.classList.contains("game-row") && t === cur) {
+      e.preventDefault();
+      cur.querySelector<HTMLElement>(".row-actions button")?.focus();
+    }
+    return;
+  }
+  const down = e.key === "j" || e.key === "ArrowDown";
+  const next = i < 0 ? (down ? 0 : stops.length - 1) : i + (down ? 1 : -1);
+  const el = stops[Math.max(0, Math.min(stops.length - 1, next))];
+  if (!el) return;
+  e.preventDefault();
+  el.focus({ preventScroll: true });
+  el.scrollIntoView({ block: "nearest" });
 }
 
 // Opt-in tray / notification / autostart toggles (all off by default; the
@@ -1722,7 +2237,19 @@ function setupShellOptions() {
 function setupControls() {
   const search = $<HTMLInputElement>("#search");
   search?.addEventListener("input", applyFilters);
-  $("#refresh-btn")?.addEventListener("click", () => void loadGames());
+  $("#refresh-btn")?.addEventListener("click", () => void loadGames(true));
+  $("#changes-dismiss")?.addEventListener("click", () => {
+    const el = $("#changes");
+    if (el) el.hidden = true;
+    $("#refresh-btn")?.focus();
+  });
+  // M1: input inside the list puts lane re-ordering off for a second.
+  const list = $("#game-list");
+  list?.addEventListener("pointerdown", () => (lastListInput = Date.now()));
+  list?.addEventListener("keydown", (e) => {
+    // F5 / Ctrl shortcuts are not interaction with a lane.
+    if (e.key !== "F5" && !e.ctrlKey && !e.metaKey) lastListInput = Date.now();
+  });
   $("#update-all-btn")?.addEventListener("click", () => openUpdateAllConfirm());
   $("#copy-report-btn")?.addEventListener("click", () => void copyReport());
   $("#update-install-btn")?.addEventListener("click", () => void installUpdate());
@@ -1739,7 +2266,7 @@ function setupControls() {
   const sortSelect = $<HTMLSelectElement>("#sort-select");
   if (sortSelect) {
     const saved = store.get(SORT_KEY);
-    if (saved === "name" || saved === "status" || saved === "last_played" || saved === "size") sortMode = saved;
+    if (saved === "name" || saved === "status" || saved === "last_played" || saved === "play_time" || saved === "size") sortMode = saved;
     sortSelect.value = sortMode;
     sortSelect.addEventListener("change", () => {
       sortMode = sortSelect.value as SortMode;
@@ -1752,8 +2279,43 @@ function setupControls() {
   setupDialog(settings);
   $("#settings-btn")?.addEventListener("click", () => {
     renderIgnoredList();
+    renderLaneOrderList();
+    const urgent = $<HTMLInputElement>("#opt-urgent-first");
+    if (urgent) urgent.checked = urgentFirst();
     settings?.showModal();
   });
+  const leftovers = $<HTMLDialogElement>("#leftovers-panel");
+  setupDialog(leftovers);
+  leftovers?.addEventListener("close", () => {
+    leftoversToken++; // a late answer must not fill a closed dialog
+    $("#settings-btn")?.focus();
+  });
+  $("#find-leftovers")?.addEventListener("click", () => {
+    settings?.close();
+    void openLeftovers();
+  });
+  $("#show-intro")?.addEventListener("click", () => {
+    settings?.close();
+    $<HTMLDialogElement>("#onboarding-panel")?.showModal();
+  });
+
+  const densitySelect = $<HTMLSelectElement>("#density-select");
+  if (densitySelect) {
+    densitySelect.value = store.get(DENSITY_KEY) === "compact" ? "compact" : "comfortable";
+    densitySelect.addEventListener("change", () => {
+      store.set(DENSITY_KEY, densitySelect.value);
+      applyDensity(densitySelect.value);
+    });
+  }
+
+  const urgentBox = $<HTMLInputElement>("#opt-urgent-first");
+  if (urgentBox) {
+    urgentBox.checked = urgentFirst();
+    urgentBox.addEventListener("change", () => {
+      store.set(URGENT_FIRST_KEY, urgentBox.checked ? "1" : "0");
+      reorderList();
+    });
+  }
 
   const confirm = $<HTMLDialogElement>("#confirm-panel");
   setupDialog(confirm);
@@ -1795,15 +2357,33 @@ function setupControls() {
     } else if (e.key === "F5" || (mod && key === "r")) {
       e.preventDefault(); // otherwise WebView2 reloads the whole page
       // Held key: one refresh, not one per auto-repeat.
-      if (!modalOpen && !e.repeat) void loadGames();
+      if (!modalOpen && !e.repeat) void loadGames(true);
     } else if (mod && (key === "=" || key === "+" || key === "-" || key === "0")) {
       e.preventDefault();
       stepZoom(key === "0" ? 0 : key === "-" ? -1 : 1);
-    } else if (e.key === "Escape" && !modalOpen && search && search.value !== "") {
-      search.value = "";
-      applyFilters();
+    } else if (e.key === "Escape") {
+      // Only from the filter box or outside any form control (Esc in the Sort select closes its popup).
+      const t = e.target as HTMLElement;
+      const fromField = t !== search && !!t.closest?.("input, select, textarea");
+      if (!modalOpen && !fromField && search && search.value !== "") {
+        search.value = "";
+        applyFilters();
+      }
+    } else {
+      handleListKeys(e);
     }
   });
+
+  // Ctrl+mouse wheel changes text size like Ctrl+Plus / Ctrl+Minus.
+  window.addEventListener(
+    "wheel",
+    (e) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      if (e.deltaY !== 0) stepZoom(e.deltaY < 0 ? 1 : -1);
+    },
+    { passive: false },
+  );
 }
 
 function setupOnboarding() {
@@ -1825,5 +2405,16 @@ window.addEventListener("DOMContentLoaded", () => {
   void listen("lp-refresh", () => {
     if (!updateAllRunning && !loadingNow) void loadGames();
   });
-  window.addEventListener("focus", renderLastChecked);
+  window.addEventListener("focus", () => {
+    renderLastChecked();
+    refreshIfStale();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      renderLastChecked();
+      refreshIfStale();
+    }
+  });
+  // Keeps "Last checked 5 minutes ago" and the lane times true.
+  window.setInterval(renderLastChecked, 60_000);
 });

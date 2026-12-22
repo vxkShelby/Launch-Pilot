@@ -480,7 +480,9 @@ select {
 
 .launcher-section > summary {
   display: flex;
+  flex-wrap: wrap; /* badge / meta / time move to a new line instead of squeezing the title */
   align-items: center;
+  row-gap: 0.2rem;
   gap: 0.6rem;
   padding: 0.65rem 0.25rem;
   cursor: pointer;
@@ -508,12 +510,14 @@ details[open] > summary > .chevron {
   transform: rotate(45deg);
 }
 
+/* An <h2> for screen-reader navigation that looks like the old span. Never
+   clipped: it wraps (long or zoomed names) and keeps at least 6rem per line. */
 .lane-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  flex: 1 1 6rem;
+  min-width: min(6rem, 100%);
+  margin: 0;
+  font: inherit;
+  overflow-wrap: anywhere;
 }
 
 .lane-badge {
@@ -526,13 +530,43 @@ details[open] > summary > .chevron {
   border-radius: var(--radius-control);
 }
 
-.lane-meta {
+.lane-meta,
+.lane-time {
   flex-shrink: 0;
   font-family: var(--font-mono);
   font-size: var(--fs-cap);
   font-weight: 400;
   color: var(--ink-dim);
   font-variant-numeric: tabular-nums;
+}
+
+.lane-time:empty {
+  display: none;
+}
+
+/* Plain amber text, not a pill: it must not look like a button. */
+.lane-badge-failed {
+  background: transparent;
+  color: var(--amber);
+  padding-left: 0;
+}
+
+/* A failed check: the last good list stays, visibly marked as old. */
+.lane-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0 0 0.4rem;
+  padding: 0.45rem 0.6rem;
+  border-left: 2px solid var(--amber);
+  background: var(--bg-1);
+  font-size: var(--fs-cap);
+}
+.lane-stale .status-update_available,
+.lane-stale .status-updating {
+  background: transparent;
+  color: var(--ink-dim);
+  padding-left: 0;
 }
 
 .launcher-body {
@@ -559,13 +593,33 @@ details[open] > summary > .chevron {
 }
 
 /* -------------------------------------------------------------- rows */
+/* content-visibility skips layout/paint of off-screen rows (1500-game lanes).
+   It also clips paint to the row, so the inline padding keeps the buttons'
+   focus outlines (2px + 1px offset) inside it, and the row's own ring is inset. */
 .game-row {
   display: grid;
   grid-template-columns: var(--status-w) minmax(0, 1fr) auto;
   align-items: center;
   column-gap: 1rem;
-  padding: 0.4rem 0;
+  padding: 0.4rem 4px;
   border-bottom: 1px solid var(--line-soft);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 4rem;
+}
+
+.game-row:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: -2px;
+}
+
+.tag {
+  flex-shrink: 0;
+  font-size: var(--fs-cap);
+  color: var(--ink-dim);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  padding: 0 0.35rem;
+  line-height: 1.4;
 }
 
 .game-name {
@@ -620,6 +674,43 @@ details[open] > summary > .chevron {
   margin-top: 0;
   line-height: 1.35;
   color: var(--ink-dim);
+  font-size: var(--fs-cap);
+  overflow-wrap: anywhere;
+}
+
+/* Why a status is what it is (backend status_reason). Two lines at most; the
+   full text is in the title. Its own grid row, so it never sits over the icon. */
+.row-reason {
+  grid-column: 2 / -1;
+  padding-left: calc(16px + 0.5rem);
+  line-height: 1.35;
+  color: var(--ink-dim);
+  font-size: var(--fs-cap);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+.leftover-list {
+  list-style: none;
+  margin: 0.25rem 0 0;
+  padding: 0;
+}
+.leftover-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.6rem;
+  padding: 0.3rem 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.leftover-path {
+  flex: 1 1 100%; /* path on its own line; size and Copy path under it */
+  min-width: 0;
+  font-family: var(--font-mono);
   font-size: var(--fs-cap);
   overflow-wrap: anywhere;
 }
@@ -737,8 +828,17 @@ progress {
 .connected-row > span {
   flex: 1;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.6rem;
+  gap: 0.25rem 0.6rem;
+}
+
+.connected-note {
+  font-size: var(--fs-cap);
+}
+
+.empty-btn {
+  margin-left: 0.5rem;
 }
 
 .connected-row .row-msg {
@@ -851,6 +951,26 @@ progress {
   }
   dialog {
     border: 2px solid CanvasText;
+  }
+  .game-row:focus-visible {
+    outline-color: Highlight;
+  }
+  .tag {
+    border-color: CanvasText;
+  }
+  .lane-badge-failed {
+    outline: none;
+  }
+  .lane-banner {
+    border-left-color: CanvasText;
+  }
+  /* The palette thumb is remapped to the canvas colour: use system colours. */
+  ::-webkit-scrollbar-thumb,
+  ::-webkit-scrollbar-thumb:hover {
+    background: ButtonText;
+  }
+  ::-webkit-scrollbar-track {
+    background: Canvas;
   }
 }
 
@@ -1058,11 +1178,33 @@ kbd {
   justify-content: flex-start;
   flex-wrap: wrap;
 }
-:root:is([data-zoom="150"], [data-zoom="175"], [data-zoom="200"]) :is(.row-sub, .row-msg) {
+:root:is([data-zoom="150"], [data-zoom="175"], [data-zoom="200"]) :is(.row-sub, .row-msg, .row-reason) {
   grid-column: 1 / -1;
+}
+/* Large text: the whole reason, no clamp (hovering for the title is harder there). */
+:root:is([data-zoom="150"], [data-zoom="175"], [data-zoom="200"]) .row-reason {
+  display: block;
 }
 :root:is([data-zoom="150"], [data-zoom="175"], [data-zoom="200"]) .hint {
   display: none;
+}
+/* Large text: the whole page scrolls, so the pinned bars can't leave the list
+   less than a row of room; names and lane headers wrap instead of clipping. */
+:root:is([data-zoom="150"], [data-zoom="175"], [data-zoom="200"]) body {
+  height: auto;
+  min-height: 100vh;
+  overflow: visible;
+}
+:root:is([data-zoom="150"], [data-zoom="175"], [data-zoom="200"]) .container {
+  flex: none;
+  overflow: visible;
+}
+:root:is([data-zoom="150"], [data-zoom="175"], [data-zoom="200"]) .game-name-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+:root:is([data-zoom="150"], [data-zoom="175"], [data-zoom="200"]) .game-name {
+  flex-wrap: wrap;
 }
 @media (max-width: 560px) {
   .game-row {
@@ -1075,7 +1217,8 @@ kbd {
     flex-wrap: wrap;
   }
   .row-sub,
-  .row-msg {
+  .row-msg,
+  .row-reason {
     grid-column: 1 / -1;
   }
 }
@@ -1084,4 +1227,43 @@ kbd {
    No opacity: that would push the dim text under AA contrast. */
 .game-row-ignored .status {
   font-style: italic;
+}
+
+/* Compact density (Settings): the detail line moves onto the name line.
+   Only below 150% text and above the narrow layout, where the stacked rows win. */
+@media (min-width: 561px) {
+  :root[data-density="compact"]:not([data-zoom="150"], [data-zoom="175"], [data-zoom="200"]) .game-row {
+    grid-template-columns: var(--status-w) minmax(8rem, 1.2fr) minmax(0, 2fr) auto;
+    padding-block: 0.25rem; /* still clears a focused button's outline */
+    contain-intrinsic-size: auto 2.4rem;
+  }
+  :root[data-density="compact"]:not([data-zoom="150"], [data-zoom="175"], [data-zoom="200"]) .row-sub {
+    grid-row: 1;
+    grid-column: 3;
+    padding-left: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  :root[data-density="compact"]:not([data-zoom="150"], [data-zoom="175"], [data-zoom="200"]) .row-actions {
+    grid-row: 1;
+    grid-column: 4;
+  }
+  :root[data-density="compact"]:not([data-zoom="150"], [data-zoom="175"], [data-zoom="200"]) .launcher-section > summary {
+    padding-block: 0.4rem;
+  }
+}
+
+.order-btn {
+  padding: 0.2rem 0.5rem;
+}
+.ignored-list li > span {
+  flex: 1;
+}
+#show-intro {
+  margin-top: 0.5rem;
+  padding-left: 0;
+}
+.lane-time:not(:empty)::before {
+  content: "· ";
 }

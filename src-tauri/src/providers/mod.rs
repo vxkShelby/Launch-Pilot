@@ -65,6 +65,16 @@ pub struct Game {
     /// Steam pending update: unix seconds Steam plans to start the update
     /// (`ScheduledAutoUpdate`); `null` when nothing is scheduled (0).
     pub update_scheduled: Option<u64>,
+    /// Steam only: `Playtime` from `userdata\<ActiveUser>\config\
+    /// localconfig.vdf`. Unit INFERRED as minutes (CS2 on the reference
+    /// machine: 41045 = 684 h as minutes, 11 h as seconds); no Valve document
+    /// for this file was found.
+    pub play_time_minutes: Option<u64>,
+    /// Why `status` is what it is, when the provider can say (mostly why it
+    /// is Unknown: "GitHub rate limit reached (HTTP 403)", ...). Plain text
+    /// for a tooltip; omitted from the JSON when there is nothing to say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_reason: Option<String>,
 }
 
 pub trait LauncherProvider: Send + Sync {
@@ -145,9 +155,8 @@ pub trait LauncherProvider: Send + Sync {
 /// and not a bare run of dots. Stricter than the command-layer `is_safe_id`
 /// on purpose — these ids are numeric/hex/slug in practice.
 pub fn uri_safe_id(id: &str) -> Result<&str, String> {
-    let ok = !id.is_empty()
-        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
-        && id.chars().any(|c| c != '.');
+    let ok =
+        !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')) && id.chars().any(|c| c != '.');
     if ok {
         Ok(id)
     } else {
@@ -166,9 +175,27 @@ pub fn uri_safe_id(id: &str) -> Result<&str, String> {
 /// double-click does: Windows shows its own UAC consent prompt and the user
 /// decides. Never the "runas" verb, and nothing is elevated without that
 /// prompt. A declined prompt comes back as a readable error.
+///
+/// Only for exe paths from an authoritative source (a launcher's own
+/// registry value or config: GOG `exe`, EA `DisplayIcon`, launcher clients).
+/// A path picked by `find_main_exe` goes through `spawn_guessed_exe`, which
+/// never shows a UAC prompt.
 pub fn spawn_exe(path: &std::path::Path, cwd: Option<&std::path::Path>) -> Result<(), String> {
+    spawn(path, cwd, true)
+}
+
+/// `spawn_exe` for a heuristic launch target: an exe that needs admin rights
+/// is NOT handed to the elevation prompt (the guess could be an installer or
+/// a support tool), it fails with a readable error instead.
+pub fn spawn_guessed_exe(path: &std::path::Path) -> Result<(), String> {
+    spawn(path, None, false)
+}
+
+fn spawn(path: &std::path::Path, cwd: Option<&std::path::Path>, allow_elevation: bool) -> Result<(), String> {
+    // File name only in UI errors: the full path carries the Windows user name.
+    let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("exe")) != Some(true) {
-        return Err(format!("not an executable: {}", path.display()));
+        return Err(format!("not an executable: {file}"));
     }
     let dir = cwd.or_else(|| path.parent()).filter(|d| d.is_dir());
     let mut command = std::process::Command::new(path);
@@ -177,11 +204,52 @@ pub fn spawn_exe(path: &std::path::Path, cwd: Option<&std::path::Path>) -> Resul
     }
     match command.spawn() {
         Ok(_) => Ok(()),
-        Err(e) if e.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED) => {
-            shell_execute(&path.to_string_lossy(), dir).map_err(|err| format!("{} requires administrator rights: {err}", path.display()))
+        Err(e) if e.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED) && allow_elevation => {
+            shell_execute(&path.to_string_lossy(), dir).map_err(|err| format!("{file} requires administrator rights: {err}"))
         }
-        Err(e) => Err(e.to_string()),
+        Err(e) if e.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED) => Err(format!(
+            "{file} requires administrator rights; it was picked by a guess, so LaunchPilot does not start it elevated. Start the game from its launcher"
+        )),
+        Err(e) => Err(redact_user_paths(&e.to_string())),
     }
+}
+
+/// Replaces the user-profile prefix (`C:\Users\<name>`) in a message for the
+/// UI with `%USERPROFILE%`, so the account name does not end up in
+/// screenshots and bug reports.
+pub fn redact_user_paths(message: &str) -> String {
+    match std::env::var("USERPROFILE") {
+        Ok(profile) => redact_with(message, &profile),
+        Err(_) => message.to_string(),
+    }
+}
+
+/// Case-insensitive (ASCII) replacement of `profile`, in `\` and `/` spelling.
+fn redact_with(message: &str, profile: &str) -> String {
+    let profile = profile.trim_end_matches(['\\', '/']);
+    if profile.len() < 3 {
+        return message.to_string();
+    }
+    let mut out = message.to_string();
+    for p in [profile.to_string(), profile.replace('\\', "/")] {
+        let mut result = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        while let Some(at) = find_ci(rest, &p) {
+            result.push_str(&rest[..at]);
+            result.push_str("%USERPROFILE%");
+            rest = &rest[at + p.len()..];
+        }
+        result.push_str(rest);
+        out = result;
+    }
+    out
+}
+
+fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
+    haystack
+        .char_indices()
+        .map(|(i, _)| i)
+        .find(|&i| haystack.get(i..i + needle.len()).is_some_and(|s| s.eq_ignore_ascii_case(needle)))
 }
 
 /// winerror.h ERROR_ELEVATION_REQUIRED.
@@ -193,8 +261,12 @@ const ERROR_ELEVATION_REQUIRED: i32 = 740;
 /// wait for a script host. Only URIs made of `[A-Za-z0-9:/._-]` with a
 /// scheme are accepted; callers still validate ids with `uri_safe_id`.
 pub fn open_uri(uri: &str) -> Result<(), String> {
-    let has_scheme = uri.split_once("://").is_some_and(|(s, _)| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric()));
-    let clean = uri.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '.' | '_' | '-'));
+    let has_scheme = uri
+        .split_once("://")
+        .is_some_and(|(s, _)| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric()));
+    let clean = uri
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '.' | '_' | '-'));
     if !has_scheme || !clean {
         return Err(format!("refusing to open malformed URI: {uri:?}"));
     }
@@ -301,10 +373,12 @@ pub fn run_with_timeout(mut command: std::process::Command, timeout: std::time::
     let mut child = command.spawn().ok()?;
     // Read on a thread so a chatty child can never block on a full pipe.
     let mut stdout = child.stdout.take()?;
+    // Bytes + lossy decode: PowerShell 5.1 writes redirected output in the
+    // OEM code page, and a non-UTF-8 byte must not turn the output into "".
     let reader = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = stdout.read_to_string(&mut s);
-        s
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
     });
     let deadline = std::time::Instant::now() + timeout;
     loop {
@@ -345,7 +419,10 @@ pub fn scannable_drive_letters() -> Vec<char> {
 /// paths are false, so a path read from a file never triggers an SMB connect.
 pub fn is_local_drive_path(path: &str) -> bool {
     let b = path.as_bytes();
-    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
+    b.len() >= 3
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && matches!(b[2], b'\\' | b'/')
         && drive_is_scannable(b[0].to_ascii_uppercase() as char)
 }
 
@@ -419,7 +496,8 @@ pub fn running_process_names() -> std::collections::HashSet<String> {
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
-    static CACHE: OnceLock<Mutex<Option<(Instant, std::collections::HashSet<String>)>>> = OnceLock::new();
+    type Snapshot = Option<(Instant, std::collections::HashSet<String>)>;
+    static CACHE: OnceLock<Mutex<Snapshot>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(None));
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((fetched_at, names)) = guard.as_ref() {
@@ -446,7 +524,17 @@ pub fn find_main_exe(dir: &std::path::Path) -> Option<std::path::PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return None;
     };
-    const SKIP_PREFIXES: &[&str] = &["unins", "vc_redist", "dxwebsetup", "dotnetfx", "directx"];
+    const SKIP_PREFIXES: &[&str] = &[
+        "unins",
+        "vc_redist",
+        "dxwebsetup",
+        "dotnetfx",
+        "directx",
+        "setup",
+        "install",
+        "ubisoftconnectinstaller",
+        "crashreport",
+    ];
 
     let mut candidates: Vec<(std::path::PathBuf, u64)> = Vec::new();
     for entry in entries.flatten() {
@@ -477,6 +565,22 @@ pub fn is_recently_modified(path: &std::path::Path, window: std::time::Duration)
     std::fs::metadata(path)
         .and_then(|m| m.modified())
         .is_ok_and(|modified| now.duration_since(modified).is_ok_and(|age| age < window))
+}
+
+pub fn all_providers() -> Vec<Box<dyn LauncherProvider>> {
+    vec![
+        Box::new(steam::SteamProvider),
+        Box::new(epic::EpicProvider),
+        Box::new(gog::GogProvider),
+        Box::new(ea::EaProvider),
+        Box::new(ubisoft::UbisoftProvider),
+        Box::new(battlenet::BattleNetProvider),
+        Box::new(riot::RiotProvider),
+        Box::new(rockstar::RockstarProvider),
+        Box::new(prismlauncher::PrismLauncherProvider),
+        Box::new(wargaming::WargamingProvider),
+        Box::new(ageofthering::AgeOfTheRingProvider),
+    ]
 }
 
 #[cfg(test)]
@@ -561,7 +665,12 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn process_snapshot_contains_this_test_process() {
-        let me = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().to_ascii_lowercase();
+        let me = std::env::current_exe()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_ascii_lowercase();
         assert!(super::snapshot_process_names().contains(&me), "{me} not in snapshot");
     }
 
@@ -573,7 +682,17 @@ mod tests {
 
     #[test]
     fn open_uri_rejects_malformed_targets_before_shell_execute() {
-        for bad in ["", "steam", "C:\\x\\a.exe", "://x", "steam://a b", "steam://x?y=1", "steam://x&calc", "st eam://x", "file://..\\x"] {
+        for bad in [
+            "",
+            "steam",
+            "C:\\x\\a.exe",
+            "://x",
+            "steam://a b",
+            "steam://x?y=1",
+            "steam://x&calc",
+            "st eam://x",
+            "file://..\\x",
+        ] {
             assert!(super::open_uri(bad).unwrap_err().contains("malformed"), "{bad:?}");
         }
     }
@@ -605,6 +724,49 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn run_with_timeout_keeps_non_utf8_output() {
+        // 0xE9 in a single-byte code page: not valid UTF-8 on its own.
+        let dir = make_temp_dir("non_utf8");
+        let file = dir.join("bytes.txt");
+        fs::write(&file, b"caf\xe9 -upc_desktop_mode\r\n").unwrap();
+        let mut c = std::process::Command::new("cmd");
+        c.arg("/C").arg("type").arg(&file);
+        let out = super::run_with_timeout(c, std::time::Duration::from_secs(10));
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(out.is_some_and(|s| s.contains("-upc_desktop_mode")));
+    }
+
+    #[test]
+    fn user_profile_is_redacted_case_insensitively_in_both_slash_styles() {
+        let r = |m: &str| super::redact_with(m, "C:\\Users\\Alice\\");
+        assert_eq!(r("c:\\users\\alice\\Games\\x.exe failed"), "%USERPROFILE%\\Games\\x.exe failed");
+        assert_eq!(
+            r("C:/Users/Alice/a and C:\\Users\\Alice\\b"),
+            "%USERPROFILE%/a and %USERPROFILE%\\b"
+        );
+        assert_eq!(r("D:\\Games\\x.exe"), "D:\\Games\\x.exe");
+        assert_eq!(super::redact_with("C:\\x", ""), "C:\\x");
+    }
+
+    #[test]
+    fn setup_and_installer_exes_are_never_the_guessed_main_exe() {
+        let dir = make_temp_dir("setup_skip");
+        fs::write(dir.join("Setup.exe"), vec![0u8; 5000]).unwrap();
+        fs::write(dir.join("UbisoftConnectInstaller.exe"), vec![0u8; 5000]).unwrap();
+        fs::write(dir.join("Game.exe"), vec![0u8; 10]).unwrap();
+        let result = find_main_exe(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(result, Some(dir.join("Game.exe")));
+    }
+
+    #[test]
+    fn spawn_errors_show_the_file_name_not_the_full_path() {
+        let err = spawn_exe(std::path::Path::new("C:\\Users\\someone\\game.ico"), None).unwrap_err();
+        assert_eq!(err, "not an executable: game.ico");
+    }
+
     #[test]
     fn empty_directory_returns_none() {
         let dir = make_temp_dir("empty_dir");
@@ -614,20 +776,4 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(result, None);
     }
-}
-
-pub fn all_providers() -> Vec<Box<dyn LauncherProvider>> {
-    vec![
-        Box::new(steam::SteamProvider),
-        Box::new(epic::EpicProvider),
-        Box::new(gog::GogProvider),
-        Box::new(ea::EaProvider),
-        Box::new(ubisoft::UbisoftProvider),
-        Box::new(battlenet::BattleNetProvider),
-        Box::new(riot::RiotProvider),
-        Box::new(rockstar::RockstarProvider),
-        Box::new(prismlauncher::PrismLauncherProvider),
-        Box::new(wargaming::WargamingProvider),
-        Box::new(ageofthering::AgeOfTheRingProvider),
-    ]
 }

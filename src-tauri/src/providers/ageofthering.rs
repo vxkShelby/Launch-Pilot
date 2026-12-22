@@ -130,10 +130,7 @@ mod tests {
 
     #[test]
     fn extracts_version_from_the_real_observed_changelog_format() {
-        assert_eq!(
-            extract_version("== Version 9.3.3 - August 23rd 2026 =="),
-            Some("9.3.3".to_string())
-        );
+        assert_eq!(extract_version("== Version 9.3.3 - August 23rd 2026 =="), Some("9.3.3".to_string()));
     }
 
     #[test]

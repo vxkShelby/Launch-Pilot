@@ -5,6 +5,7 @@
 //!
 //! Docs used: https://v2.tauri.app/learn/system-tray/ ,
 //! https://v2.tauri.app/plugin/notification/ , https://v2.tauri.app/plugin/autostart/
+//! (the autostart plugin is used off Windows only; see `mod autostart`).
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -12,7 +13,6 @@ use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_notification::NotificationExt as _;
 
 const TRAY_ID: &str = "main";
@@ -43,7 +43,10 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(settings: Settings) -> Self {
-        Shell { settings: Mutex::new(settings), pending: Mutex::new(None) }
+        Shell {
+            settings: Mutex::new(settings),
+            pending: Mutex::new(None),
+        }
     }
     fn settings(&self) -> Settings {
         self.settings.lock().map(|s| s.clone()).unwrap_or_default()
@@ -140,7 +143,12 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             _ => {}
         })
         .on_tray_icon_event(|tray, ev| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = ev
+            {
                 toggle_main(tray.app_handle());
             }
         });
@@ -179,23 +187,142 @@ pub fn init(app: &AppHandle) -> bool {
     std::env::args().any(|a| a == "--minimized") && tray_exists(app)
 }
 
-/// The autostart crate writes the Run value unquoted (`C:\Users\A B\x.exe
-/// --minimized`), which is ambiguous when the path has spaces. Re-write it
-/// quoted. Best effort: the value it replaces is still valid for space-free paths.
+/// "Start with Windows" on Windows (review M3): LaunchPilot writes and
+/// deletes its own quoted value in `HKCU\...\Run` with winreg and reads the
+/// checkbox state from that same value — never HKLM. The autostart plugin
+/// (still used off Windows) tried HKLM first when the app ran elevated,
+/// wrote the path unquoted, and its `is_enabled` also looked at HKLM.
 #[cfg(windows)]
-fn quote_run_entry(value_name: &str) {
-    use winreg::{enums::*, RegKey};
-    let Ok(exe) = std::env::current_exe() else { return };
-    if let Ok(run) = RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey_with_flags(r"Software\Microsoft\Windows\CurrentVersion\Run", KEY_SET_VALUE)
-    {
-        let _ = run.set_value(value_name, &format!("\"{}\" --minimized", exe.display()));
+mod autostart {
+    use winreg::enums::*;
+    use winreg::RegKey;
+
+    const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    /// Task Manager's per-entry on/off switch (same key the plugin read).
+    const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+    /// The Run value: quoted exe path plus `--minimized`.
+    pub fn run_value(exe: &std::path::Path) -> String {
+        format!("\"{}\" --minimized", exe.display())
     }
+
+    /// True if a Run value starts LaunchPilot's own exe (quoted or the
+    /// plugin's old unquoted form); compared case-insensitively.
+    pub fn targets_exe(value: &str, exe: &std::path::Path) -> bool {
+        let exe = exe.to_string_lossy();
+        let v = value.trim();
+        match v.strip_prefix('"') {
+            Some(rest) => rest.split('"').next().unwrap_or("").eq_ignore_ascii_case(&exe),
+            None => {
+                v.get(..exe.len()).is_some_and(|p| p.eq_ignore_ascii_case(&exe))
+                    && v.get(exe.len()..).is_some_and(|r| r.is_empty() || r.starts_with(' '))
+            }
+        }
+    }
+
+    /// StartupApproved data: the last 8 bytes are zero while enabled (the
+    /// rule tauri-plugin-autostart / auto-launch 0.6 used); absent = enabled.
+    pub fn approved_bytes_enabled(data: &[u8]) -> bool {
+        data.len() < 8 || data.iter().rev().take(8).all(|b| *b == 0)
+    }
+
+    pub fn is_enabled(name: &str) -> bool {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let Ok(exe) = std::env::current_exe() else { return false };
+        let registered = hkcu
+            .open_subkey(RUN)
+            .and_then(|k| k.get_value::<String, _>(name))
+            .is_ok_and(|v| targets_exe(&v, &exe));
+        let approved = hkcu
+            .open_subkey(APPROVED)
+            .and_then(|k| k.get_raw_value(name))
+            .map_or(true, |v| approved_bytes_enabled(&v.bytes));
+        registered && approved
+    }
+
+    /// Idempotent: writes (or rewrites) the quoted HKCU value, re-enables a
+    /// Task-Manager-disabled entry, and removes a stale HKLM entry pointing
+    /// at this exe if the process may (failure there is ignored: HKCU works).
+    pub fn enable(name: &str) -> Result<(), String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let (run, _) = hkcu.create_subkey(RUN).map_err(|e| format!("could not open the Run key: {e}"))?;
+        run.set_value(name, &run_value(&exe))
+            .map_err(|e| format!("could not write the Run entry: {e}"))?;
+        if let Ok(approved) = hkcu.open_subkey_with_flags(APPROVED, KEY_READ | KEY_SET_VALUE) {
+            if approved.get_raw_value(name).is_ok_and(|v| !approved_bytes_enabled(&v.bytes)) {
+                let enabled = winreg::RegValue {
+                    bytes: vec![2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                    vtype: REG_BINARY,
+                };
+                let _ = approved.set_raw_value(name, &enabled);
+            }
+        }
+        let _ = remove_hklm_entry(name, &exe);
+        Ok(())
+    }
+
+    /// Idempotent: removes the HKCU value (absent is fine) and an HKLM value
+    /// that points at this exe. An HKLM entry that cannot be removed without
+    /// admin rights is reported, since it would keep starting the app.
+    pub fn disable(name: &str) -> Result<(), String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        if let Ok(run) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN, KEY_READ | KEY_SET_VALUE) {
+            match run.delete_value(name) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("could not remove the Run entry: {e}")),
+                _ => {}
+            }
+        }
+        remove_hklm_entry(name, &exe)
+            .map_err(|_| "an all-users startup entry (HKLM) left by an older version remains; start LaunchPilot as administrator once and turn this off again to remove it".to_string())
+    }
+
+    /// Deletes `HKLM\...\Run\<name>` only if it points at this exe.
+    fn remove_hklm_entry(name: &str, exe: &std::path::Path) -> std::io::Result<()> {
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+        let Ok(read) = hklm.open_subkey(RUN) else { return Ok(()) };
+        if !read.get_value::<String, _>(name).is_ok_and(|v| targets_exe(&v, exe)) {
+            return Ok(());
+        }
+        hklm.open_subkey_with_flags(RUN, KEY_SET_VALUE)?.delete_value(name)
+    }
+}
+
+#[cfg(windows)]
+fn autostart_enabled(app: &AppHandle) -> bool {
+    autostart::is_enabled(&app.package_info().name)
+}
+
+#[cfg(not(windows))]
+fn autostart_enabled(app: &AppHandle) -> bool {
+    use tauri_plugin_autostart::ManagerExt as _;
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn set_autostart(app: &AppHandle, on: bool) -> Result<(), String> {
+    let name = &app.package_info().name;
+    if on {
+        autostart::enable(name)
+    } else {
+        autostart::disable(name)
+    }
+}
+
+#[cfg(not(windows))]
+fn set_autostart(app: &AppHandle, on: bool) -> Result<(), String> {
+    use tauri_plugin_autostart::ManagerExt as _;
+    let al = app.autolaunch();
+    (if on { al.enable() } else { al.disable() }).map_err(|e| e.to_string())
 }
 
 fn view(app: &AppHandle) -> SettingsView {
     let s = app.state::<Shell>().settings();
-    SettingsView { tray: s.tray, notify: s.notify, autostart: app.autolaunch().is_enabled().unwrap_or(false) }
+    SettingsView {
+        tray: s.tray,
+        notify: s.notify,
+        autostart: autostart_enabled(app),
+    }
 }
 
 #[tauri::command]
@@ -231,14 +358,7 @@ pub fn set_setting(app: AppHandle, key: String, value: bool) -> Result<SettingsV
                 remove_tray(&app);
             }
         }
-        "autostart" => {
-            let al = app.autolaunch();
-            if value { al.enable() } else { al.disable() }.map_err(|e| e.to_string())?;
-            #[cfg(windows)]
-            if value {
-                quote_run_entry(&app.package_info().name);
-            }
-        }
+        "autostart" => set_autostart(&app, value)?,
         _ => return Err(format!("unknown setting: {key}")),
     }
     Ok(view(&app))
@@ -291,9 +411,52 @@ mod tests {
         assert_eq!(toast_body(&n(&["A", "B", "C", "D", "E"])), "5 updates available: A, B, C +2 more");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn run_value_is_quoted_and_recognised_in_both_forms() {
+        use super::autostart::{run_value, targets_exe};
+        let exe = std::path::Path::new("C:\\Users\\A B\\AppData\\Local\\LaunchPilot\\launchpilot.exe");
+        let quoted = run_value(exe);
+        assert_eq!(
+            quoted,
+            "\"C:\\Users\\A B\\AppData\\Local\\LaunchPilot\\launchpilot.exe\" --minimized"
+        );
+        assert!(targets_exe(&quoted, exe));
+        // Old unquoted plugin value, different case.
+        assert!(targets_exe(
+            "c:\\users\\a b\\appdata\\local\\launchpilot\\LaunchPilot.exe --minimized",
+            exe
+        ));
+        // Someone else's entry is never touched.
+        assert!(!targets_exe("\"C:\\Other\\launchpilot.exe\" --minimized", exe));
+        assert!(!targets_exe("C:\\Users\\A", exe));
+        assert!(!targets_exe(
+            "C:\\Users\\A B\\AppData\\Local\\LaunchPilot\\launchpilot.exe.bak",
+            exe
+        ));
+        assert!(!targets_exe("", exe));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn task_manager_disabled_entry_reads_as_off() {
+        use super::autostart::approved_bytes_enabled;
+        assert!(approved_bytes_enabled(&[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+        assert!(!approved_bytes_enabled(&[
+            3, 0, 0, 0, 0x10, 0x5c, 0xa1, 0x3e, 0x7c, 0x6f, 0xdb, 0x01
+        ]));
+        assert!(approved_bytes_enabled(&[]));
+    }
+
     #[test]
     fn settings_default_off_and_tolerate_garbage() {
-        assert_eq!(Settings::default(), Settings { tray: false, notify: false });
+        assert_eq!(
+            Settings::default(),
+            Settings {
+                tray: false,
+                notify: false
+            }
+        );
         let partial: Settings = serde_json::from_str(r#"{"tray":true}"#).unwrap();
         assert!(partial.tray && !partial.notify);
         assert!(serde_json::from_str::<Settings>("not json").is_err());

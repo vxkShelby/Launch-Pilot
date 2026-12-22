@@ -24,6 +24,7 @@ update check and download.
 | Host | Why | What the request contains | When |
 |---|---|---|---|
 | `content-system.gog.com` | Latest build of each installed GOG game, to compare with the installed build | The GOG **product id of each installed GOG game**, one request per game (`/products/<id>/os/windows/builds`) | Every refresh, only if GOG Galaxy is detected |
+| `<region>.version.battle.net` (e.g. `eu.version.battle.net`) | Latest build of each installed Battle.net game, to compare with the installed build | The Battle.net **product code of each installed game** (e.g. `s2` for StarCraft II), one request per game (`/v2/products/<code>/versions`). The **region** of your install (e.g. `eu`, read from the game's `.build.info`) is part of the host name. No User-Agent is set (the HTTP client's default) | Every refresh, only if Battle.net games are detected |
 | `api.modrinth.com` | Latest version of each mod / pack file in a PrismLauncher instance that was installed from a Modrinth pack | The **Modrinth project id of each file**, plus that instance's **Minecraft version** and, for mods, its **mod loader** (e.g. Fabric) as query parameters. User-Agent `LaunchPilot` | Every refresh, one request per file, only for Modrinth-pack instances |
 | `api.github.com` | Latest PrismLauncher release, to compare with the installed PrismLauncher | Nothing beyond the fixed URL `/repos/PrismLauncher/PrismLauncher/releases/latest`. User-Agent `LaunchPilot` | Every refresh, only if PrismLauncher is detected |
 | `github.com` (this repository's releases) | Is there a newer LaunchPilot? | Nothing beyond the fixed URL `/vxkShelby/Launch-Pilot/releases/latest/download/latest.json` | At startup and on each auto-refresh tick (default every 30 minutes; Off disables the timer) |
@@ -33,12 +34,14 @@ update check and download.
 and the tray menu's **Refresh now**. With the tray option on, these timer
 requests also run while the window is hidden.
 
-**What GOG and Modrinth can learn:** GOG receives the list of GOG games
-installed on your PC; Modrinth receives the list of mods and pack files in
-your Modrinth-pack instances with their Minecraft version and loader. Both
-see your IP address with it. Nothing is sent for Steam, Epic, EA, Ubisoft,
-Battle.net, Riot, Wargaming, Rockstar or Age of the Ring: their status comes
-only from files, registry keys and running processes on your PC.
+**What GOG, Blizzard and Modrinth can learn:** GOG receives the list of GOG
+games installed on your PC; Blizzard (Battle.net) receives the product codes
+of your installed Battle.net games and their region; Modrinth receives the
+list of mods and pack files in your Modrinth-pack instances with their
+Minecraft version and loader. Each sees your IP address with it. Nothing is
+sent for Steam, Epic, EA, Ubisoft, Riot, Wargaming, Rockstar or Age of the
+Ring: their status comes only from files, registry keys and running
+processes on your PC.
 
 **What is never sent:** your game names, install paths, play times, disk
 sizes, Windows user name, the list of ignored games, your settings, and the
@@ -59,12 +62,19 @@ any network access from the interface itself; fonts and icons are local.
 | Crash / error log (one line per entry, with a timestamp) | `%APPDATA%\LaunchPilot\crash.log` | When the app crashes, fails to start, or the tray icon cannot be created |
 | Background settings (`tray`, `notify` flags) | `%APPDATA%\LaunchPilot\settings.json` (written via `settings.json.tmp`) | When you change a background option in Settings |
 | Start with Windows | Registry value `LaunchPilot` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (the app path plus `--minimized`); Windows may also keep its own `StartupApproved` flag for it | Only while start-with-Windows is on; turning it off removes the value |
-| Interface preferences: `lp.refreshIntervalMinutes`, `lp.zoom`, `lp.onboardingSeen`, `lp.theme`, `lp.sort`, `lp.ignored` (the **name, launcher and id of each game you chose to ignore**, and the build it was ignored at where known) | The app's WebView2 local storage, in its profile folder under `%LOCALAPPDATA%` | When you change them |
+| Interface preferences: `lp.refreshIntervalMinutes`, `lp.zoom`, `lp.onboardingSeen`, `lp.theme`, `lp.sort`, `lp.density`, `lp.laneOrder` (the order of launchers), `lp.urgentFirst`, `lp.lastSeen` (a snapshot of the last-seen game statuses, used for the "what changed" line), `lp.ignored` (the **name, launcher and id of each game you chose to ignore**, and the build it was ignored at where known) | The app's WebView2 local storage, in its profile folder under `%LOCALAPPDATA%` | When you change them |
 | Library report | Your clipboard | Only when you click **Copy report** |
 | Update installer | A temporary download | Only when you click **Install & restart** |
 
 None of these files is uploaded anywhere. `crash.log` leaves your PC only if
 you attach it to a bug report yourself.
+
+**Removing it all.** The uninstaller (Settings > Apps) always removes the
+start-with-Windows `Run` value. With **Delete the application data** ticked it
+also removes `%LOCALAPPDATA%\dev.mmedv.launchpilot`, which holds the web view
+storage above. Up to and including v0.9.2 it does **not** remove
+`%APPDATA%\LaunchPilot` (`settings.json`, `crash.log`); delete that folder by
+hand.
 
 ## Optional background features (all off by default)
 

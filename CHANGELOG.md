@@ -5,7 +5,73 @@ LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md
 is updated in the same release. Releases before v0.7.0 have no entries here
 (see the git history).
 
-## Unreleased (0.9.2)
+## Unreleased (0.9.3)
+
+### Launchers
+- **Privacy:** Battle.net now shows a real "Update available" / "Up to date".
+  On every refresh, one request per installed Battle.net game goes to
+  `<region>.version.battle.net` with that game's product code (e.g. `s2`) and
+  your install's region. A differing build alone is not enough: "Update
+  available" needs Blizzard's build number to be higher, otherwise the row says
+  Unknown and why. The "update pending" case has not been seen on a real
+  install yet.
+- Steam rows show play time ("Played about N h") read from Steam's own
+  `localconfig.vdf`. The unit (minutes) is inferred, hence "about". Nothing
+  is sent anywhere.
+- Prism: the GitHub release check gets a 10 s timeout with one retry, keeps
+  the last good result for 6 hours, and says why when it cannot answer
+  (rate limit, network). The installed version is read from the exe instead of
+  PowerShell. Two-part tags like `13.0` compare correctly.
+- GOG: a game installed from a beta branch shows Unknown with a reason instead
+  of a permanent "Update available".
+- Ubisoft: if the process query fails, the running state falls back to a
+  process snapshot instead of reporting "not running".
+- Wargaming: paths in `preferences.xml` are only trusted on local drives.
+
+### App
+- Unknown rows show "Why unknown: ..." where the backend can explain it.
+- New **Leftovers** list in Settings: orphaned Steam game folders, shader
+  caches and stuck downloads with no matching game. It only lists; LaunchPilot
+  never deletes anything.
+- Per-launcher "data from" time, last good list kept (marked old, with an
+  error banner) when a refresh fails, and a "what changed" line.
+- Keyboard: J/K and arrow keys move between rows. Compact density option,
+  launcher order buttons in Settings, clearer first-run and empty states.
+- Lanes keep re-ordering by urgency; 1500-game libraries rebuild in well under
+  a second; the page scrolls at 150 %+ text and no longer clips lane titles;
+  the scrollbar is visible in forced-colors mode; catch-up refresh after
+  sleep.
+- Start with Windows writes only a quoted value under `HKCU\...\Run`, and the
+  checkbox reads the same value (previously an elevated run could leave an
+  unquoted HKLM entry that could not be turned off).
+- Error messages show `%USERPROFILE%` instead of your user folder.
+
+### Security
+- Rust dependencies: serde_json 1.0.157 (stack overflow on deeply nested JSON,
+  RUSTSEC-2026-0650; also RUSTSEC-2026-0649 and -0659), url 2.5.9
+  (RUSTSEC-2026-0592), cookie 0.18.4 (RUSTSEC-2026-0594), serde 1.0.230.
+- Build tooling: vite 8.4.5 and source-map-js 1.3.0 (advisories in the
+  development server and build step; neither ships in the installer).
+
+### Installer
+- Uninstalling with **Delete the application data** ticked now also removes
+  `%APPDATA%\LaunchPilot` (settings and crash log). Updates and uninstalls
+  without the box ticked keep it. UNVERIFIED: not yet tested on a built
+  installer (manual check in CONTRIBUTING.md; then drop this sentence and
+  update "Removing it all" in PRIVACY.md).
+
+### Build and CI
+- CI fails when a Tauri npm package and its crate differ in major.minor
+  (`@tauri-apps/api`/`tauri`, `plugin-updater`, `plugin-process`), instead of
+  the release build failing after a tag.
+- CI runs `npm audit` on runtime dependencies (high and critical) and
+  `cargo deny` for RustSec advisories.
+- Release notes and the in-app update notes are taken from this file.
+- Dependabot groups Tauri updates per ecosystem and skips reqwest 0.13
+  (keeps the bundled certificate roots) and windows-sys beyond 0.61.
+- SECURITY.md, CONTRIBUTING.md and a pull request template.
+
+## 0.9.2 - 2026-12-01
 
 ### Docs and privacy text
 - **Privacy:** corrected a false claim. The onboarding text, PRIVACY.md, README

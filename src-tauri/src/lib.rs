@@ -1,5 +1,6 @@
 mod commands;
 mod ini;
+mod leftovers;
 mod providers;
 mod shell;
 mod steam_common;
@@ -90,7 +91,9 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
-        // Registers/removes the HKCU Run entry; started with --minimized.
+        // "Start with Windows" off Windows. On Windows shell.rs writes its own
+        // quoted HKCU Run value instead (review M3); the plugin's commands
+        // are not exposed to the frontend (no capability).
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--minimized"]),
@@ -122,6 +125,7 @@ pub fn run() {
             commands::trigger_update,
             commands::launch_game,
             commands::update_space,
+            commands::find_leftovers,
             shell::get_settings,
             shell::set_setting,
             shell::set_pending,

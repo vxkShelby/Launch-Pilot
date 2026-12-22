@@ -32,8 +32,17 @@
 // picker only considers `battle.net-*.log` (libcef-*.log files sit in the
 // same folder and could have been picked as "newest").
 //
-// Update status otherwise: no local field gives "latest available version"
-// for a specific game — honest Unknown when nothing is actively updating.
+// Update status otherwise (v0.9.3, research report R1): the game's own
+// `<InstallLocation>\.build.info` (pipe-separated, header
+// `Branch!STRING:0|Active!DEC:1|Build Key!HEX:16|...|Version!STRING:0|...|
+// Product!STRING:0`, read on the reference machine for Overwatch and
+// StarCraft II) gives the installed `Build Key` and `Version` of the
+// `Active=1` row. Blizzard's public version table
+// `https://<Branch>.version.battle.net/v2/products/<product>/versions`
+// (https://wowdev.wiki/TACT) lists `BuildConfig`, `BuildId`, `VersionsName`
+// per `Region`. Verified on the reference machine: for both games the local
+// `Build Key` equals the remote `BuildConfig` of the same region, and the
+// local `Version`'s last dot part equals the remote `BuildId`.
 use super::{Game, LauncherProvider, UpdateStatus};
 use winreg::enums::HKEY_LOCAL_MACHINE;
 use winreg::RegKey;
@@ -62,6 +71,156 @@ const KNOWN_PRODUCTS: &[(&str, &str)] = &[
     ("fore", "Call of Duty: Vanguard"),
     ("lazr", "Call of Duty: Modern Warfare II"),
 ];
+
+/// Rows of a Blizzard pipe table (`.build.info` or a `/versions` answer) as
+/// column-name -> value maps. Header cells are `Name!TYPE:size`; `##` lines
+/// are comments. A row whose cell count differs from the header is dropped.
+fn parse_pipe_table(text: &str) -> Vec<std::collections::HashMap<String, String>> {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("##"));
+    let Some(header) = lines.next() else {
+        return Vec::new();
+    };
+    let names: Vec<String> = header
+        .split('|')
+        .map(|h| h.split('!').next().unwrap_or("").trim().to_string())
+        .collect();
+    lines
+        .map(|l| l.split('|').collect::<Vec<_>>())
+        .filter(|cells| cells.len() == names.len())
+        .map(|cells| names.iter().cloned().zip(cells.into_iter().map(|c| c.trim().to_string())).collect())
+        .collect()
+}
+
+/// What the active `.build.info` row says about the installed build.
+#[derive(Debug, PartialEq)]
+struct LocalBuild {
+    branch: String,
+    build_key: String,
+    version: Option<String>,
+    product: Option<String>,
+}
+
+fn local_build(build_info: &str) -> Option<LocalBuild> {
+    let rows = parse_pipe_table(build_info);
+    let row = rows.iter().find(|r| r.get("Active").map(String::as_str) == Some("1"))?;
+    let field = |k: &str| row.get(k).filter(|v| !v.is_empty()).cloned();
+    Some(LocalBuild {
+        branch: field("Branch")?,
+        build_key: field("Build Key")?,
+        version: field("Version"),
+        product: field("Product"),
+    })
+}
+
+/// Last dot part of a Battle.net `Version` ("5.0.17.98745" -> 98745); equal
+/// to the remote `BuildId` for both games checked on the reference machine.
+fn build_number(version: &str) -> Option<u64> {
+    version.rsplit('.').next()?.parse().ok()
+}
+
+/// Installed build vs the remote row of the same region.
+///
+/// Equal keys = up to date (observed for both installed games). A
+/// DIFFERENT key has never been observed with an update pending, so it is
+/// called "update available" only with ordered evidence: the remote
+/// `BuildId` is greater than the installed build number. Anything else (no
+/// row for the region, a lower or equal remote build, unparseable numbers) is
+/// Unknown with a reason — never a guess.
+fn compare_build(local: &LocalBuild, versions: &str) -> (UpdateStatus, Option<String>) {
+    let rows = parse_pipe_table(versions);
+    let Some(remote) = rows
+        .iter()
+        .find(|r| r.get("Region").is_some_and(|reg| reg.eq_ignore_ascii_case(&local.branch)))
+    else {
+        return (
+            UpdateStatus::Unknown,
+            Some(format!("Blizzard's version list has no row for region \"{}\"", local.branch)),
+        );
+    };
+    let Some(remote_key) = remote.get("BuildConfig").filter(|k| !k.is_empty()) else {
+        return (UpdateStatus::Unknown, Some("Blizzard's version list has no build key".into()));
+    };
+    if remote_key.eq_ignore_ascii_case(&local.build_key) {
+        return (UpdateStatus::UpToDate, None);
+    }
+    let installed = local.version.as_deref().and_then(build_number);
+    let latest = remote.get("BuildId").and_then(|b| b.parse::<u64>().ok());
+    match (installed, latest) {
+        (Some(i), Some(l)) if l > i => (UpdateStatus::UpdateAvailable, None),
+        _ => (
+            UpdateStatus::Unknown,
+            Some("installed build differs from Blizzard's current build, but is not older by build number".into()),
+        ),
+    }
+}
+
+/// Product codes and regions go into a URL host/path: lowercase ASCII
+/// letters, digits and `_` only.
+fn is_plain_code(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 32 && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// OUTBOUND REQUEST. Sends: one HTTPS GET per installed Battle.net game per
+/// refresh to `https://<region>.version.battle.net/v2/products/<product>/
+/// versions` — the region (from `.build.info` `Branch`, e.g. "eu") in the
+/// host name and the public product code (e.g. "s2", "pro") in the path,
+/// plus reqwest's default headers and the user's IP address. No account,
+/// install id, version or path is sent. 4 s timeout; failure -> Unknown.
+fn fetch_versions(client: &reqwest::blocking::Client, region: &str, product: &str) -> Result<String, String> {
+    if !is_plain_code(region) || !is_plain_code(product) {
+        return Err("unexpected region/product code in .build.info".into());
+    }
+    let url = format!("https://{region}.version.battle.net/v2/products/{product}/versions");
+    let resp = client.get(url).send().map_err(|e| {
+        if e.is_timeout() {
+            "Blizzard version check timed out"
+        } else {
+            "Blizzard version check failed (network)"
+        }
+        .to_string()
+    })?;
+    let code = resp.status().as_u16();
+    resp.error_for_status()
+        .map_err(|_| format!("Blizzard version check answered HTTP {code}"))?
+        .text()
+        .map_err(|_| "Blizzard version answer unreadable".into())
+}
+
+/// Status for one install folder: read `.build.info`, ask Blizzard.
+fn update_status(
+    client: Option<&reqwest::blocking::Client>,
+    install_dir: Option<&str>,
+    uid: &str,
+) -> (UpdateStatus, Option<String>, Option<String>) {
+    let Some(dir) = install_dir.filter(|d| super::is_local_drive_path(d)) else {
+        return (
+            UpdateStatus::Unknown,
+            None,
+            Some("install folder not known (or not on a local drive)".into()),
+        );
+    };
+    let Some(local) = std::fs::read_to_string(std::path::Path::new(dir).join(".build.info"))
+        .ok()
+        .and_then(|t| local_build(&t))
+    else {
+        return (UpdateStatus::Unknown, None, Some(".build.info missing or unreadable".into()));
+    };
+    let version = local.version.clone();
+    // `Product` is empty in StarCraft II's file; its uninstall uid (`s2`)
+    // is the product code there. Overwatch's uid `prometheus` is not a
+    // product code, but its file carries `Product=pro`.
+    let product = local.product.clone().unwrap_or_else(|| uid.to_string());
+    let Some(client) = client else {
+        return (UpdateStatus::Unknown, version, Some("HTTP client could not start".into()));
+    };
+    match fetch_versions(client, &local.branch, &product) {
+        Ok(text) => {
+            let (status, reason) = compare_build(&local, &text);
+            (status, version, reason)
+        }
+        Err(e) => (UpdateStatus::Unknown, version, Some(e)),
+    }
+}
 
 /// `battle.net-<timestamp>.log` only; the folder also holds `libcef-*.log`.
 fn is_client_log(file_name: &str) -> bool {
@@ -148,6 +307,8 @@ impl LauncherProvider for BattleNetProvider {
         // stays `newStatus=On` forever. An update can only be running while
         // the client process is alive, so without it the log is ignored.
         let client_running = super::running_process_names().contains("battle.net.exe");
+        // (game, install folder) — status filled in below, concurrently.
+        let mut found: Vec<(Game, Option<String>)> = Vec::new();
 
         for uninstall_path in UNINSTALL_KEYS {
             let Ok(uninstall_key) = hklm.open_subkey(uninstall_path) else {
@@ -172,21 +333,56 @@ impl LauncherProvider for BattleNetProvider {
                     continue;
                 }
                 let name = product_name(uid, entry.get_value::<String, _>("DisplayName").ok());
-                let version: Option<String> = entry.get_value("DisplayVersion").ok();
+                let version: Option<String> = entry.get_value::<String, _>("DisplayVersion").ok().filter(|v| !v.trim().is_empty());
+                let install_dir: Option<String> = entry.get_value("InstallLocation").ok();
 
-                games.push(Game {
-                    launcher: "battlenet",
-                    id: uid.to_string(),
-                    name,
-                    installed_build: version,
-                    status: if client_running && log_content.as_deref().is_some_and(|c| Self::is_updating(c, uid)) {
-                        UpdateStatus::Updating
-                    } else {
-                        UpdateStatus::Unknown
+                found.push((
+                    Game {
+                        launcher: "battlenet",
+                        id: uid.to_string(),
+                        name,
+                        installed_build: version,
+                        status: if client_running && log_content.as_deref().is_some_and(|c| Self::is_updating(c, uid)) {
+                            UpdateStatus::Updating
+                        } else {
+                            UpdateStatus::Unknown
+                        },
+                        ..Game::default()
                     },
-                    ..Game::default()
-                });
+                    install_dir,
+                ));
             }
+        }
+
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(4))
+            .build()
+            .ok();
+        // Few games per machine: one thread each, like GOG's lookups.
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let handles: Vec<_> = found
+                .iter()
+                .map(|(game, dir)| {
+                    let client = client.as_ref();
+                    scope.spawn(move || update_status(client, dir.as_deref(), &game.id))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or((UpdateStatus::Unknown, None, Some("version check failed".into())))
+                })
+                .collect()
+        });
+        for ((mut game, _), (status, version, reason)) in found.into_iter().zip(results) {
+            game.installed_build = version.or(game.installed_build);
+            // A live "updating" from the client log outranks the table.
+            if game.status != UpdateStatus::Updating {
+                game.status = status;
+                game.status_reason = reason;
+            }
+            games.push(game);
         }
         Ok(games)
     }
@@ -229,6 +425,70 @@ fn product_name(uid: &str, display_name: Option<String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Header copied from the reference machine's StarCraft II `.build.info`;
+    /// row values shortened/sanitized (keys, version, region kept, CDN cells
+    /// replaced) and `Product` empty as in the real file.
+    const BUILD_INFO_S2: &str = "Branch!STRING:0|Active!DEC:1|Build Key!HEX:16|CDN Key!HEX:16|Install Key!HEX:16|IM Size!DEC:4|CDN Path!STRING:0|CDN Hosts!STRING:0|CDN Servers!STRING:0|Tags!STRING:0|Armadillo!STRING:0|Last Activated!STRING:0|Version!STRING:0|KeyRing!HEX:16|Product!STRING:0\neu|1|7a5f5cc89bdea88ce578d43e6834dd26|de36748846d0782e2463277e452e8e1b|||tpr/sc2|cdn.example|http://cdn.example/|Windows enUS|||5.0.17.98745||\n";
+
+    /// Shape of `https://eu.version.battle.net/v2/products/s2/versions`
+    /// (fetched on the reference machine; ProductConfig cut).
+    fn versions(eu_key: &str, eu_build: &str) -> String {
+        format!(
+            "Region!STRING:0|BuildConfig!HEX:16|CDNConfig!HEX:16|KeyRing!HEX:16|BuildId!DEC:4|VersionsName!String:0|ProductConfig!HEX:16\n## seqn = 4151938\nus|7a5f5cc89bdea88ce578d43e6834dd26|de36748846d0782e2463277e452e8e1b||98745|5.0.17.98745|x\neu|{eu_key}|de36748846d0782e2463277e452e8e1b||{eu_build}|5.0.17.{eu_build}|x\ncn|8453c2f1c98b955334c7284215429c36|de36748846d0782e2463277e452e8e1b||93333|5.0.14.93333|x\n"
+        )
+    }
+
+    #[test]
+    fn build_info_active_row_is_read() {
+        let l = local_build(BUILD_INFO_S2).unwrap();
+        assert_eq!(l.branch, "eu");
+        assert_eq!(l.build_key, "7a5f5cc89bdea88ce578d43e6834dd26");
+        assert_eq!(l.version.as_deref(), Some("5.0.17.98745"));
+        assert_eq!(l.product, None); // empty in the real StarCraft II file
+        assert!(local_build(&BUILD_INFO_S2.replace("|1|7a5f", "|0|7a5f")).is_none());
+        assert!(local_build("").is_none());
+    }
+
+    #[test]
+    fn equal_build_key_for_the_region_is_up_to_date() {
+        let l = local_build(BUILD_INFO_S2).unwrap();
+        assert_eq!(
+            compare_build(&l, &versions("7a5f5cc89bdea88ce578d43e6834dd26", "98745")),
+            (UpdateStatus::UpToDate, None)
+        );
+    }
+
+    #[test]
+    fn different_key_needs_a_higher_remote_build_number() {
+        let l = local_build(BUILD_INFO_S2).unwrap();
+        assert_eq!(compare_build(&l, &versions("ffff", "99000")).0, UpdateStatus::UpdateAvailable);
+        // Different key but not a newer build: no guess.
+        let (s, why) = compare_build(&l, &versions("ffff", "98745"));
+        assert_eq!(s, UpdateStatus::Unknown);
+        assert!(why.is_some());
+        assert_eq!(compare_build(&l, &versions("ffff", "90000")).0, UpdateStatus::Unknown);
+    }
+
+    #[test]
+    fn missing_region_row_or_garbage_answer_is_unknown() {
+        let mut l = local_build(BUILD_INFO_S2).unwrap();
+        l.branch = "xx".into();
+        assert_eq!(
+            compare_build(&l, &versions("7a5f5cc89bdea88ce578d43e6834dd26", "98745")).0,
+            UpdateStatus::Unknown
+        );
+        let l = local_build(BUILD_INFO_S2).unwrap();
+        assert_eq!(compare_build(&l, "<html>error</html>").0, UpdateStatus::Unknown);
+    }
+
+    #[test]
+    fn only_plain_codes_reach_the_url() {
+        assert!(is_plain_code("s2") && is_plain_code("pro") && is_plain_code("wow_classic") && is_plain_code("eu"));
+        for bad in ["", "eu.evil.com", "a/b", "S2", "a b", "x?y"] {
+            assert!(!is_plain_code(bad), "{bad:?}");
+        }
+    }
 
     #[test]
     fn unknown_uid_uses_display_name_before_raw_uid() {

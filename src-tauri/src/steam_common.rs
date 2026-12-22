@@ -9,7 +9,72 @@
 // library_paths(): parses <SteamPath>/steamapps/libraryfolders.vdf, which
 // lists every Steam library folder as a numbered block with a "path" key.
 use crate::vdf;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// One `appmanifest_<appid>.acf`, read and parsed once per refresh.
+pub struct Manifest {
+    /// `<library>\steamapps` the manifest sits in.
+    pub steamapps: PathBuf,
+    /// Appid from the file name (known even when the content does not parse).
+    pub file_appid: String,
+    /// The `AppState` block; `None` when the file could not be read/parsed.
+    pub state: Option<HashMap<String, vdf::Value>>,
+}
+
+impl Manifest {
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.state.as_ref()?.get(key)?.as_str()
+    }
+}
+
+/// Every manifest in every library, cached for 2 s so the Steam, Ubisoft and
+/// leftovers scans of one refresh share one read + parse of each file
+/// (review L7) instead of each re-reading all of them.
+pub fn manifests() -> Arc<Vec<Manifest>> {
+    type Cached = Option<(Instant, Arc<Vec<Manifest>>)>;
+    static CACHE: OnceLock<Mutex<Cached>> = OnceLock::new();
+    let mut guard = CACHE.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, list)) = guard.as_ref() {
+        if at.elapsed() < Duration::from_secs(2) {
+            return list.clone();
+        }
+    }
+    let list = Arc::new(steam_path().map(|p| scan_manifests(&library_paths(&p))).unwrap_or_default());
+    *guard = Some((Instant::now(), list.clone()));
+    list
+}
+
+fn scan_manifests(libraries: &[PathBuf]) -> Vec<Manifest> {
+    let mut out = Vec::new();
+    for library in libraries {
+        let steamapps = library.join("steamapps");
+        let Ok(entries) = std::fs::read_dir(&steamapps) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(appid) = name.strip_prefix("appmanifest_").and_then(|n| n.strip_suffix(".acf")) else {
+                continue;
+            };
+            let state = std::fs::read_to_string(entry.path())
+                .ok()
+                .and_then(|c| vdf::parse(&c))
+                .and_then(|mut root| match root.remove("AppState") {
+                    Some(vdf::Value::Block(b)) => Some(b),
+                    _ => None,
+                });
+            out.push(Manifest {
+                steamapps: steamapps.clone(),
+                file_appid: appid.to_string(),
+                state,
+            });
+        }
+    }
+    out
+}
 
 pub fn steam_path() -> Option<PathBuf> {
     let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);

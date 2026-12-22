@@ -59,6 +59,22 @@ jobs:
             echo "release $TAG does not exist yet"
           fi
 
+      # Release body = this version's CHANGELOG.md section. tauri-action also
+      # writes the body into latest.json "notes" (src/index.ts passes it to
+      # uploadVersionJSON), which the in-app update banner shows. An existing
+      # draft's body is replaced by it. No section -> empty body + a warning.
+      - name: Release notes from CHANGELOG.md
+        id: notes
+        shell: bash
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          notes=$(sed 's/\r$//' .github/scripts/release-notes.sh | bash -s -- "${TAG#v}" CHANGELOG.md)
+          [ -n "$notes" ] || echo "::warning::CHANGELOG.md has no section for ${TAG#v}; release notes will be empty"
+          eof="EOF_${GITHUB_RUN_ID}_${RANDOM}${RANDOM}"
+          { echo "body<<$eof"; printf '%s\n' "$notes"; echo "$eof"; } >> "$GITHUB_OUTPUT"
+
       - name: Install frontend dependencies
         run: npm ci
 
@@ -78,5 +94,6 @@ jobs:
         with:
           tagName: ${{ steps.version.outputs.tag }}
           releaseName: "LaunchPilot ${{ steps.version.outputs.tag }}"
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: true
           prerelease: false

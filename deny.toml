@@ -1,0 +1,25 @@
+# cargo-deny config for src-tauri (found by walking up from src-tauri/Cargo.toml).
+# Docs: https://embarkstudios.github.io/cargo-deny/checks/cfg.html
+# CI runs only `cargo deny check advisories bans` (ci.yml, job `deny`).
+#
+# [licenses] is deliberately absent: an allow-list has to come from a real
+# `cargo deny check licenses` run, which has not been done yet. Without the
+# section cargo-deny allows no license at all, so do not run plain
+# `cargo deny check` until the section exists. [sources] is not set either.
+
+[graph]
+# Only the Windows graph ships. Without this, Linux-only crates (zbus, glib,
+# ...) from Tauri's dependency tree would be checked too.
+targets = ["x86_64-pc-windows-msvc"]
+
+[advisories]
+# Defaults otherwise: RustSec DB, vulnerabilities fail, unmaintained/unsound
+# fail only for direct dependencies, yanked crates warn.
+# Add an ignore only with the RUSTSEC id and a reason, e.g.
+# { id = "RUSTSEC-0000-0000", reason = "not reachable on Windows because ..." }
+ignore = []
+
+[bans]
+# Several copies of reqwest, base64 and windows-sys are in the lock today
+# (Tauri's updater pulls newer ones); report, do not fail.
+multiple-versions = "warn"

@@ -45,6 +45,16 @@ use winreg::RegKey;
 
 pub struct UbisoftProvider;
 
+/// Called only when the process snapshot already shows `upc.exe` or
+/// `UbisoftConnect.exe`. `None` (PowerShell blocked, failed or timed out) or
+/// an empty answer falls back to that snapshot (running) instead of
+/// reporting "not running" while the client is up (review M4). Otherwise:
+/// running unless every command line is the tray helper's.
+fn running_from_command_lines(output: Option<&str>) -> bool {
+    let lines: Vec<&str> = output.unwrap_or_default().lines().filter(|l| !l.trim().is_empty()).collect();
+    lines.is_empty() || lines.iter().any(|line| !line.contains("-upc_desktop_mode"))
+}
+
 impl UbisoftProvider {
     fn steam_path() -> Option<PathBuf> {
         steam_common::steam_path()
@@ -57,56 +67,28 @@ impl UbisoftProvider {
     /// Steam-installed games that ship Ubisoft's own installer in their
     /// install folder — the real signal a Steam copy also needs Ubisoft
     /// Connect, since Ubisoft's own registry doesn't name these installs.
+    /// Uses the manifest list the Steam provider parsed in the same refresh
+    /// (`steam_common::manifests`, review L7) instead of re-reading them.
     fn steam_ubisoft_games() -> Vec<Game> {
-        let Some(steam_path) = Self::steam_path() else {
-            return Vec::new();
-        };
         let mut games = Vec::new();
-        for library in Self::library_paths(&steam_path) {
-            let steamapps = library.join("steamapps");
-            let Ok(entries) = std::fs::read_dir(&steamapps) else {
+        for m in steam_common::manifests().iter() {
+            let (Some(appid), Some(name), Some(installdir)) = (m.get("appid"), m.get("name"), m.get("installdir")) else {
                 continue;
             };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let is_manifest = path
-                    .file_name()
-                    .and_then(|f| f.to_str())
-                    .is_some_and(|f| f.starts_with("appmanifest_") && f.ends_with(".acf"));
-                if !is_manifest {
-                    continue;
-                }
-                let Ok(content) = std::fs::read_to_string(&path) else {
-                    continue;
-                };
-                let Some(root) = vdf::parse(&content) else {
-                    continue;
-                };
-                let Some(state) = root.get("AppState").and_then(|v| v.as_block()) else {
-                    continue;
-                };
-                let (Some(appid), Some(name), Some(installdir)) = (
-                    state.get("appid").and_then(|v| v.as_str()),
-                    state.get("name").and_then(|v| v.as_str()),
-                    state.get("installdir").and_then(|v| v.as_str()),
-                ) else {
-                    continue;
-                };
-                let game_dir = steamapps.join("common").join(installdir);
-                let has_ubisoft_installer = game_dir.join("UbisoftConnectInstaller.exe").exists()
-                    || game_dir.join("UbisoftConnectInstaller.vdf").exists();
-                if !has_ubisoft_installer {
-                    continue;
-                }
-                games.push(Game {
-                    launcher: "ubisoft",
-                    id: format!("steam-{appid}"),
-                    name: name.to_string(),
-                    installed_build: None,
-                    status: UpdateStatus::Unknown,
-                    ..Game::default()
-                });
+            let game_dir = m.steamapps.join("common").join(installdir);
+            let has_ubisoft_installer =
+                game_dir.join("UbisoftConnectInstaller.exe").exists() || game_dir.join("UbisoftConnectInstaller.vdf").exists();
+            if !has_ubisoft_installer {
+                continue;
             }
+            games.push(Game {
+                launcher: "ubisoft",
+                id: format!("steam-{appid}"),
+                name: name.to_string(),
+                installed_build: None,
+                status: UpdateStatus::Unknown,
+                ..Game::default()
+            });
         }
         games
     }
@@ -124,7 +106,12 @@ impl UbisoftProvider {
             let Some(root) = vdf::parse(&content) else {
                 continue;
             };
-            let Some(installdir) = root.get("AppState").and_then(|v| v.as_block()).and_then(|s| s.get("installdir")).and_then(|v| v.as_str()) else {
+            let Some(installdir) = root
+                .get("AppState")
+                .and_then(|v| v.as_block())
+                .and_then(|s| s.get("installdir"))
+                .and_then(|v| v.as_str())
+            else {
                 continue;
             };
             return Some(library.join("steamapps").join("common").join(installdir));
@@ -144,8 +131,7 @@ impl LauncherProvider for UbisoftProvider {
 
     fn detect(&self) -> bool {
         let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-        hklm.open_subkey("SOFTWARE\\WOW6432Node\\Ubisoft\\Launcher")
-            .is_ok()
+        hklm.open_subkey("SOFTWARE\\WOW6432Node\\Ubisoft\\Launcher").is_ok()
     }
 
     fn list_games(&self) -> Result<Vec<Game>, String> {
@@ -178,8 +164,7 @@ impl LauncherProvider for UbisoftProvider {
             });
         }
 
-        let mut seen_names: std::collections::HashSet<String> =
-            games.iter().map(|g| g.name.clone()).collect();
+        let mut seen_names: std::collections::HashSet<String> = games.iter().map(|g| g.name.clone()).collect();
         for game in Self::steam_ubisoft_games() {
             if seen_names.insert(game.name.clone()) {
                 games.push(game);
@@ -215,12 +200,8 @@ impl LauncherProvider for UbisoftProvider {
             .arg("-Command")
             .arg("Get-CimInstance Win32_Process -Filter \"Name='upc.exe' OR Name='UbisoftConnect.exe'\" | Select-Object -ExpandProperty CommandLine");
         // A stuck WMI service would otherwise hold this refresh forever.
-        let text = super::run_with_timeout(command, std::time::Duration::from_secs(5))?;
-        let command_lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-        if command_lines.is_empty() {
-            return Some(false);
-        }
-        Some(command_lines.iter().any(|line| !line.contains("-upc_desktop_mode")))
+        let text = super::run_with_timeout(command, std::time::Duration::from_secs(5));
+        Some(running_from_command_lines(text.as_deref()))
     }
 
     fn icon_source(&self) -> Option<PathBuf> {
@@ -274,11 +255,30 @@ impl LauncherProvider for UbisoftProvider {
             let appid = super::uri_safe_id(appid)?;
             return super::open_uri(&format!("steam://rungameid/{appid}"));
         }
+        // find_main_exe guess: never elevated (review L2).
         let path = self.game_icon_source(game_id).ok_or("no verified exe path for this game")?;
-        super::spawn_exe(&path, None)
+        super::spawn_guessed_exe(&path)
     }
 
     fn supports_launch(&self) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::running_from_command_lines as r;
+
+    #[test]
+    fn failed_or_empty_query_falls_back_to_the_process_snapshot() {
+        assert!(r(None));
+        assert!(r(Some("")));
+        assert!(r(Some("\r\n  \r\n")));
+    }
+
+    #[test]
+    fn tray_helper_only_is_not_running() {
+        assert!(!r(Some("\"X:\\Ubisoft Game Launcher\\upc.exe\" -upc_desktop_mode\r\n")));
+        assert!(r(Some("\"X:\\U\\upc.exe\" -upc_desktop_mode\r\n\"X:\\U\\UbisoftConnect.exe\"\r\n")));
     }
 }

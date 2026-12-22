@@ -1,4 +1,4 @@
-use crate::providers::{all_providers, running_process_names, Game};
+use crate::providers::{all_providers, redact_user_paths, running_process_names, Game};
 use serde::{Deserialize, Serialize};
 
 // Threading: Tauri runs a plain `fn` command inline on the thread that
@@ -47,8 +47,7 @@ pub struct ProviderResult {
 fn extract_icon_data_uri(path: &std::path::Path) -> Option<String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Graphics::Gdi::{
-        DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER,
-        BI_RGB, DIB_RGB_COLORS,
+        DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
     };
     use windows_sys::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON};
     use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
@@ -92,7 +91,11 @@ fn extract_icon_data_uri(path: &std::path::Path) -> Option<String> {
         }
 
         let mut bmp: BITMAP = std::mem::zeroed();
-        GetObjectW(icon_info.hbmColor as _, std::mem::size_of::<BITMAP>() as i32, &mut bmp as *mut _ as *mut _);
+        GetObjectW(
+            icon_info.hbmColor as _,
+            std::mem::size_of::<BITMAP>() as i32,
+            &mut bmp as *mut _ as *mut _,
+        );
         let width = bmp.bmWidth;
         let height = bmp.bmHeight;
         if width <= 0 || height <= 0 {
@@ -108,11 +111,19 @@ fn extract_icon_data_uri(path: &std::path::Path) -> Option<String> {
         bmi.bmiHeader.biHeight = -height; // request top-down rows
         bmi.bmiHeader.biPlanes = 1;
         bmi.bmiHeader.biBitCount = 32;
-        bmi.bmiHeader.biCompression = BI_RGB as u32;
+        bmi.bmiHeader.biCompression = BI_RGB;
 
         let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
         let hdc = GetDC(std::ptr::null_mut());
-        let scanlines = GetDIBits(hdc, icon_info.hbmColor as _, 0, height as u32, pixels.as_mut_ptr() as *mut _, &mut bmi, DIB_RGB_COLORS);
+        let scanlines = GetDIBits(
+            hdc,
+            icon_info.hbmColor as _,
+            0,
+            height as u32,
+            pixels.as_mut_ptr() as *mut _,
+            &mut bmi,
+            DIB_RGB_COLORS,
+        );
         ReleaseDC(std::ptr::null_mut(), hdc);
         DeleteObject(icon_info.hbmColor as _);
         DeleteObject(icon_info.hbmMask as _);
@@ -149,7 +160,10 @@ fn extract_icon_data_uri(path: &std::path::Path) -> Option<String> {
         bmp_bytes.extend_from_slice(&pixels);
 
         use base64::Engine;
-        Some(format!("data:image/bmp;base64,{}", base64::engine::general_purpose::STANDARD.encode(&bmp_bytes)))
+        Some(format!(
+            "data:image/bmp;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&bmp_bytes)
+        ))
     }
 }
 
@@ -193,13 +207,16 @@ fn provider_data_blocking(launcher: &str) -> Option<ProviderResult> {
         special
     } else {
         let running = running_process_names();
-        provider.process_names().iter().any(|name| running.contains(&name.to_ascii_lowercase()))
+        provider
+            .process_names()
+            .iter()
+            .any(|name| running.contains(&name.to_ascii_lowercase()))
     };
     // A failed read is reported, not swallowed: the frontend can tell
     // "installed, check failed" apart from "installed, zero games".
     let (games, error) = match provider.list_games() {
         Ok(games) => (games, None),
-        Err(e) => (Vec::new(), Some(e)),
+        Err(e) => (Vec::new(), Some(redact_user_paths(&e))),
     };
 
     Some(ProviderResult {
@@ -251,7 +268,8 @@ fn is_safe_id(id: &str) -> bool {
     if id.trim_matches(|c| c == '.' || c == ' ').is_empty() {
         return false;
     }
-    !id.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+    !id.chars()
+        .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
 }
 
 #[tauri::command]
@@ -264,7 +282,7 @@ pub async fn trigger_update(launcher: String, game_id: String) -> Result<(), Str
             .into_iter()
             .find(|p| p.id() == launcher)
             .ok_or_else(|| format!("unknown launcher: {launcher}"))?;
-        provider.trigger_update(&game_id)
+        provider.trigger_update(&game_id).map_err(|e| redact_user_paths(&e))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -280,10 +298,19 @@ pub async fn launch_game(launcher: String, game_id: String) -> Result<(), String
             .into_iter()
             .find(|p| p.id() == launcher)
             .ok_or_else(|| format!("unknown launcher: {launcher}"))?;
-        provider.launch(&game_id)
+        provider.launch(&game_id).map_err(|e| redact_user_paths(&e))
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Report-only list of Steam leftovers (see leftovers.rs). Reads folders
+/// only; nothing is deleted and no delete command exists.
+#[tauri::command]
+pub async fn find_leftovers() -> Result<Vec<crate::leftovers::Leftover>, String> {
+    tauri::async_runtime::spawn_blocking(crate::leftovers::find)
+        .await
+        .map_err(|e| format!("leftover scan failed: {e}"))
 }
 
 // ---------------------------------------------------------------- free space
@@ -340,7 +367,13 @@ fn group_by_drive(items: &[(Option<String>, Option<u64>)]) -> (Vec<DriveSpace>, 
         let at = match drives.iter().position(|d| &d.drive == drive) {
             Some(i) => i,
             None => {
-                drives.push(DriveSpace { drive: drive.clone(), required_bytes: 0, unknown_size: 0, games: 0, free_bytes: None });
+                drives.push(DriveSpace {
+                    drive: drive.clone(),
+                    required_bytes: 0,
+                    unknown_size: 0,
+                    games: 0,
+                    free_bytes: None,
+                });
                 drives.len() - 1
             }
         };
@@ -423,14 +456,33 @@ mod tests {
     #[test]
     fn grouping_sums_known_sizes_counts_unknown_and_unplaced() {
         let d = |s: &str| Some(s.to_string());
-        let items = [(d("X:"), Some(100)), (d("D:"), Some(5)), (d("X:"), None), (d("X:"), Some(50)), (None, Some(7)), (None, None)];
+        let items = [
+            (d("X:"), Some(100)),
+            (d("D:"), Some(5)),
+            (d("X:"), None),
+            (d("X:"), Some(50)),
+            (None, Some(7)),
+            (None, None),
+        ];
         let (drives, unplaced) = group_by_drive(&items);
         assert_eq!(unplaced, 2);
         assert_eq!(
             drives,
             vec![
-                DriveSpace { drive: "D:".into(), required_bytes: 5, unknown_size: 0, games: 1, free_bytes: None },
-                DriveSpace { drive: "X:".into(), required_bytes: 150, unknown_size: 1, games: 3, free_bytes: None },
+                DriveSpace {
+                    drive: "D:".into(),
+                    required_bytes: 5,
+                    unknown_size: 0,
+                    games: 1,
+                    free_bytes: None
+                },
+                DriveSpace {
+                    drive: "X:".into(),
+                    required_bytes: 150,
+                    unknown_size: 1,
+                    games: 3,
+                    free_bytes: None
+                },
             ]
         );
     }
@@ -504,8 +556,25 @@ mod tests {
     #[test]
     fn traversal_separators_and_drive_prefixes_are_rejected() {
         for id in [
-            ".", "..", "...", " . ", ".. ", "../x", "..\\x", "a/b", "a\\b", "/abs", "\\\\server\\share", "C:", "C:\\x", "C:x",
-            "a:b", "a\0b", "\0", "a\nb", "a\tb",
+            ".",
+            "..",
+            "...",
+            " . ",
+            ".. ",
+            "../x",
+            "..\\x",
+            "a/b",
+            "a\\b",
+            "/abs",
+            "\\\\server\\share",
+            "C:",
+            "C:\\x",
+            "C:x",
+            "a:b",
+            "a\0b",
+            "\0",
+            "a\nb",
+            "a\tb",
         ] {
             assert!(!is_safe_id(id), "expected {id:?} to be rejected");
         }
@@ -538,4 +607,3 @@ mod tests {
         assert!(uri.is_some_and(|u| u.starts_with("data:image/bmp;base64,")));
     }
 }
-

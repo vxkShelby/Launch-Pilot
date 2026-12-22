@@ -81,8 +81,14 @@ mod tests {
     #[test]
     fn launcher_exe_is_joined_onto_the_install_folder() {
         // Value shape read from the registry on the reference machine.
-        assert_eq!(launcher_exe_in("X:\\RockstarLauncher"), Some(PathBuf::from("X:\\RockstarLauncher").join("Launcher.exe")));
-        assert_eq!(launcher_exe_in("  X:\\RockstarLauncher "), Some(PathBuf::from("X:\\RockstarLauncher").join("Launcher.exe")));
+        assert_eq!(
+            launcher_exe_in("X:\\RockstarLauncher"),
+            Some(PathBuf::from("X:\\RockstarLauncher").join("Launcher.exe"))
+        );
+        assert_eq!(
+            launcher_exe_in("  X:\\RockstarLauncher "),
+            Some(PathBuf::from("X:\\RockstarLauncher").join("Launcher.exe"))
+        );
     }
 
     #[test]

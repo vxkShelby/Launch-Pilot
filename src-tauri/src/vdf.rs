@@ -81,13 +81,7 @@ fn parse_string(chars: &mut std::iter::Peekable<std::str::Chars>) -> Option<Stri
             // KeyValues escapes the next character verbatim (\" for a
             // literal quote, \\ for a literal backslash — Steam's own
             // paths like "X:\\Steam" rely on the latter).
-            '\\' => {
-                if let Some(escaped) = chars.next() {
-                    s.push(escaped);
-                } else {
-                    return None;
-                }
-            }
+            '\\' => s.push(chars.next()?),
             _ => s.push(c),
         }
     }
@@ -111,8 +105,10 @@ mod tests {
 
     #[test]
     fn flat_key_values() {
-        let map = parse(r#""appid"		"1018830"
-"name"		"Element TD 2""#)
+        let map = parse(
+            r#""appid"		"1018830"
+"name"		"Element TD 2""#,
+        )
         .unwrap();
         assert_eq!(map.get("appid").unwrap().as_str(), Some("1018830"));
         assert_eq!(map.get("name").unwrap().as_str(), Some("Element TD 2"));
@@ -148,7 +144,7 @@ mod tests {
     #[test]
     fn deeply_nested_blocks_do_not_overflow() {
         let depth = 500;
-        let input = "\"a\"".to_string() + &" { \"a\"".repeat(depth) + &" \"1\"" + &" }".repeat(depth);
+        let input = "\"a\"".to_string() + &" { \"a\"".repeat(depth) + " \"1\"" + &" }".repeat(depth);
         assert!(parse(&input).is_some());
     }
 

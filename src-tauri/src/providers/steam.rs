@@ -95,10 +95,12 @@ fn num(state: &std::collections::HashMap<String, vdf::Value>, key: &str) -> Opti
 ///
 /// `LastPlayed` / `ScheduledAutoUpdate` are 0 when unset, which is reported
 /// as `None` (not "never"/"now").
+#[cfg(test)]
 fn game_from_manifest(content: &str) -> Option<Game> {
-    let root = vdf::parse(content)?;
-    let state = root.get("AppState")?.as_block()?;
+    game_from_state(vdf::parse(content)?.get("AppState")?.as_block()?)
+}
 
+fn game_from_state(state: &std::collections::HashMap<String, vdf::Value>) -> Option<Game> {
     let id = state.get("appid")?.as_str()?.to_string();
     if NON_GAME_APPIDS.contains(&id.as_str()) {
         return None;
@@ -123,8 +125,16 @@ fn game_from_manifest(content: &str) -> Option<Game> {
         last_updated: num(state, "LastUpdated"),
         last_played: nonzero(num(state, "LastPlayed")),
         update_bytes_total: to_download,
-        update_bytes_done: if to_download.is_some() { num(state, "BytesDownloaded") } else { None },
-        update_scheduled: if pending { nonzero(num(state, "ScheduledAutoUpdate")) } else { None },
+        update_bytes_done: if to_download.is_some() {
+            num(state, "BytesDownloaded")
+        } else {
+            None
+        },
+        update_scheduled: if pending {
+            nonzero(num(state, "ScheduledAutoUpdate"))
+        } else {
+            None
+        },
         ..Game::default()
     })
 }
@@ -139,10 +149,40 @@ impl SteamProvider {
     fn library_paths(&self, steam_path: &Path) -> Vec<PathBuf> {
         steam_common::library_paths(steam_path)
     }
+}
 
-    fn parse_manifest(&self, path: &Path) -> Option<Game> {
-        game_from_manifest(&std::fs::read_to_string(path).ok()?)
-    }
+/// `HKCU\Software\Valve\Steam\ActiveProcess\ActiveUser` (the signed-in
+/// account id, which names the `userdata\<id>` folder). 0 = nobody signed in:
+/// no guess between several `userdata` folders.
+fn active_user() -> Option<u32> {
+    let key = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey("Software\\Valve\\Steam\\ActiveProcess")
+        .ok()?;
+    key.get_value::<u32, _>("ActiveUser").ok().filter(|id| *id != 0)
+}
+
+/// Case-insensitive key lookup: Steam writes `Apps` / `apps`, `Playtime` /
+/// `playTime` depending on client version.
+fn get_ci<'a>(map: &'a std::collections::HashMap<String, vdf::Value>, key: &str) -> Option<&'a vdf::Value> {
+    map.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v)
+}
+
+/// appid -> `Playtime` from localconfig.vdf
+/// (`UserLocalConfigStore/Software/Valve/Steam/Apps/<appid>/Playtime`,
+/// verified on the reference machine). Only the `Apps` subtree is read; the
+/// rest of the file (friends, account data) is never used. Unit: minutes,
+/// INFERRED (see `Game::play_time_minutes`).
+fn playtimes_from_localconfig(content: &str) -> std::collections::HashMap<String, u64> {
+    let root = vdf::parse(content).unwrap_or_default();
+    let apps = ["UserLocalConfigStore", "Software", "Valve", "Steam", "Apps"]
+        .iter()
+        .try_fold(&root, |map, key| get_ci(map, key)?.as_block());
+    apps.map(|apps| {
+        apps.iter()
+            .filter_map(|(appid, v)| Some((appid.clone(), get_ci(v.as_block()?, "Playtime")?.as_str()?.parse().ok()?)))
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 impl LauncherProvider for SteamProvider {
@@ -160,27 +200,18 @@ impl LauncherProvider for SteamProvider {
 
     fn list_games(&self) -> Result<Vec<Game>, String> {
         let steam_path = self.steam_path().ok_or("Steam not installed")?;
-        let mut games = Vec::new();
-
-        for library in self.library_paths(&steam_path) {
-            let steamapps = library.join("steamapps");
-            let Ok(entries) = std::fs::read_dir(&steamapps) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let is_manifest = path
-                    .file_name()
-                    .and_then(|f| f.to_str())
-                    .is_some_and(|f| f.starts_with("appmanifest_") && f.ends_with(".acf"));
-                if is_manifest {
-                    if let Some(game) = self.parse_manifest(&path) {
-                        games.push(game);
-                    }
-                }
-            }
-        }
-        Ok(games)
+        let playtimes = active_user()
+            .and_then(|id| std::fs::read_to_string(steam_path.join(format!("userdata\\{id}\\config\\localconfig.vdf"))).ok())
+            .map(|c| playtimes_from_localconfig(&c))
+            .unwrap_or_default();
+        Ok(steam_common::manifests()
+            .iter()
+            .filter_map(|m| game_from_state(m.state.as_ref()?))
+            .map(|mut g| {
+                g.play_time_minutes = playtimes.get(&g.id).copied();
+                g
+            })
+            .collect())
     }
 
     fn process_names(&self) -> &'static [&'static str] {
@@ -332,6 +363,26 @@ mod tests {
         let redist = "\"AppState\"\n{\n\t\"appid\"\t\t\"228980\"\n\t\"universe\"\t\t\"1\"\n\t\"name\"\t\t\"Steamworks Common Redistributables\"\n\t\"StateFlags\"\t\t\"4\"\n\t\"installdir\"\t\t\"Steamworks Shared\"\n\t\"buildid\"\t\t\"24098430\"\n\t\"TargetBuildID\"\t\t\"24098430\"\n}\n";
         assert!(game_from_manifest(redist).is_none());
         assert!(game_from_manifest(&manifest(4, 1, 1, 0, 0, 0, 0)).is_some());
+    }
+
+    /// Shape of the reference machine's localconfig.vdf (other sections and
+    /// timestamps trimmed/made up; the 730 Playtime value is the real one).
+    const LOCALCONFIG: &str = "\"UserLocalConfigStore\"\n{\n\t\"Friends\"\n\t{\n\t\t\"Apps\"\t\"x\"\n\t}\n\t\"Software\"\n\t{\n\t\t\"Valve\"\n\t\t{\n\t\t\t\"Steam\"\n\t\t\t{\n\t\t\t\t\"Apps\"\n\t\t\t\t{\n\t\t\t\t\t\"730\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"LastPlayed\"\t\t\"1789462711\"\n\t\t\t\t\t\t\"Playtime\"\t\t\"41045\"\n\t\t\t\t\t\t\"cloud\"\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"last_sync_state\"\t\t\"synchronized\"\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t\t\"440\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"playTime\"\t\t\"12\"\n\t\t\t\t\t}\n\t\t\t\t\t\"570\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"LastPlayed\"\t\t\"1\"\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n";
+
+    #[test]
+    fn playtime_is_read_from_the_apps_subtree_only() {
+        let p = playtimes_from_localconfig(LOCALCONFIG);
+        assert_eq!(p.get("730"), Some(&41045));
+        assert_eq!(p.get("440"), Some(&12)); // `playTime` spelling
+        assert_eq!(p.get("570"), None); // no Playtime key: no value, not 0
+        assert_eq!(p.len(), 2);
+    }
+
+    #[test]
+    fn broken_or_foreign_localconfig_gives_no_playtimes() {
+        assert!(playtimes_from_localconfig("").is_empty());
+        assert!(playtimes_from_localconfig("\"UserLocalConfigStore\"\n{\n\t\"Software\"\t\"x\"\n}\n").is_empty());
+        assert!(playtimes_from_localconfig("\"a\" \"unterminated").is_empty());
     }
 
     #[test]

@@ -29,13 +29,32 @@ pub struct WargamingProvider;
 /// Contents of `wgc_path.dat` -> install dir. Tolerates a BOM, NULs and
 /// trailing whitespace; empty -> None.
 fn install_dir_from_dat(raw: &str) -> Option<PathBuf> {
-    let s = raw.trim_start_matches('\u{feff}').trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    let s = raw
+        .trim_start_matches('\u{feff}')
+        .trim_matches(|c: char| c == '\0' || c.is_whitespace());
     (!s.is_empty()).then(|| PathBuf::from(s))
+}
+
+/// preferences.xml is writable by every local account on the reference
+/// machine, so its `<working_dir>` values are only opened on a local drive:
+/// a `\\host\share` value would otherwise make every refresh connect to SMB
+/// (review M1).
+fn local_dirs(dirs: Vec<String>) -> Vec<String> {
+    dirs.into_iter().filter(|d| super::is_local_drive_path(d)).collect()
+}
+
+/// `<dir>\wgc.exe`, only when `dir` is on a local drive and the file exists
+/// (review L3: the exe that Open/Update start never comes from a share).
+fn client_exe_in(dir: &std::path::Path) -> Option<PathBuf> {
+    dir.to_str().filter(|d| super::is_local_drive_path(d))?;
+    Some(dir.join("wgc.exe")).filter(|p| p.is_file())
 }
 
 /// Text of one XML reference (`amp`, `#38`, ...) as a string.
 fn resolve_ref(name: &str) -> String {
-    quick_xml::escape::unescape(&format!("&{name};")).map(|c| c.into_owned()).unwrap_or_default()
+    quick_xml::escape::unescape(&format!("&{name};"))
+        .map(|c| c.into_owned())
+        .unwrap_or_default()
 }
 
 /// `<games><game><working_dir>` texts from preferences.xml, entities decoded.
@@ -171,7 +190,7 @@ impl WargamingProvider {
     /// drive-letter scan for `<drive>:\Wargaming.net\GameCenter\wgc.exe`
     /// (fixed/removable drives only).
     fn find_client_exe() -> Option<PathBuf> {
-        if let Some(exe) = Self::install_dir().map(|d| d.join("wgc.exe")).filter(|p| p.is_file()) {
+        if let Some(exe) = Self::install_dir().and_then(|d| client_exe_in(&d)) {
             return Some(exe);
         }
         super::scannable_drive_letters()
@@ -197,7 +216,10 @@ impl LauncherProvider for WargamingProvider {
     fn list_games(&self) -> Result<Vec<Game>, String> {
         let path = Self::preferences_path().ok_or("Wargaming Game Center preferences.xml not found")?;
         let content = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        Ok(parse_working_dirs(&content).iter().filter_map(|dir| Self::read_game_info(dir)).collect())
+        Ok(local_dirs(parse_working_dirs(&content))
+            .iter()
+            .filter_map(|dir| Self::read_game_info(dir))
+            .collect())
     }
 
     fn trigger_update(&self, _game_id: &str) -> Result<(), String> {
@@ -251,7 +273,10 @@ mod tests {
 
     #[test]
     fn wgc_path_dat_is_read_as_the_install_dir() {
-        assert_eq!(install_dir_from_dat("X:\\Wargaming.net\\GameCenter"), Some(PathBuf::from("X:\\Wargaming.net\\GameCenter")));
+        assert_eq!(
+            install_dir_from_dat("X:\\Wargaming.net\\GameCenter"),
+            Some(PathBuf::from("X:\\Wargaming.net\\GameCenter"))
+        );
         assert_eq!(install_dir_from_dat("\u{feff}C:\\WGC\r\n\0"), Some(PathBuf::from("C:\\WGC")));
         assert_eq!(install_dir_from_dat("  \r\n"), None);
     }
@@ -259,6 +284,33 @@ mod tests {
     #[test]
     fn preferences_working_dirs_come_only_from_games() {
         assert_eq!(parse_working_dirs(PREFERENCES), vec!["D:\\World_of_Tanks_EU".to_string()]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn working_dirs_on_shares_or_relative_paths_are_dropped() {
+        let sys = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+        let local = format!("{sys}\\World_of_Tanks_EU");
+        let dirs = vec![
+            local.clone(),
+            "\\\\host\\share\\x".to_string(),
+            "\\\\?\\C:\\x".to_string(),
+            "relative\\x".to_string(),
+        ];
+        assert_eq!(local_dirs(dirs), vec![local]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn client_exe_only_from_an_existing_local_dir() {
+        let dir = std::env::temp_dir().join(format!("launchpilot_test_wgc_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(client_exe_in(&dir), None); // no wgc.exe yet
+        std::fs::write(dir.join("wgc.exe"), b"").unwrap();
+        let found = client_exe_in(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, Some(dir.join("wgc.exe")));
+        assert_eq!(client_exe_in(std::path::Path::new("\\\\host\\share\\GameCenter")), None);
     }
 
     #[test]

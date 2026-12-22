@@ -114,8 +114,7 @@ impl LauncherProvider for EaProvider {
 
     fn detect(&self) -> bool {
         let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-        hklm.open_subkey("SOFTWARE\\WOW6432Node\\Electronic Arts\\EA Desktop")
-            .is_ok()
+        hklm.open_subkey("SOFTWARE\\WOW6432Node\\Electronic Arts\\EA Desktop").is_ok()
     }
 
     fn list_games(&self) -> Result<Vec<Game>, String> {
@@ -241,7 +240,10 @@ mod tests {
     #[test]
     fn display_icon_quoted_and_or_indexed() {
         assert_eq!(display_icon_path("\"X:\\g\\game.exe\",0"), "X:\\g\\game.exe");
-        assert_eq!(display_icon_path("\"X:\\Origin\\Battlefield 6\\bf6.exe\""), "X:\\Origin\\Battlefield 6\\bf6.exe");
+        assert_eq!(
+            display_icon_path("\"X:\\Origin\\Battlefield 6\\bf6.exe\""),
+            "X:\\Origin\\Battlefield 6\\bf6.exe"
+        );
         assert_eq!(display_icon_path("X:\\g\\game.exe,-101"), "X:\\g\\game.exe");
         assert_eq!(display_icon_path("X:\\g,h\\game.exe"), "X:\\g,h\\game.exe");
     }
