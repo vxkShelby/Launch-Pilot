@@ -204,21 +204,15 @@ impl LauncherProvider for GogProvider {
         // Each entry's latest-build lookup is its own network round-trip
         // (up to the 4s timeout), so they run concurrently — but in bounded
         // batches over ONE shared client (one TLS config + connection pool)
-        // rather than a thread and a fresh client per game.
-        let client = reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(4))
-            .connect_timeout(std::time::Duration::from_secs(2))
-            .build()
-            .ok();
+        // rather than a thread and a fresh client per game (process-wide,
+        // shared with Battle.net).
+        let client = super::http_client();
         let mut latest: Vec<Option<Vec<String>>> = Vec::with_capacity(entries.len());
         for batch in entries.chunks(MAX_CONCURRENT_LOOKUPS) {
             let results: Vec<Option<Vec<String>>> = std::thread::scope(|scope| {
                 let handles: Vec<_> = batch
                     .iter()
-                    .map(|entry| {
-                        let client = client.as_ref();
-                        scope.spawn(move || client.and_then(|c| Self::default_builds(c, &entry.id)))
-                    })
+                    .map(|entry| scope.spawn(move || client.and_then(|c| Self::default_builds(c, &entry.id))))
                     .collect();
                 // A panicked lookup becomes "unknown", never a missing game.
                 handles.into_iter().map(|h| h.join().unwrap_or(None)).collect()

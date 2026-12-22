@@ -7,6 +7,8 @@ import {
   type UpdateStatus,
   type IgnoredEntry,
   type Snapshot,
+  type StoredSnapshot,
+  keepFailedLanes,
   ignoreVerdict,
   diffPending,
   diffSnapshots,
@@ -16,6 +18,14 @@ import {
   playTimeText,
   groupLeftovers,
   type Leftover,
+  parseClock,
+  inQuietHours,
+  sizeByLauncher,
+  libraryJson,
+  toLibraryEntries,
+  parseLibrary,
+  compareLibraries,
+  type LibraryEntry,
 } from "./logic";
 
 // Every field below mirrors the backend JSON (snake_case). `null` always means
@@ -35,6 +45,8 @@ interface Game {
   update_scheduled: number | null;
   // Steam only; unit (minutes) inferred by the backend, shown as "about N h".
   play_time_minutes: number | null;
+  // Steam only: Workshop items whose installed manifest differs from the latest one Steam knows.
+  workshop_pending: number | null;
   // Omitted from the JSON when there is nothing to say.
   status_reason?: string;
 }
@@ -93,6 +105,9 @@ const DETECT_ONLY = new Set(["riot", "rockstar"]);
 
 const PLAY_TIME_TIP = "From Steam's own localconfig.vdf. Steam doesn't document the unit; LaunchPilot reads it as minutes, so this is rounded.";
 
+const WORKSHOP_TIP =
+  "From Steam's appworkshop file: the installed version of these Workshop items differs from the latest one Steam has seen. Steam updates them itself; this does not change the game's status.";
+
 const UNKNOWN_TIP ="No reliable update info: the launcher doesn't expose it, or the online check failed. LaunchPilot won't guess.";
 
 // Backend contract: EA's size_bytes comes from the installer-written
@@ -125,6 +140,7 @@ const DENSITY_KEY = "lp.density";
 const LANE_ORDER_KEY = "lp.laneOrder";
 const URGENT_FIRST_KEY = "lp.urgentFirst";
 const LAST_SEEN_KEY = "lp.lastSeen";
+const QUIET_KEY = "lp.quietHours";
 // No answer from trigger_update / launch_game by then: stop waiting (the call may still act).
 const ACTION_TIMEOUT_MS = 30_000;
 
@@ -615,6 +631,12 @@ function buildSubLine(game: Game, result: ProviderResult): HTMLElement | null {
     pt.title = PLAY_TIME_TIP;
     parts.push(pt);
   }
+  if (game.workshop_pending != null && game.workshop_pending > 0) {
+    const ws = document.createElement("span");
+    ws.textContent = `${plural(game.workshop_pending, "Workshop item")} not on the latest version`;
+    ws.title = WORKSHOP_TIP;
+    parts.push(ws);
+  }
 
   if (parts.length === 0) return null;
   const line = document.createElement("div");
@@ -1090,11 +1112,21 @@ function sortedLaneIds(): string[] {
 const REORDER_QUIET_MS = 1000;
 let lastListInput = 0;
 let reorderTimer: number | undefined;
+// R4 L1: a pointer over the list also holds lanes and rows still, also while it rests (reading before a click),
+// for up to POINTER_HOLD_MS after it last moved (a bound, so a pointer left over the window does not freeze it).
+const POINTER_HOLD_MS = 15_000;
+let lastListPointer = 0;
+
+// Milliseconds the list must stay still for; <= 0 = it may move now.
+function listHoldMs(): number {
+  const pointed = $("#game-list")?.matches(":hover") ? lastListPointer + POINTER_HOLD_MS : 0;
+  return Math.max(lastListInput + REORDER_QUIET_MS, pointed) - Date.now();
+}
 
 function reorderList() {
   const list = $("#game-list");
   if (!list) return;
-  const wait = lastListInput + REORDER_QUIET_MS - Date.now();
+  const wait = listHoldMs();
   if (wait > 0) {
     window.clearTimeout(reorderTimer);
     reorderTimer = window.setTimeout(reorderList, wait + 20);
@@ -1155,7 +1187,9 @@ function renderLane(id: string): boolean {
   return true;
 }
 
-function setLane(id: string, state: LaneState) {
+// `hold`: a refresh result, which waits while the pointer is over the list (R4 L1) so rows do not move under
+// it; a lane changed by the user's own action (retry) is drawn at once.
+function setLane(id: string, state: LaneState, hold = false) {
   const prev = lanes.get(id);
   if (state.kind === "error" && !state.last) {
     // Keep the last good list on screen (marked as old) instead of dropping it.
@@ -1167,6 +1201,26 @@ function setLane(id: string, state: LaneState) {
     announce(`${launcherLabel(id, state.name)}: check failed: ${state.message}`);
   }
   lanes.set(id, state);
+  window.clearTimeout(laneTimers.get(id));
+  laneTimers.delete(id);
+  if (hold && prev && prev.kind !== "loading") paintLaneWhenStill(id);
+  else paintLane(id);
+}
+
+const laneTimers = new Map<string, number>();
+function paintLaneWhenStill(id: string) {
+  const wait = listHoldMs();
+  if (wait <= 0) return paintLane(id);
+  laneTimers.set(
+    id,
+    window.setTimeout(() => {
+      laneTimers.delete(id);
+      paintLaneWhenStill(id);
+    }, wait + 20),
+  );
+}
+
+function paintLane(id: string) {
   let changed = false;
   withFocusKept(() => {
     changed = renderLane(id);
@@ -1337,12 +1391,6 @@ function setBusy(busy: boolean) {
 }
 
 // ------------------------------------------------------------ what changed
-interface StoredSnapshot {
-  at: number;
-  ok: string[]; // launchers read successfully in that check
-  games: Snapshot;
-}
-
 function takeSnapshot(at: number): StoredSnapshot {
   const ok: string[] = [];
   const games: Snapshot = {};
@@ -1375,10 +1423,10 @@ function showChanges(now: number): string {
   }
   const next = takeSnapshot(now);
   const prev = lastSnapshot;
-  lastSnapshot = next;
+  lastSnapshot = keepFailedLanes(prev, next);
   const earlier = fromEarlierSession;
   fromEarlierSession = false;
-  store.set(LAST_SEEN_KEY, JSON.stringify(next));
+  store.set(LAST_SEEN_KEY, JSON.stringify(lastSnapshot));
   if (!prev) return "";
   const text = changesText(
     diffSnapshots(prev.games, next.games, (l) => prev.ok.includes(l) && next.ok.includes(l), (k) => ignored.has(k)),
@@ -1449,7 +1497,7 @@ async function loadGames(userStarted = false) {
         fetchLauncher(id).then((state) => {
           if (requestId !== loadRequestId) return;
           settled += 1;
-          setLane(id, state);
+          setLane(id, state, true);
           if (settled < ids.length) setLastChecked(`Checking launchers ${settled}/${ids.length}…`);
         }),
       ),
@@ -1524,14 +1572,57 @@ async function announcePending() {
   // Always run the diff, so the baseline stays current even with notifications off.
   const fresh = takeNewUpdates();
   try {
-    await invoke("set_pending", { count: countPending(allVisibleGames()).available });
-    // A toast over the window you are looking at is noise: only when it is hidden/unfocused.
-    if (shellSettings.notify && fresh.length > 0 && !document.hasFocus()) {
-      await invoke("notify_updates", { names: fresh });
-    }
+    // A lane whose check failed still shows its last good list in the window; the tray counts the same games
+    // instead of dropping to "no updates" (review R4 L7).
+    const stale = [...lanes.values()].flatMap((s) => (s.kind === "error" && s.last ? visibleGamesOf(s.last.result) : []));
+    await invoke("set_pending", { count: countPending([...allVisibleGames(), ...stale]).available });
+    await sendToasts(fresh);
   } catch {
     /* tray/toast are best-effort; the list in the window is the source of truth */
   }
+}
+
+// Quiet hours (off by default): stored like the other interface preferences.
+interface QuietHours {
+  on: boolean;
+  from: string;
+  to: string;
+}
+function getQuietHours(): QuietHours {
+  const def: QuietHours = { on: false, from: "22:00", to: "08:00" };
+  try {
+    const q = JSON.parse(store.get(QUIET_KEY) ?? "null") as Partial<QuietHours> | null;
+    if (q && typeof q.from === "string" && typeof q.to === "string" && parseClock(q.from) != null && parseClock(q.to) != null)
+      return { on: q.on === true, from: q.from, to: q.to };
+  } catch {
+    /* corrupt value: defaults */
+  }
+  return def;
+}
+function quietNow(): boolean {
+  const q = getQuietHours();
+  const now = new Date();
+  return q.on && inQuietHours(now.getHours() * 60 + now.getMinutes(), parseClock(q.from) ?? 0, parseClock(q.to) ?? 0);
+}
+
+// Names found during quiet hours, toasted once they end (if still pending);
+// without this the notify-once baseline would swallow them for good.
+let heldToasts: string[] = [];
+
+async function sendToasts(fresh: string[]) {
+  // A toast over the window you are looking at is noise: only when it is hidden/unfocused.
+  if (!shellSettings.notify || document.hasFocus()) {
+    heldToasts = [];
+    return;
+  }
+  if (quietNow()) {
+    heldToasts = [...new Set([...heldToasts, ...fresh])];
+    return;
+  }
+  const still = new Set(allVisibleGames().filter((g) => g.status === "update_available").map((g) => g.name));
+  const names = [...new Set([...heldToasts.filter((n) => still.has(n)), ...fresh])];
+  heldToasts = [];
+  if (names.length > 0) await invoke("notify_updates", { names });
 }
 
 // -------------------------------------------------------------- filtering
@@ -1736,6 +1827,19 @@ async function fillConfirmSpace(pending: Game[]) {
 
 const RESULT_MS = 120_000; // how long Update all results stay on screen (stated in the banner)
 
+// Taskbar button progress = requests sent so far (not download progress); total 0 clears it.
+function setTaskbarProgress(done: number, total: number) {
+  invoke("set_taskbar_progress", { done, total }).catch(() => {});
+}
+
+// Tray menu "Update all…": the same confirmation as the button, never a silent start.
+function updateAllFromTray() {
+  if ($<HTMLDialogElement>("#confirm-panel")?.open) return;
+  if (updateAllRunning) setAction("Update all is already running.", 5000);
+  else if (updatableGames().length === 0) setAction("Nothing to update right now.", 8000);
+  else openUpdateAllConfirm();
+}
+
 async function runUpdateAll() {
   const btn = $<HTMLButtonElement>("#update-all-btn");
   const frozen = frozenUpdateAll;
@@ -1773,6 +1877,7 @@ async function runUpdateAll() {
     const step = steps[i];
     const label = launcherLabel(step.launcher);
     btn.textContent = `Working ${i + 1}/${steps.length}…`;
+    setTaskbarProgress(i, steps.length);
     try {
       await invokeAction("trigger_update", step.launcher, step.gameId);
       if (step.gameId) {
@@ -1791,6 +1896,7 @@ async function runUpdateAll() {
     }
     await new Promise((r) => setTimeout(r, 400));
   }
+  setTaskbarProgress(0, 0);
   const parts: string[] = [];
   if (requested > 0) parts.push(`Requests sent for ${plural(requested, "game")}`);
   if (opened.length > 0) parts.push(`opened ${opened.join(", ")}: start those updates there`);
@@ -1954,13 +2060,16 @@ async function copyText(text: string): Promise<void> {
   ta.value = text;
   ta.setAttribute("readonly", "");
   ta.className = "visually-hidden";
-  document.body.appendChild(ta);
+  // Inside an open modal dialog everything outside it is inert, so the textarea goes into the dialog (R4 L3).
+  const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  (document.querySelector("dialog[open]") ?? document.body).appendChild(ta);
   ta.select();
   let ok = false;
   try {
     ok = document.execCommand("copy");
   } finally {
     ta.remove();
+    before?.focus();
   }
   if (!ok) throw new Error("the clipboard is not available");
 }
@@ -1976,6 +2085,121 @@ async function copyReport() {
   } catch (err) {
     setAction(`Could not copy the report: ${err}`, 10000);
   }
+}
+
+// ------------------------------------------------- library export / compare
+async function copyLibraryJson(msg: HTMLElement | null) {
+  const say = (t: string) => (msg ? (msg.textContent = t) : setAction(t, 6000));
+  if (allGames().length === 0) return say("Nothing to copy yet.");
+  try {
+    await copyText(libraryJson(allGames()));
+    say(`Library copied as JSON (${plural(allGames().length, "game")}; names, ids, status and build only, no folder paths).`);
+  } catch (err) {
+    say(`Could not copy the library: ${err}`);
+  }
+}
+
+function compareSection(title: string, lines: string[], empty: string): HTMLElement {
+  const sec = document.createElement("section");
+  sec.className = "settings-section";
+  const h = document.createElement("h3");
+  h.textContent = `${title} (${lines.length})`;
+  sec.append(h);
+  if (lines.length === 0) {
+    const p = document.createElement("p");
+    p.className = "muted settings-note";
+    p.textContent = empty;
+    sec.append(p);
+    return sec;
+  }
+  const ul = document.createElement("ul");
+  ul.className = "confirm-list compare-list";
+  for (const t of lines) {
+    const li = document.createElement("li");
+    li.textContent = t; // pasted text: never parsed as HTML
+    ul.append(li);
+  }
+  sec.append(ul);
+  return sec;
+}
+
+function runCompare() {
+  const input = $<HTMLTextAreaElement>("#compare-input");
+  const out = $("#compare-result");
+  const state = $("#compare-state");
+  if (!input || !out || !state) return;
+  out.replaceChildren();
+  state.classList.remove("opt-error");
+  const parsed = parseLibrary(input.value.trim());
+  if ("error" in parsed) {
+    state.classList.add("opt-error");
+    state.textContent = parsed.error;
+    return;
+  }
+  const here = toLibraryEntries(allGames());
+  const c = compareLibraries(here, parsed.games);
+  const who = (g: LibraryEntry) => `${g.name} (${launcherLabel(g.launcher)})`;
+  state.textContent = `This PC: ${plural(here.length, "game")}. Other PC: ${plural(parsed.games.length, "game")}.`;
+  out.append(
+    compareSection("Only on this PC", c.onlyHere.map(who), "None."),
+    compareSection("Only on the other PC", c.onlyThere.map(who), "None."),
+    compareSection(
+      "Different build",
+      c.builds.map((b) => `${who(b.here)}: ${b.here.build} here, ${b.there.build} there`),
+      "None among games that report a build on both PCs.",
+    ),
+  );
+}
+
+// ------------------------------------------------------------- disk usage
+// Sizes from the last check plus free space per drive (update_space); nothing is measured on disk here.
+let diskToken = 0;
+
+async function openDiskUsage() {
+  const dlg = $<HTMLDialogElement>("#disk-panel");
+  const launchersUl = $("#disk-launchers");
+  const drivesUl = $("#disk-drives");
+  if (!dlg || !launchersUl || !drivesUl) return;
+  const token = ++diskToken;
+  const games = allGames();
+  launchersUl.replaceChildren();
+  drivesUl.replaceChildren();
+  const li = (ul: HTMLElement, text: string) => {
+    const el = document.createElement("li");
+    el.textContent = text;
+    ul.append(el);
+  };
+  for (const r of sizeByLauncher(games)) {
+    const approx = APPROX_SIZE_LAUNCHERS.has(r.launcher) ? "approx. " : "";
+    const size = r.sized > 0 ? `${approx}${formatSize(r.bytes)} (${plural(r.sized, "game")})` : "size not reported";
+    li(launchersUl, `${launcherLabel(r.launcher)}: ${size}${r.unsized > 0 && r.sized > 0 ? ` + ${plural(r.unsized, "game")} of unknown size` : r.unsized > 0 ? ` for ${plural(r.unsized, "game")}` : ""}`);
+  }
+  if (games.length === 0) li(launchersUl, "No games read yet.");
+  li(drivesUl, "Reading free space…");
+  if (!dlg.open) dlg.showModal();
+  const steam = games.filter((g) => g.launcher === "steam");
+  if (steam.length === 0) {
+    drivesUl.replaceChildren();
+    li(drivesUl, "No Steam games read.");
+    return;
+  }
+  let report: { drives: DriveSpace[]; unplaced: number };
+  try {
+    report = await invoke("update_space", { items: steam.map((g) => ({ launcher: g.launcher, game_id: g.id, bytes: g.size_bytes })) });
+  } catch (err) {
+    if (token !== diskToken) return;
+    drivesUl.replaceChildren();
+    li(drivesUl, `Could not read the drives: ${err}`);
+    return;
+  }
+  if (token !== diskToken) return;
+  drivesUl.replaceChildren();
+  for (const d of report.drives) {
+    const extra = d.unknown_size > 0 ? ` + ${plural(d.unknown_size, "game")} of unknown size` : "";
+    const free = d.free_bytes != null ? `${formatSize(d.free_bytes)} free` : "free space unreadable";
+    li(drivesUl, `${d.drive} Steam games ${formatSize(d.required_bytes)} (${plural(d.games, "game")})${extra} · ${free}`);
+  }
+  if (report.unplaced > 0) li(drivesUl, `Drive unknown for ${plural(report.unplaced, "Steam game")}.`);
 }
 
 // -------------------------------------------------------------- leftovers
@@ -1997,6 +2221,8 @@ const LEFTOVER_KIND: Record<string, { title: string; note: string }> = {
 };
 
 let leftoversToken = 0;
+// Paths of the list on screen, in display order, for "Copy all paths".
+let leftoverPaths: string[] = [];
 
 async function openLeftovers() {
   const dlg = $<HTMLDialogElement>("#leftovers-panel");
@@ -2006,6 +2232,9 @@ async function openLeftovers() {
   if (!dlg || !state || !list) return;
   const token = ++leftoversToken;
   list.replaceChildren();
+  leftoverPaths = [];
+  const copyAll = $("#leftovers-copy-all");
+  if (copyAll) copyAll.hidden = true;
   if (msg) msg.textContent = "";
   state.classList.remove("opt-error");
   state.textContent = "Looking through your Steam library folders… this can take a few seconds.";
@@ -2033,7 +2262,10 @@ async function openLeftovers() {
     `${plural(found.length, "folder")} found.` +
     (known.length ? ` Known size: ${formatSize(known.reduce((s, l) => s + (l.size_bytes ?? 0), 0))}` : "") +
     (known.length && unknown ? `; size unknown for ${unknown}.` : known.length ? "." : " Size unknown for all of them.");
-  for (const g of groupLeftovers(found)) {
+  const groups = groupLeftovers(found);
+  leftoverPaths = groups.flatMap((g) => g.items.map((l) => l.path_display));
+  if (copyAll) copyAll.hidden = false;
+  for (const g of groups) {
     const kind = LEFTOVER_KIND[g.kind] ?? { title: g.kind, note: "" };
     const sec = document.createElement("section");
     sec.className = "settings-section";
@@ -2224,7 +2456,10 @@ function setupShellOptions() {
       invoke<ShellSettings>("set_setting", { key: k, value: wanted })
         .then(show)
         .catch((e) => {
-          box.checked = !wanted; // the change did not happen: show the truth
+          // The change may have half happened (autostart: HKCU removed, HKLM remnant not, R4 L2): show what the
+          // backend reads now, and the old value only if even that read fails.
+          box.checked = !wanted;
+          void refresh();
           if (err) {
             err.textContent = `Could not change this setting: ${e}`;
             err.hidden = false;
@@ -2246,6 +2481,17 @@ function setupControls() {
   // M1: input inside the list puts lane re-ordering off for a second.
   const list = $("#game-list");
   list?.addEventListener("pointerdown", () => (lastListInput = Date.now()));
+  list?.addEventListener("pointermove", () => (lastListPointer = Date.now()), { passive: true });
+  // The pointer left: what was held back is drawn now, not when the hold would have run out.
+  list?.addEventListener("pointerleave", () => {
+    lastListPointer = 0;
+    for (const id of [...laneTimers.keys()]) {
+      window.clearTimeout(laneTimers.get(id));
+      laneTimers.delete(id);
+      paintLaneWhenStill(id);
+    }
+    reorderList();
+  });
   list?.addEventListener("keydown", (e) => {
     // F5 / Ctrl shortcuts are not interaction with a lane.
     if (e.key !== "F5" && !e.ctrlKey && !e.metaKey) lastListInput = Date.now();
@@ -2294,6 +2540,56 @@ function setupControls() {
     settings?.close();
     void openLeftovers();
   });
+  $("#leftovers-copy-all")?.addEventListener("click", () => {
+    const msg = $("#leftovers-msg");
+    copyText(leftoverPaths.join("\r\n"))
+      .then(() => msg && (msg.textContent = `Copied ${plural(leftoverPaths.length, "path")}.`))
+      .catch((err) => msg && (msg.textContent = `Could not copy the paths: ${err}`));
+  });
+
+  // Library: disk usage, JSON copy, compare with another PC.
+  for (const id of ["#disk-panel", "#compare-panel"]) {
+    const dlg = $<HTMLDialogElement>(id);
+    setupDialog(dlg);
+    dlg?.addEventListener("close", () => $("#settings-btn")?.focus());
+  }
+  $("#disk-panel")?.addEventListener("close", () => diskToken++);
+  $("#open-disk")?.addEventListener("click", () => {
+    settings?.close();
+    void openDiskUsage();
+  });
+  $("#copy-library")?.addEventListener("click", () => void copyLibraryJson($("#library-msg")));
+  $("#open-compare")?.addEventListener("click", () => {
+    settings?.close();
+    $("#compare-result")?.replaceChildren();
+    const state = $("#compare-state");
+    if (state) {
+      state.textContent = "";
+      state.classList.remove("opt-error");
+    }
+    $<HTMLDialogElement>("#compare-panel")?.showModal();
+  });
+  $("#compare-run")?.addEventListener("click", runCompare);
+
+  // Quiet hours for notifications.
+  const quietBox = $<HTMLInputElement>("#opt-quiet");
+  const quietFrom = $<HTMLInputElement>("#quiet-from");
+  const quietTo = $<HTMLInputElement>("#quiet-to");
+  if (quietBox && quietFrom && quietTo) {
+    const q = getQuietHours();
+    quietBox.checked = q.on;
+    quietFrom.value = q.from;
+    quietTo.value = q.to;
+    const save = () => {
+      // An emptied or half-typed time keeps the last good value.
+      const cur = getQuietHours();
+      const from = parseClock(quietFrom.value) != null ? quietFrom.value : cur.from;
+      const to = parseClock(quietTo.value) != null ? quietTo.value : cur.to;
+      store.set(QUIET_KEY, JSON.stringify({ on: quietBox.checked, from, to }));
+    };
+    for (const el of [quietBox, quietFrom, quietTo]) el.addEventListener("change", save);
+  }
+
   $("#show-intro")?.addEventListener("click", () => {
     settings?.close();
     $<HTMLDialogElement>("#onboarding-panel")?.showModal();
@@ -2405,6 +2701,7 @@ window.addEventListener("DOMContentLoaded", () => {
   void listen("lp-refresh", () => {
     if (!updateAllRunning && !loadingNow) void loadGames();
   });
+  void listen("lp-update-all", updateAllFromTray);
   window.addEventListener("focus", () => {
     renderLastChecked();
     refreshIfStale();
@@ -2416,5 +2713,9 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   });
   // Keeps "Last checked 5 minutes ago" and the lane times true.
-  window.setInterval(renderLastChecked, 60_000);
+  window.setInterval(() => {
+    renderLastChecked();
+    // Releases toasts held back by quiet hours even when no refresh runs.
+    if (heldToasts.length > 0) sendToasts([]).catch(() => {});
+  }, 60_000);
 });

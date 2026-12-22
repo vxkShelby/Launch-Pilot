@@ -70,6 +70,12 @@ pub struct Game {
     /// machine: 41045 = 684 h as minutes, 11 h as seconds); no Valve document
     /// for this file was found.
     pub play_time_minutes: Option<u64>,
+    /// Steam only: Workshop items whose `manifest` differs from
+    /// `latest_manifest` in `steamapps\workshop\appworkshop_<appid>.acf`.
+    /// `null` = no readable workshop file. The pending state was never
+    /// observed (every item matched on the reference machine), so this is
+    /// inferred from the key names; it never changes `status`.
+    pub workshop_pending: Option<u32>,
     /// Why `status` is what it is, when the provider can say (mostly why it
     /// is Unknown: "GitHub rate limit reached (HTTP 403)", ...). Plain text
     /// for a tooltip; omitted from the JSON when there is nothing to say.
@@ -224,7 +230,9 @@ pub fn redact_user_paths(message: &str) -> String {
     }
 }
 
-/// Case-insensitive (ASCII) replacement of `profile`, in `\` and `/` spelling.
+/// Case-insensitive (ASCII) replacement of `profile`, in `\` and `/` spelling,
+/// only where the match ends a path component: `C:\Users\max` is not replaced
+/// inside `C:\Users\maxim\...` (review R4 L5).
 fn redact_with(message: &str, profile: &str) -> String {
     let profile = profile.trim_end_matches(['\\', '/']);
     if profile.len() < 3 {
@@ -235,9 +243,11 @@ fn redact_with(message: &str, profile: &str) -> String {
         let mut result = String::with_capacity(out.len());
         let mut rest = out.as_str();
         while let Some(at) = find_ci(rest, &p) {
+            let after = &rest[at + p.len()..];
+            let continues_name = after.chars().next().is_some_and(|c| c.is_alphanumeric() || "_-.".contains(c));
             result.push_str(&rest[..at]);
-            result.push_str("%USERPROFILE%");
-            rest = &rest[at + p.len()..];
+            result.push_str(if continues_name { &rest[at..at + p.len()] } else { "%USERPROFILE%" });
+            rest = after;
         }
         result.push_str(rest);
         out = result;
@@ -511,6 +521,25 @@ pub fn running_process_names() -> std::collections::HashSet<String> {
     names
 }
 
+/// One blocking HTTP client for the whole process (Battle.net and GOG; Prism
+/// keeps its own 10 s client). Building one per call cost a runtime-thread
+/// start and an unbounded join each time and threw away the open connection
+/// (research report R4). 2 s connect / 4 s request timeout, as before. Never
+/// dropped, so its runtime is never joined; first use is on a blocking
+/// thread (`spawn_blocking`), never inside an async context.
+pub fn http_client() -> Option<&'static reqwest::blocking::Client> {
+    static CLIENT: std::sync::OnceLock<Option<reqwest::blocking::Client>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(2))
+                .timeout(std::time::Duration::from_secs(4))
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
 /// Disclosed heuristic shared by providers that know a game's install
 /// folder but not its exact main exe (Steam's manifest gives an installdir,
 /// never a launch exe; native Ubisoft installs are the same) — prefers an
@@ -748,6 +777,18 @@ mod tests {
         );
         assert_eq!(r("D:\\Games\\x.exe"), "D:\\Games\\x.exe");
         assert_eq!(super::redact_with("C:\\x", ""), "C:\\x");
+    }
+
+    #[test]
+    fn redaction_stops_at_a_path_boundary() {
+        let r = |m: &str| super::redact_with(m, "C:\\Users\\max");
+        assert_eq!(r("C:\\Users\\maxim\\SteamLibrary\\x"), "C:\\Users\\maxim\\SteamLibrary\\x");
+        assert_eq!(r("C:\\Users\\max.old\\x"), "C:\\Users\\max.old\\x");
+        assert_eq!(r("C:\\Users\\max"), "%USERPROFILE%");
+        assert_eq!(
+            r("\"C:\\Users\\max\": denied; C:\\Users\\maxim"),
+            "\"%USERPROFILE%\": denied; C:\\Users\\maxim"
+        );
     }
 
     #[test]

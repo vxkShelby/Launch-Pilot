@@ -19,6 +19,9 @@ const TRAY_ID: &str = "main";
 const MAIN_WINDOW: &str = "main";
 /// Frontend listens for this and runs its normal refresh.
 pub const REFRESH_EVENT: &str = "lp-refresh";
+/// Frontend listens for this and opens its Update-all confirmation (never
+/// starts updates by itself).
+pub const UPDATE_ALL_EVENT: &str = "lp-update-all";
 
 /// Persisted opt-ins. Autostart is deliberately not stored here: the
 /// registry Run entry is the source of truth (see `get_settings`).
@@ -127,8 +130,9 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     }
     let open = MenuItem::with_id(app, "open", "Open LaunchPilot", true, None::<&str>)?;
     let refresh = MenuItem::with_id(app, "refresh", "Refresh now", true, None::<&str>)?;
+    let update_all = MenuItem::with_id(app, "update_all", "Update all…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &refresh, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &refresh, &update_all, &quit])?;
     let pending = app.state::<Shell>().pending.lock().ok().and_then(|p| *p);
     let mut b = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip(tooltip(pending))
@@ -138,6 +142,11 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             "open" => show_main(app),
             "refresh" => {
                 let _ = app.emit(REFRESH_EVENT, ());
+            }
+            // The window comes forward so the confirmation dialog is seen.
+            "update_all" => {
+                show_main(app);
+                let _ = app.emit(UPDATE_ALL_EVENT, ());
             }
             "quit" => app.exit(0),
             _ => {}
@@ -373,6 +382,28 @@ pub fn set_pending(app: AppHandle, count: u32) {
     }
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let _ = tray.set_tooltip(Some(tooltip(Some(count))));
+    }
+}
+
+/// Taskbar button progress while Update all sends its requests: `done` of
+/// `total` requests sent (not download progress); `total == 0` clears it.
+/// https://docs.rs/tauri/latest/tauri/window/struct.Window.html#method.set_progress_bar
+#[tauri::command]
+pub fn set_taskbar_progress(app: AppHandle, done: u32, total: u32) {
+    use tauri::window::{ProgressBarState, ProgressBarStatus};
+    let state = if total == 0 {
+        ProgressBarState {
+            status: Some(ProgressBarStatus::None),
+            progress: None,
+        }
+    } else {
+        ProgressBarState {
+            status: Some(ProgressBarStatus::Normal),
+            progress: Some(u64::from(done.min(total)) * 100 / u64::from(total)),
+        }
+    };
+    if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = w.set_progress_bar(state);
     }
 }
 

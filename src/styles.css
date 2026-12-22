@@ -1267,3 +1267,40 @@ kbd {
 .lane-time:not(:empty)::before {
   content: "· ";
 }
+
+/* ------------------------------------------- library / quiet hours (0.9.4) */
+.quiet-row {
+  flex-wrap: wrap;
+}
+.quiet-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+input[type="time"],
+#compare-input {
+  background: var(--bg-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--fs-cap);
+  padding: 0.25rem 0.4rem;
+}
+#compare-input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 5rem;
+  resize: vertical;
+  font-family: var(--font-mono);
+  margin: 0.25rem 0 0.5rem;
+}
+.library-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.compare-list li {
+  overflow-wrap: anywhere;
+}

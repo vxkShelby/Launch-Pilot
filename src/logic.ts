@@ -86,6 +86,26 @@ export function diffSnapshots(
   return out;
 }
 
+// One completed check as stored in `lp.lastSeen`.
+export interface StoredSnapshot {
+  at: number;
+  ok: string[]; // launchers read successfully in that check
+  games: Snapshot;
+}
+
+// What to store after a check: launchers that failed this time keep their
+// entries (and `ok` membership) from `prev`, so the next good read is compared
+// with the last good one instead of with nothing (review R4 M3).
+export function keepFailedLanes(prev: StoredSnapshot | null, next: StoredSnapshot): StoredSnapshot {
+  if (!prev) return next;
+  const kept = prev.ok.filter((l) => !next.ok.includes(l));
+  const games: Snapshot = { ...next.games };
+  for (const [key, g] of Object.entries(prev.games)) {
+    if (kept.includes(key.slice(0, key.indexOf(":")))) games[key] = g;
+  }
+  return { at: next.at, ok: [...next.ok, ...kept], games };
+}
+
 function names(list: string[], max = 3): string {
   const shown = list.slice(0, max).join(", ");
   return list.length > max ? `${shown} and ${list.length - max} more` : shown;
@@ -148,6 +168,116 @@ export function groupLeftovers(list: readonly Leftover[]): Array<{ launcher: str
   const out = [...groups.values()].sort((a, b) => launchers.indexOf(a.launcher) - launchers.indexOf(b.launcher) || kindPos(a.kind) - kindPos(b.kind));
   for (const g of out) g.items.sort((a, b) => a.path_display.localeCompare(b.path_display));
   return out;
+}
+
+// ------------------------------------------------------------ quiet hours
+// "HH:MM" (what <input type="time"> gives) -> minutes after midnight, else null.
+export function parseClock(s: string): number | null {
+  const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(s);
+  return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+}
+
+// Wall-clock minutes, so a DST change just shifts the clock; `from` is
+// inside, `to` is not; a range with from > to crosses midnight; from == to is empty.
+export function inQuietHours(nowMin: number, fromMin: number, toMin: number): boolean {
+  if (fromMin === toMin) return false;
+  return fromMin < toMin ? nowMin >= fromMin && nowMin < toMin : nowMin >= fromMin || nowMin < toMin;
+}
+
+// ------------------------------------------------------------- disk usage
+// Sizes the launchers reported, per launcher. Games without a size are only
+// counted, never estimated. Sorted by known bytes, largest first.
+export function sizeByLauncher(
+  games: ReadonlyArray<{ launcher: string; size_bytes: number | null }>,
+): Array<{ launcher: string; bytes: number; sized: number; unsized: number }> {
+  const m = new Map<string, { launcher: string; bytes: number; sized: number; unsized: number }>();
+  for (const g of games) {
+    const e = m.get(g.launcher) ?? { launcher: g.launcher, bytes: 0, sized: 0, unsized: 0 };
+    if (g.size_bytes == null) e.unsized++;
+    else {
+      e.bytes += g.size_bytes;
+      e.sized++;
+    }
+    m.set(g.launcher, e);
+  }
+  return [...m.values()].sort((a, b) => b.bytes - a.bytes || a.launcher.localeCompare(b.launcher));
+}
+
+// ------------------------------------------------- library export / compare
+// No paths, sizes or times: only what identifies a game and its build.
+export interface LibraryEntry {
+  launcher: string;
+  id: string;
+  name: string;
+  status: UpdateStatus;
+  build: string | null;
+}
+
+export const LIBRARY_FORMAT = "launchpilot-library";
+export const MAX_LIBRARY_CHARS = 2_000_000;
+const MAX_LIBRARY_GAMES = 20_000;
+const MAX_FIELD_CHARS = 512;
+const STATUSES: readonly string[] = ["up_to_date", "update_available", "updating", "unknown"];
+
+type ExportableGame = { launcher: string; id: string; name: string; status: UpdateStatus; installed_build: string | null };
+
+export function toLibraryEntries(games: readonly ExportableGame[]): LibraryEntry[] {
+  return games.map((g) => ({ launcher: g.launcher, id: g.id, name: g.name, status: g.status, build: g.installed_build }));
+}
+
+export function libraryJson(games: readonly ExportableGame[]): string {
+  return JSON.stringify({ format: LIBRARY_FORMAT, version: 1, games: toLibraryEntries(games) }, null, 1);
+}
+
+// Pasted text is untrusted: size-capped, every field type- and length-checked.
+// Returns the entries or a message for the user. Never evaluates anything.
+export function parseLibrary(text: string): { games: LibraryEntry[] } | { error: string } {
+  if (text.length > MAX_LIBRARY_CHARS) return { error: `That is more than ${MAX_LIBRARY_CHARS / 1_000_000} MB of text; a LaunchPilot library is much smaller.` };
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return { error: "That is not valid JSON. Paste the whole text from Copy library as JSON on the other PC." };
+  }
+  const d = data as { format?: unknown; games?: unknown };
+  if (!d || typeof d !== "object" || d.format !== LIBRARY_FORMAT || !Array.isArray(d.games)) return { error: "That JSON is not a LaunchPilot library." };
+  if (d.games.length > MAX_LIBRARY_GAMES) return { error: `Too many games (more than ${MAX_LIBRARY_GAMES}).` };
+  const str = (v: unknown) => typeof v === "string" && v.length > 0 && v.length <= MAX_FIELD_CHARS;
+  const games: LibraryEntry[] = [];
+  for (const g of d.games as unknown[]) {
+    const e = g as Record<string, unknown>;
+    if (!e || typeof e !== "object" || !str(e.launcher) || !str(e.id) || !str(e.name)) return { error: `Entry ${games.length + 1} is missing its launcher, id or name.` };
+    if (e.build != null && !str(e.build)) return { error: `Entry ${games.length + 1} has an unreadable build.` };
+    games.push({
+      launcher: e.launcher as string,
+      id: e.id as string,
+      name: e.name as string,
+      status: STATUSES.includes(e.status as string) ? (e.status as UpdateStatus) : "unknown",
+      build: (e.build as string | null | undefined) ?? null,
+    });
+  }
+  return { games };
+}
+
+// Keyed on launcher + id. A build difference needs a build on both sides.
+export function compareLibraries(
+  here: readonly LibraryEntry[],
+  there: readonly LibraryEntry[],
+): { onlyHere: LibraryEntry[]; onlyThere: LibraryEntry[]; builds: Array<{ here: LibraryEntry; there: LibraryEntry }> } {
+  const key = (g: LibraryEntry) => `${g.launcher}\u0000${g.id}`;
+  const theirs = new Map(there.map((g) => [key(g), g]));
+  const mine = new Set(here.map(key));
+  const byName = (a: LibraryEntry, b: LibraryEntry) => a.name.localeCompare(b.name);
+  const builds: Array<{ here: LibraryEntry; there: LibraryEntry }> = [];
+  for (const g of here) {
+    const t = theirs.get(key(g));
+    if (t && g.build != null && t.build != null && g.build !== t.build) builds.push({ here: g, there: t });
+  }
+  return {
+    onlyHere: here.filter((g) => !theirs.has(key(g))).sort(byName),
+    onlyThere: [...theirs.values()].filter((g) => !mine.has(key(g))).sort(byName),
+    builds: builds.sort((a, b) => byName(a.here, b.here)),
+  };
 }
 
 // Moves `id` one place up (-1) or down (1) in the full order; returns the new order.

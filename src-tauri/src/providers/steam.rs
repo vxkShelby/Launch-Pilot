@@ -152,13 +152,43 @@ impl SteamProvider {
 }
 
 /// `HKCU\Software\Valve\Steam\ActiveProcess\ActiveUser` (the signed-in
-/// account id, which names the `userdata\<id>` folder). 0 = nobody signed in:
-/// no guess between several `userdata` folders.
+/// account id, which names the `userdata\<id>` folder). 0 = nobody signed in
+/// (Steam closed or signed out).
 fn active_user() -> Option<u32> {
     let key = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
         .open_subkey("Software\\Valve\\Steam\\ActiveProcess")
         .ok()?;
     key.get_value::<u32, _>("ActiveUser").ok().filter(|id| *id != 0)
+}
+
+/// Account whose play time is shown: the signed-in one, else (Steam closed,
+/// review R4 M4) the `userdata\<id>` whose `config\localconfig.vdf` was
+/// written last. Checked read-only on the reference machine (3 accounts,
+/// Steam running): the newest localconfig.vdf belonged to `ActiveUser`.
+/// `loginusers.vdf` is not used: it carries account names, and its
+/// `MostRecent` key was absent there (only `timestamp`).
+fn play_time_user(steam_path: &Path) -> Option<u32> {
+    active_user().or_else(|| {
+        let folders = std::fs::read_dir(steam_path.join("userdata")).ok()?.flatten().filter_map(|e| {
+            let modified = e
+                .path()
+                .join("config\\localconfig.vdf")
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()?;
+            Some((e.file_name().to_string_lossy().into_owned(), modified))
+        });
+        newest_user(folders)
+    })
+}
+
+/// Numeric folder name with the newest time; non-account folders (`0`,
+/// `ac`, ...) are skipped.
+fn newest_user(folders: impl Iterator<Item = (String, std::time::SystemTime)>) -> Option<u32> {
+    folders
+        .filter_map(|(name, t)| Some((name.parse::<u32>().ok().filter(|id| *id != 0)?, t)))
+        .max_by_key(|(_, t)| *t)
+        .map(|(id, _)| id)
 }
 
 /// Case-insensitive key lookup: Steam writes `Apps` / `apps`, `Playtime` /
@@ -185,6 +215,22 @@ fn playtimes_from_localconfig(content: &str) -> std::collections::HashMap<String
     .unwrap_or_default()
 }
 
+/// Workshop items with an update Steam knows about: entries of
+/// `AppWorkshop/WorkshopItemDetails` whose `manifest` and `latest_manifest`
+/// are both present and differ. `None` when the file has no such block.
+/// UNOBSERVED pending state: on the reference machine all 416 items matched
+/// and every `NeedsUpdate` was 0, so the "differs" case is inferred from the
+/// key names. Steam refreshes `latest_manifest` only when it checks.
+fn workshop_pending(content: &str) -> Option<u32> {
+    let root = vdf::parse(content)?;
+    let details = get_ci(root.get("AppWorkshop")?.as_block()?, "WorkshopItemDetails")?.as_block()?;
+    let differs = |item: &vdf::Value| -> Option<bool> {
+        let b = item.as_block()?;
+        Some(get_ci(b, "manifest")?.as_str()? != get_ci(b, "latest_manifest")?.as_str()?)
+    };
+    Some(details.values().filter(|v| differs(v) == Some(true)).count() as u32)
+}
+
 impl LauncherProvider for SteamProvider {
     fn id(&self) -> &'static str {
         "steam"
@@ -200,15 +246,20 @@ impl LauncherProvider for SteamProvider {
 
     fn list_games(&self) -> Result<Vec<Game>, String> {
         let steam_path = self.steam_path().ok_or("Steam not installed")?;
-        let playtimes = active_user()
+        let playtimes = play_time_user(&steam_path)
             .and_then(|id| std::fs::read_to_string(steam_path.join(format!("userdata\\{id}\\config\\localconfig.vdf"))).ok())
             .map(|c| playtimes_from_localconfig(&c))
             .unwrap_or_default();
         Ok(steam_common::manifests()
             .iter()
-            .filter_map(|m| game_from_state(m.state.as_ref()?))
-            .map(|mut g| {
+            .filter_map(|m| Some((m, game_from_state(m.state.as_ref()?)?)))
+            .map(|(m, mut g)| {
                 g.play_time_minutes = playtimes.get(&g.id).copied();
+                // Same library as the manifest; file_appid comes from a file name, so it holds no path separator.
+                g.workshop_pending =
+                    std::fs::read_to_string(m.steamapps.join("workshop").join(format!("appworkshop_{}.acf", m.file_appid)))
+                        .ok()
+                        .and_then(|c| workshop_pending(&c));
                 g
             })
             .collect())
@@ -383,6 +434,36 @@ mod tests {
         assert!(playtimes_from_localconfig("").is_empty());
         assert!(playtimes_from_localconfig("\"UserLocalConfigStore\"\n{\n\t\"Software\"\t\"x\"\n}\n").is_empty());
         assert!(playtimes_from_localconfig("\"a\" \"unterminated").is_empty());
+    }
+
+    #[test]
+    fn steam_closed_uses_the_newest_localconfig_account() {
+        use std::time::{Duration, SystemTime};
+        let t = |s: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(s);
+        let folders = [("111", t(10)), ("222", t(30)), ("ac", t(99)), ("0", t(99)), ("333", t(20))];
+        assert_eq!(newest_user(folders.iter().map(|(n, t)| (n.to_string(), *t))), Some(222));
+        assert_eq!(newest_user(std::iter::empty()), None);
+    }
+
+    /// Shape of the reference machine's appworkshop_252950.acf (item ids,
+    /// manifests and the `subscribedby` account id replaced). The real file
+    /// had every manifest == latest_manifest; item "2" is edited to differ
+    /// (synthetic: that state was never observed).
+    fn workshop(second_latest: &str) -> String {
+        format!(
+            "\"AppWorkshop\"\n{{\n\t\"appid\"\t\t\"252950\"\n\t\"SizeOnDisk\"\t\t\"89840770\"\n\t\"NeedsUpdate\"\t\t\"0\"\n\t\"NeedsDownload\"\t\t\"0\"\n\t\"TimeLastUpdated\"\t\t\"1797835277\"\n\t\"WorkshopItemsInstalled\"\n\t{{\n\t\t\"1\"\n\t\t{{\n\t\t\t\"size\"\t\t\"22361141\"\n\t\t\t\"timeupdated\"\t\t\"1481470837\"\n\t\t\t\"manifest\"\t\t\"111\"\n\t\t}}\n\t}}\n\t\"WorkshopItemDetails\"\n\t{{\n\t\t\"1\"\n\t\t{{\n\t\t\t\"manifest\"\t\t\"111\"\n\t\t\t\"timeupdated\"\t\t\"1481470837\"\n\t\t\t\"timetouched\"\t\t\"0\"\n\t\t\t\"subscribedby\"\t\t\"1\"\n\t\t\t\"latest_timeupdated\"\t\t\"1481470837\"\n\t\t\t\"latest_manifest\"\t\t\"111\"\n\t\t}}\n\t\t\"2\"\n\t\t{{\n\t\t\t\"manifest\"\t\t\"222\"\n\t\t\t\"timeupdated\"\t\t\"1555545984\"\n\t\t\t\"subscribedby\"\t\t\"1\"\n\t\t\t\"latest_timeupdated\"\t\t\"1555545984\"\n\t\t\t\"latest_manifest\"\t\t\"{second_latest}\"\n\t\t}}\n\t\t\"3\"\n\t\t{{\n\t\t\t\"manifest\"\t\t\"333\"\n\t\t}}\n\t}}\n}}\n"
+        )
+    }
+
+    #[test]
+    fn workshop_counts_items_whose_manifest_differs_from_latest() {
+        assert_eq!(workshop_pending(&workshop("222")), Some(0)); // the observed state
+        assert_eq!(workshop_pending(&workshop("999")), Some(1));
+        // Item "3" has no latest_manifest: not counted either way.
+        let empty = "\"AppWorkshop\"\n{\n\t\"appid\"\t\t\"1066890\"\n\t\"WorkshopItemsInstalled\"\n\t{\n\t}\n\t\"WorkshopItemDetails\"\n\t{\n\t}\n}\n";
+        assert_eq!(workshop_pending(empty), Some(0));
+        assert_eq!(workshop_pending(""), None);
+        assert_eq!(workshop_pending("\"AppWorkshop\"\n{\n\t\"appid\"\t\t\"1\"\n}\n"), None);
     }
 
     #[test]

@@ -35,6 +35,10 @@ whether an update is pending, LaunchPilot says **Unknown** instead of guessing.
 - **Launch** button on games for Steam (`steam://rungameid`), GOG Galaxy (the exe GOG registers), EA app (the exe in the game's uninstall entry) and Ubisoft Connect (best-match exe in the install folder: the exe named like the folder, else the largest one; Ubisoft games installed through Steam are launched via Steam). Other launchers get no Launch button.
 - Shows whether each launcher's process is running (a dot next to its name).
 - Filter box, manual refresh, and auto-refresh (Off / 15 / 30 / 60 minutes, default 30).
+- Steam rows note Workshop items whose installed version differs from the latest one Steam has seen (from `steamapps\workshop\appworkshop_<appid>.acf`; never changes the game's status, and that "differs" state has not been seen on a real install yet).
+- Settings > Library: **Disk usage** (sizes the launchers already report, per launcher, plus Steam libraries per drive with free space; games without a size are counted, never estimated), **Copy library as JSON** (launcher, id, name, status, build; no paths) and **Compare with another PC** (paste the other PC's JSON: games only here, only there, different build). Nothing is sent anywhere.
+- Optional quiet hours for notifications (off by default); an update found during them is notified when they end, if still pending. The tray menu has **Update all…**, which opens the same confirmation; while Update all runs, the taskbar button shows how many requests were sent.
+- The Leftover folders list has **Copy all paths**.
 - A first-run welcome dialog that explains the status labels and the "Unknown means we won't guess" rule.
 - Updates itself: checks this repo's releases on startup and on the refresh timer, shows a banner, and installs only when you click **Install & restart**. Update files are signed (minisign) and verified before install.
 
@@ -44,7 +48,7 @@ whether an update is pending, LaunchPilot says **Unknown** instead of guessing.
 
 | Launcher | Detect | Game list | Update status | Launch button | Update trigger |
 |---|:---:|:---:|:---:|:---:|---|
-| **Steam** | ✅ | ✅ | ✅ (`StateFlags` + build id vs. target build id) | ✅ `steam://rungameid/<appid>` | `steam://validate/<appid>` |
+| **Steam** | ✅ | ✅ | ✅ (`StateFlags` + build id vs. target build id); Workshop items: note only (`appworkshop_<appid>.acf` manifest vs. latest manifest) | ✅ `steam://rungameid/<appid>` | `steam://validate/<appid>` |
 | **Epic Games** | ✅ | ✅ | live "Updating" (`bIsIncompleteInstall` + staging writes) | — | none (no update-only mechanism exists; no Update button) |
 | **GOG Galaxy** | ✅ | ✅ | ✅ installed build vs. `content-system.gog.com` (no login) | ✅ exe registered by GOG | `goggalaxy://openGameView/<id>` (opens the game page) |
 | **EA app** | ✅ | ✅ (registry) | live "Updating" (recent `.tmp` staging writes); a stalled `.tmp` shows "Update available" | ✅ exe from the uninstall entry | `origin2://` (opens client) |
@@ -73,7 +77,8 @@ shown.
 No accounts, no telemetry, no analytics. LaunchPilot does send some requests, and they are not
 anonymous about your library: on every refresh, GOG receives the product id of each installed GOG
 game, and Modrinth receives the project id of each file in your Modrinth-pack PrismLauncher
-instances together with the instance's Minecraft version and loader. GitHub is asked for the latest
+instances together with the instance's Minecraft version and loader. Blizzard receives the product
+code and region of each installed Battle.net game (at most once per 10 minutes per game). GitHub is asked for the latest
 PrismLauncher release and for a newer LaunchPilot. [PRIVACY.md](PRIVACY.md) lists every request and
 every file and registry value LaunchPilot writes, and what to delete by hand after uninstalling.
 Bug reports and questions go through [SUPPORT.md](SUPPORT.md) (GitHub Issues + Discussions).

@@ -52,6 +52,15 @@ fn scan_manifests(libraries: &[PathBuf]) -> Vec<Manifest> {
     for library in libraries {
         let steamapps = library.join("steamapps");
         let Ok(entries) = std::fs::read_dir(&steamapps) else {
+            // Contents unknown (drive just attached, locked, ...): one entry
+            // with no state, so the leftovers scan treats this library like
+            // one with an unparsed manifest and reports no install folder of
+            // it (review R4 L4c). Every caller skips entries without state.
+            out.push(Manifest {
+                steamapps,
+                file_appid: String::new(),
+                state: None,
+            });
             continue;
         };
         for entry in entries.flatten() {
@@ -107,4 +116,16 @@ pub fn library_paths(steam_path: &Path) -> Vec<PathBuf> {
         paths.push(steam_path.to_path_buf());
     }
     paths
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unlistable_library_leaves_a_stateless_marker() {
+        let missing = std::env::temp_dir().join(format!("launchpilot_test_no_library_{}", std::process::id()));
+        let found = super::scan_manifests(std::slice::from_ref(&missing));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].steamapps, missing.join("steamapps"));
+        assert!(found[0].state.is_none());
+    }
 }

@@ -1,7 +1,91 @@
 // Run: node --test src/logic.test.mjs   (Node strips the types from logic.ts)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ignoreVerdict, diffPending, diffSnapshots, changesText, orderLanes, moveLane, playTimeText, groupLeftovers } from "./logic.ts";
+import {
+  ignoreVerdict,
+  diffPending,
+  diffSnapshots,
+  keepFailedLanes,
+  changesText,
+  orderLanes,
+  moveLane,
+  playTimeText,
+  groupLeftovers,
+  parseClock,
+  inQuietHours,
+  sizeByLauncher,
+  libraryJson,
+  parseLibrary,
+  compareLibraries,
+  MAX_LIBRARY_CHARS,
+} from "./logic.ts";
+
+test("quiet hours: plain range, range across midnight, empty range", () => {
+  assert.equal(parseClock("22:00"), 1320);
+  assert.equal(parseClock("07:05"), 425);
+  for (const bad of ["24:00", "7:05", "12:60", "", "12:00:00"]) assert.equal(parseClock(bad), null, bad);
+  // 09:00-17:00
+  assert.equal(inQuietHours(540, 540, 1020), true);
+  assert.equal(inQuietHours(1019, 540, 1020), true);
+  assert.equal(inQuietHours(1020, 540, 1020), false);
+  assert.equal(inQuietHours(100, 540, 1020), false);
+  // 22:00-08:00 crosses midnight
+  assert.equal(inQuietHours(1320, 1320, 480), true);
+  assert.equal(inQuietHours(1439, 1320, 480), true);
+  assert.equal(inQuietHours(0, 1320, 480), true);
+  assert.equal(inQuietHours(479, 1320, 480), true);
+  assert.equal(inQuietHours(480, 1320, 480), false);
+  assert.equal(inQuietHours(720, 1320, 480), false);
+  assert.equal(inQuietHours(600, 600, 600), false);
+});
+
+test("disk usage: known sizes summed per launcher, unknown only counted", () => {
+  const r = sizeByLauncher([
+    { launcher: "steam", size_bytes: 10 },
+    { launcher: "battlenet", size_bytes: null },
+    { launcher: "steam", size_bytes: 5 },
+    { launcher: "steam", size_bytes: null },
+    { launcher: "ea", size_bytes: 20 },
+  ]);
+  assert.deepEqual(r, [
+    { launcher: "ea", bytes: 20, sized: 1, unsized: 0 },
+    { launcher: "steam", bytes: 15, sized: 2, unsized: 1 },
+    { launcher: "battlenet", bytes: 0, sized: 0, unsized: 1 },
+  ]);
+});
+
+const lg = (launcher, id, name, installed_build = null, status = "up_to_date") => ({ launcher, id, name, installed_build, status, size_bytes: 1, last_played: 2 });
+
+test("library export: only launcher, id, name, status, build; round-trips", () => {
+  const text = libraryJson([lg("steam", "730", "CS2", "1")]);
+  const obj = JSON.parse(text);
+  assert.deepEqual(Object.keys(obj.games[0]), ["launcher", "id", "name", "status", "build"]);
+  assert.ok(!/size_bytes|last_played|\\\\/.test(text));
+  assert.deepEqual(parseLibrary(text), { games: [{ launcher: "steam", id: "730", name: "CS2", status: "up_to_date", build: "1" }] });
+});
+
+test("library import: untrusted text is rejected with a reason", () => {
+  for (const bad of ["", "nope", "[]", "{}", '{"format":"x","games":[]}', '{"format":"launchpilot-library","games":[{"id":"1"}]}', '{"format":"launchpilot-library","games":[{"launcher":"s","id":"1","name":"A","build":5}]}', '{"format":"launchpilot-library","games":[null]}']) {
+    assert.ok("error" in parseLibrary(bad), bad);
+  }
+  assert.ok("error" in parseLibrary(" ".repeat(MAX_LIBRARY_CHARS + 1)));
+  const long = '{"format":"launchpilot-library","games":[{"launcher":"s","id":"1","name":"' + "x".repeat(600) + '"}]}';
+  assert.ok("error" in parseLibrary(long));
+  // An unknown status becomes unknown; markup stays plain text (rendered with textContent).
+  const ok = parseLibrary('{"format":"launchpilot-library","games":[{"launcher":"s","id":"1","name":"<img src=x>","status":"pwned"}]}');
+  assert.deepEqual(ok, { games: [{ launcher: "s", id: "1", name: "<img src=x>", status: "unknown", build: null }] });
+});
+
+test("library compare: only here, only there, build differences", () => {
+  const e = (launcher, id, name, build = null) => ({ launcher, id, name, status: "up_to_date", build });
+  const here = [e("steam", "1", "B", "10"), e("steam", "2", "A", "5"), e("epic", "x", "C"), e("gog", "g", "D", "1")];
+  const there = [e("steam", "1", "B", "11"), e("steam", "3", "Z"), e("epic", "x", "C", "9"), e("gog", "g", "D", "1")];
+  const c = compareLibraries(here, there);
+  assert.deepEqual(c.onlyHere.map((g) => g.name), ["A"]);
+  assert.deepEqual(c.onlyThere.map((g) => g.name), ["Z"]);
+  // Epic C has no build here: not a difference.
+  assert.deepEqual(c.builds.map((b) => `${b.here.name}:${b.here.build}>${b.there.build}`), ["B:10>11"]);
+});
 
 test("play time: whole hours, always 'about'; 0 is a real value", () => {
   assert.equal(playTimeText(41045), "Played about 684 h");
@@ -98,4 +182,22 @@ test("moveLane swaps with the neighbour and stops at the ends", () => {
   assert.deepEqual(moveLane(["a", "b", "c"], "b", -1), ["b", "a", "c"]);
   assert.deepEqual(moveLane(["a", "b", "c"], "c", 1), ["a", "b", "c"]);
   assert.deepEqual(moveLane(["a", "b", "c"], "x", 1), ["a", "b", "c"]);
+});
+
+test("what changed: a failed check keeps that launcher's last good baseline (R4 M3)", () => {
+  const ok = (status) => ({ name: "A", status });
+  const p1 = { at: 1, ok: ["steam", "gog"], games: { "steam:a": ok("up_to_date"), "gog:g": ok("up_to_date") } };
+  // Pass 2: Steam times out.
+  const p2 = keepFailedLanes(p1, { at: 2, ok: ["gog"], games: { "gog:g": ok("up_to_date") } });
+  assert.deepEqual(p2.ok.sort(), ["gog", "steam"]);
+  assert.equal(p2.at, 2);
+  assert.deepEqual(p2.games["steam:a"], ok("up_to_date"));
+  // Pass 3: Steam back with an update for A -> reported against pass 1.
+  const p3 = { at: 3, ok: ["steam", "gog"], games: { "steam:a": ok("update_available"), "gog:g": ok("up_to_date") } };
+  const c = diffSnapshots(p2.games, p3.games, (l) => p2.ok.includes(l) && p3.ok.includes(l), () => false);
+  assert.deepEqual(c.newUpdates, ["A"]);
+  // A good read replaces the kept entries (removed games do not linger).
+  assert.deepEqual(keepFailedLanes(p2, { at: 4, ok: ["steam", "gog"], games: {} }).games, {});
+  // A launcher never read before is not invented.
+  assert.deepEqual(keepFailedLanes(null, p3), p3);
 });

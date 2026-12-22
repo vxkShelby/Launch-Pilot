@@ -7,7 +7,60 @@ is updated in the same release. Releases before v0.7.0 have no entries here
 
 ## Unreleased
 
+### Features
+- Steam rows note "N Workshop items not on the latest version" when
+  `steamapps\workshop\appworkshop_<appid>.acf` lists items whose installed
+  manifest differs from the latest one Steam has seen. It never changes the
+  game's status. That state has not been seen on a real install yet (every
+  item matched on the test machine), so it is inferred from the file's keys.
+- Settings > Library: **Disk usage** (the sizes launchers already report, per
+  launcher, plus Steam libraries per drive with free space; games without a
+  size are counted, never estimated), **Copy library as JSON** (launcher, id,
+  name, status, build; no folder paths) and **Compare with another PC** (paste
+  the other PC's JSON to see games only here, only there, or on a different
+  build). Pasted text is size-limited, checked field by field and shown as
+  plain text.
+- **Privacy:** quiet hours for update notifications (off by default, stored
+  on this PC as `lp.quietHours`). An update found during them is notified when
+  they end, if it is still pending.
+- Tray menu: **Update all…** brings the window forward and opens the usual
+  confirmation; it never starts updates by itself. While Update all runs, the
+  taskbar button shows how many requests were sent (not download progress).
+- Leftover folders: **Copy all paths**.
+- Nothing in this list adds a network request.
+
+### Fixes
+- Battle.net: a folder shared by several games (World of Warcraft retail and
+  Classic) no longer gives every row the first game's status; each row uses
+  its own product's line of `.build.info`, or is Unknown with a reason.
+- Battle.net is faster: one HTTP connection is reused across refreshes (GOG
+  uses it too), and Blizzard's answer is reused for 10 minutes. When Blizzard
+  cannot be reached, an answer up to 6 hours old is used and the row says how
+  old it is; an older one is never used.
+- **Privacy:** Battle.net games are therefore checked at most once per 10
+  minutes each instead of on every refresh. Same host, same request contents.
+- Steam play time no longer disappears while Steam is closed (the account
+  that used Steam last is read).
+- A copy started with Windows (`--minimized`) shows the fatal-error box
+  again once it has started; only a failure during startup stays silent.
+- "What changed" no longer loses a launcher's earlier state when one check
+  of it fails, so the next good check still reports new and finished updates.
+- Rows no longer move under the mouse pointer: refresh results wait while the
+  pointer is over the list (up to 15 seconds after it last moved).
+- The tray tooltip keeps counting the updates of a launcher whose latest
+  check failed (its last list is still shown in the window).
+- The "Start with Windows" box shows the real state after a turn-off that
+  only half worked.
+- "Copy path" in the leftovers dialog works when the clipboard API fails.
+- Leftovers no longer lists shader caches of non-Steam shortcuts, the folder
+  of a game whose old manifest stores a full path, or every game of a library
+  that could not be read for a moment.
+- `%USERPROFILE%` in copied paths and messages replaces only the whole
+  profile folder, not the start of a longer folder name.
+
 ### Repository
+- Release workflow: a failing `gh` check of the existing release now stops
+  the job instead of counting as "no release yet".
 - MIT license (`LICENSE`), declared in `Cargo.toml` and `package.json`.
 
 ## 0.9.3 - 2026-12-22

@@ -24,7 +24,7 @@ update check and download.
 | Host | Why | What the request contains | When |
 |---|---|---|---|
 | `content-system.gog.com` | Latest build of each installed GOG game, to compare with the installed build | The GOG **product id of each installed GOG game**, one request per game (`/products/<id>/os/windows/builds?generation=2`) | Every refresh, only if GOG Galaxy is detected |
-| `<region>.version.battle.net` (e.g. `eu.version.battle.net`) | Latest build of each installed Battle.net game, to compare with the installed build | The Battle.net **product code of each installed game** (e.g. `s2` for StarCraft II), one request per game (`/v2/products/<code>/versions`). The **region** of your install (e.g. `eu`, read from the game's `.build.info`) is part of the host name. No User-Agent is set (the HTTP client's default) | Every refresh, only if Battle.net games are detected |
+| `<region>.version.battle.net` (e.g. `eu.version.battle.net`) | Latest build of each installed Battle.net game, to compare with the installed build | The Battle.net **product code of each installed game** (e.g. `s2` for StarCraft II), one request per game (`/v2/products/<code>/versions`). The **region** of your install (e.g. `eu`, read from the game's `.build.info`) is part of the host name. No User-Agent is set (the HTTP client's default) | On a refresh, at most once per 10 minutes per game (the answer is kept in memory, never on disk), only if Battle.net games are detected |
 | `api.modrinth.com` | Latest version of each mod / pack file in a PrismLauncher instance that was installed from a Modrinth pack | The **Modrinth project id of each file**, plus that instance's **Minecraft version** and, for mods, its **mod loader** (e.g. Fabric) as query parameters. User-Agent `LaunchPilot` | Every refresh, one request per file, only for Modrinth-pack instances |
 | `api.github.com` | Latest PrismLauncher release, to compare with the installed PrismLauncher | Nothing beyond the fixed URL `/repos/PrismLauncher/PrismLauncher/releases/latest`. User-Agent `LaunchPilot` | Every refresh, only if PrismLauncher is detected |
 | `github.com` (this repository's releases; GitHub answers with redirects to `release-assets.githubusercontent.com`, which serves the file) | Is there a newer LaunchPilot? | Nothing beyond the fixed URL `/vxkShelby/Launch-Pilot/releases/latest/download/latest.json` | At startup and on each auto-refresh tick (default every 30 minutes; Off disables the timer) |
@@ -66,8 +66,10 @@ privacy terms.
 | Crash / error log (one line per entry, with a timestamp) | `%APPDATA%\LaunchPilot\crash.log` | When the app crashes, fails to start, or the tray icon cannot be created |
 | Background settings (`tray`, `notify` flags) | `%APPDATA%\LaunchPilot\settings.json` (written via `settings.json.tmp`) | When you change a background option in Settings |
 | Start with Windows | Registry value `LaunchPilot` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (the app path plus `--minimized`); Windows may also keep its own `StartupApproved` flag for it | Only while start-with-Windows is on; turning it off removes the value |
-| Interface preferences: `lp.refreshIntervalMinutes`, `lp.zoom`, `lp.onboardingSeen`, `lp.theme`, `lp.sort`, `lp.density`, `lp.laneOrder` (the order of launchers), `lp.urgentFirst`, `lp.lastSeen` (a snapshot of the last-seen game statuses, used for the "what changed" line), `lp.ignored` (the **name, launcher and id of each game you chose to ignore**, and the build it was ignored at where known) | The app's WebView2 local storage, in its profile folder under `%LOCALAPPDATA%` | When you change them |
+| Interface preferences: `lp.refreshIntervalMinutes`, `lp.zoom`, `lp.onboardingSeen`, `lp.theme`, `lp.sort`, `lp.density`, `lp.laneOrder` (the order of launchers), `lp.urgentFirst`, `lp.quietHours` (quiet hours on/off and their start and end time), `lp.lastSeen` (a snapshot of the last-seen game statuses, used for the "what changed" line), `lp.ignored` (the **name, launcher and id of each game you chose to ignore**, and the build it was ignored at where known) | The app's WebView2 local storage, in its profile folder under `%LOCALAPPDATA%` | When you change them |
 | Library report | Your clipboard | Only when you click **Copy report** |
+| Library JSON (launcher, game id, name, status and build of each game; no folder paths, sizes, play times or user name) | Your clipboard | Only when you click **Copy library as JSON**. Where it goes from there is up to you; LaunchPilot sends it nowhere |
+| Leftover folder paths | Your clipboard | Only when you click **Copy path** or **Copy all paths** |
 | Update installer | A temporary download | Only when you click **Install & restart** |
 
 None of these files is uploaded anywhere. `crash.log` leaves your PC only if
@@ -90,6 +92,15 @@ In Settings you can turn on:
 - **Update notifications**: local Windows toasts that show game names from
   your own library. They are shown by Windows on your PC; nothing is sent.
 - **Start with Windows**: adds the `Run` value described above.
+- **Quiet hours** for those notifications, using this PC's clock. Stored as
+  `lp.quietHours` (see the table).
+
+The Workshop note on Steam rows, Disk usage, Copy library as JSON, Compare
+with another PC, Copy all paths, the tray's **Update all…** entry and the
+taskbar progress add **no network request**: they read files already on your
+PC (`steamapps\workshop\appworkshop_<appid>.acf`), data the last check already
+loaded, and free space per drive. Text pasted into Compare is only read in the
+window and is not saved.
 
 ## Changes to this policy
 

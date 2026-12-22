@@ -181,9 +181,16 @@
             <input type="checkbox" id="opt-autostart" />
             Start with Windows (minimized to tray)
           </label>
+          <div class="settings-check quiet-row">
+            <label><input type="checkbox" id="opt-quiet" /> Quiet hours: no notifications from</label>
+            <input type="time" id="quiet-from" value="22:00" aria-label="Quiet hours start" />
+            <span aria-hidden="true">to</span>
+            <input type="time" id="quiet-to" value="08:00" aria-label="Quiet hours end" />
+          </div>
           <p class="muted settings-note">
-            Notifications appear only while the window is hidden or unfocused. With the tray icon off, Start
-            with Windows opens the normal window instead.
+            Notifications appear only while the window is hidden or unfocused. Quiet hours follow this PC's
+            clock; an update found during them is notified when they end, if it is still pending. With the
+            tray icon off, Start with Windows opens the normal window instead.
           </p>
           <p id="opt-error" class="settings-note opt-error" role="alert" hidden></p>
         </section>
@@ -196,6 +203,19 @@
           </p>
           <p id="ignored-empty" class="muted settings-note">Nothing ignored.</p>
           <ul id="ignored-list" class="ignored-list"></ul>
+        </section>
+        <section class="settings-section" aria-labelledby="library-title">
+          <h3 id="library-title">Library</h3>
+          <p class="muted settings-note">
+            Built from the last check; nothing is sent anywhere. The JSON holds launcher, game id, name,
+            status and build only: no folder paths, sizes or play times.
+          </p>
+          <div class="library-btns">
+            <button id="open-disk" class="btn-quiet" aria-haspopup="dialog">Disk usage…</button>
+            <button id="copy-library" class="btn-quiet">Copy library as JSON</button>
+            <button id="open-compare" class="btn-quiet" aria-haspopup="dialog">Compare with another PC…</button>
+          </div>
+          <p id="library-msg" class="muted settings-note" role="status"></p>
         </section>
         <section class="settings-section" aria-labelledby="leftovers-section-title">
           <h3 id="leftovers-section-title">Leftover folders</h3>
@@ -249,7 +269,48 @@
         <div id="leftovers-list"></div>
         <p id="leftovers-msg" class="muted settings-note" role="status"></p>
         <form method="dialog" class="dialog-actions">
+          <button type="button" id="leftovers-copy-all" class="btn-quiet" hidden>Copy all paths</button>
           <button id="leftovers-close" autofocus>Close</button>
+        </form>
+      </div>
+    </dialog>
+
+    <dialog id="disk-panel" aria-labelledby="disk-title">
+      <div class="dialog-card">
+        <h2 id="disk-title">Disk usage</h2>
+        <p class="settings-note">
+          Game sizes as each launcher reports them in the last check; LaunchPilot measures nothing here.
+          Games without a reported size are counted, never estimated.
+        </p>
+        <h3>Per launcher</h3>
+        <ul id="disk-launchers" class="confirm-list"></ul>
+        <h3>Steam libraries per drive</h3>
+        <ul id="disk-drives" class="confirm-list" aria-live="polite"></ul>
+        <p class="muted settings-note">
+          Only Steam says which drive a game is on. EA sizes are the installer's estimate.
+        </p>
+        <form method="dialog" class="dialog-actions">
+          <button autofocus>Close</button>
+        </form>
+      </div>
+    </dialog>
+
+    <dialog id="compare-panel" aria-labelledby="compare-title">
+      <div class="dialog-card">
+        <h2 id="compare-title">Compare with another PC</h2>
+        <p class="settings-note">
+          On the other PC, open Settings and click <b>Copy library as JSON</b>, bring that text here (for example in a
+          chat to yourself or a USB stick), and paste it below. It is only read, never run, and is not saved.
+        </p>
+        <label for="compare-input" class="settings-note">Library JSON from the other PC</label>
+        <textarea id="compare-input" rows="5" spellcheck="false" autocomplete="off"></textarea>
+        <div class="library-btns">
+          <button type="button" id="compare-run">Compare</button>
+        </div>
+        <p id="compare-state" class="settings-note" role="status"></p>
+        <div id="compare-result"></div>
+        <form method="dialog" class="dialog-actions">
+          <button>Close</button>
         </form>
       </div>
     </dialog>

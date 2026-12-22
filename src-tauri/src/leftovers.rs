@@ -59,13 +59,23 @@ fn orphans_in(
         for dir in subdirs(folder) {
             let name = file_name(&dir);
             // Only appid-named folders; anything else is not Steam's to judge.
-            if name.chars().all(|c| c.is_ascii_digit()) && !name.is_empty() && !appids.contains(&name) {
+            // Ids from 2^31 up are non-Steam shortcuts, which never have a
+            // manifest (review R4 L4a).
+            if name.parse::<u32>().is_ok_and(|id| id < 1 << 31) && !appids.contains(&name) {
                 out.push((kind, dir));
             }
         }
     }
     out.sort_by(|a, b| a.1.cmp(&b.1));
     out
+}
+
+/// Lower-cased folder name of a manifest's `installdir`, which old manifests
+/// store as a full path (review R4 L4b).
+fn installdir_name(installdir: &str) -> Option<String> {
+    Path::new(installdir.trim_end_matches(['\\', '/']))
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
 }
 
 /// Sum of file sizes under `dir`, or None once `MAX_ENTRIES` or `deadline`
@@ -104,7 +114,7 @@ pub fn find() -> Vec<Leftover> {
     let installdirs: HashSet<String> = manifests
         .iter()
         .filter_map(|m| m.get("installdir"))
-        .map(str::to_lowercase)
+        .filter_map(installdir_name)
         .collect();
     let libraries: Vec<PathBuf> = steam_common::steam_path()
         .map(|p| steam_common::library_paths(&p))
@@ -150,6 +160,7 @@ mod tests {
             "shadercache/730",
             "shadercache/999",
             "shadercache/notanid",
+            "shadercache/3000000000",
             "downloading/1465470",
             "downloading/730",
         ] {
@@ -173,6 +184,14 @@ mod tests {
             ]
         );
         assert_eq!(without_common, 2);
+    }
+
+    #[test]
+    fn full_path_installdir_matches_its_folder() {
+        assert_eq!(installdir_name("Kept Game").as_deref(), Some("kept game"));
+        assert_eq!(installdir_name("D:\\Games\\Kept Game\\").as_deref(), Some("kept game"));
+        assert_eq!(installdir_name("D:/Games/Kept Game").as_deref(), Some("kept game"));
+        assert_eq!(installdir_name(""), None);
     }
 
     #[test]

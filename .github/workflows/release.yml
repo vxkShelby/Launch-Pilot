@@ -49,14 +49,20 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          if draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null); then
+          # Only "release not found" means absent; any other gh failure (API
+          # error, rate limit) stops the job instead of passing as "absent".
+          if draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>"$RUNNER_TEMP/gh-err.txt"); then
             if [ "$draft" != "true" ]; then
               echo "::error::release $TAG is already published; bump the version instead of rebuilding it"
               exit 1
             fi
             echo "release $TAG exists as a draft; it will be updated"
-          else
+          elif grep -qx 'release not found' "$RUNNER_TEMP/gh-err.txt"; then
             echo "release $TAG does not exist yet"
+          else
+            cat "$RUNNER_TEMP/gh-err.txt" >&2
+            echo "::error::could not check whether release $TAG exists"
+            exit 1
           fi
 
       # Release body = this version's CHANGELOG.md section. tauri-action also

@@ -100,13 +100,30 @@ struct LocalBuild {
     product: Option<String>,
 }
 
-fn local_build(build_info: &str) -> Option<LocalBuild> {
+/// The active `.build.info` row for the game with uninstall uid `uid`.
+///
+/// One active row: that row (StarCraft II's and Overwatch's files on the
+/// reference machine; Overwatch's uid `prometheus` differs from its
+/// `Product=pro`, so the uid cannot be required here). Several active rows
+/// (a folder shared by several products, e.g. World of Warcraft retail +
+/// Classic, review R4 M1): only the row whose `Product` equals the uid;
+/// none matching is an error, never the first row's answer.
+fn local_build(build_info: &str, uid: &str) -> Result<LocalBuild, String> {
+    const UNREADABLE: &str = ".build.info missing or unreadable";
     let rows = parse_pipe_table(build_info);
-    let row = rows.iter().find(|r| r.get("Active").map(String::as_str) == Some("1"))?;
+    let active: Vec<_> = rows.iter().filter(|r| r.get("Active").map(String::as_str) == Some("1")).collect();
+    let row = match active.as_slice() {
+        [] => return Err(UNREADABLE.into()),
+        [only] => *only,
+        many => *many
+            .iter()
+            .find(|r| r.get("Product").map(String::as_str) == Some(uid))
+            .ok_or_else(|| format!("several products share this folder and none is \"{uid}\""))?,
+    };
     let field = |k: &str| row.get(k).filter(|v| !v.is_empty()).cloned();
-    Some(LocalBuild {
-        branch: field("Branch")?,
-        build_key: field("Build Key")?,
+    Ok(LocalBuild {
+        branch: field("Branch").ok_or(UNREADABLE)?,
+        build_key: field("Build Key").ok_or(UNREADABLE)?,
         version: field("Version"),
         product: field("Product"),
     })
@@ -160,12 +177,14 @@ fn is_plain_code(s: &str) -> bool {
     !s.is_empty() && s.len() <= 32 && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// OUTBOUND REQUEST. Sends: one HTTPS GET per installed Battle.net game per
-/// refresh to `https://<region>.version.battle.net/v2/products/<product>/
-/// versions` — the region (from `.build.info` `Branch`, e.g. "eu") in the
-/// host name and the public product code (e.g. "s2", "pro") in the path,
-/// plus reqwest's default headers and the user's IP address. No account,
-/// install id, version or path is sent. 4 s timeout; failure -> Unknown.
+/// OUTBOUND REQUEST. Sends: one HTTPS GET per installed Battle.net game
+/// (per region/product pair; at most once per 10 minutes each, see
+/// `versions_cached`) to `https://<region>.version.battle.net/v2/products/
+/// <product>/versions` — the region (from `.build.info` `Branch`, e.g. "eu")
+/// in the host name and the public product code (e.g. "s2", "pro") in the
+/// path, plus reqwest's default headers and the user's IP address. No
+/// account, install id, version or path is sent. 4 s timeout; failure ->
+/// the cached answer if it is under 6 hours old, else Unknown.
 fn fetch_versions(client: &reqwest::blocking::Client, region: &str, product: &str) -> Result<String, String> {
     if !is_plain_code(region) || !is_plain_code(product) {
         return Err("unexpected region/product code in .build.info".into());
@@ -186,6 +205,52 @@ fn fetch_versions(client: &reqwest::blocking::Client, region: &str, product: &st
         .map_err(|_| "Blizzard version answer unreadable".into())
 }
 
+/// A cached answer younger than this is used without asking again.
+const VERSIONS_FRESH: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// When Blizzard cannot be reached, a cached answer up to this old is used
+/// (and said to be old); an older one is never used.
+const VERSIONS_STALE_MAX: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
+
+type VersionsCache = std::sync::Mutex<std::collections::BTreeMap<String, (std::time::Instant, String)>>;
+
+/// Last good `/versions` text per "region/product" (research report R4,
+/// F2). Returns the text and, when it is a stale fallback, its age. The
+/// lock is never held during the request.
+fn versions_cached(
+    cache: &VersionsCache,
+    key: &str,
+    fetch: impl FnOnce() -> Result<String, String>,
+) -> Result<(String, Option<std::time::Duration>), String> {
+    let cached = || cache.lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned();
+    if let Some((at, text)) = cached() {
+        if at.elapsed() < VERSIONS_FRESH {
+            return Ok((text, None));
+        }
+    }
+    match fetch() {
+        Ok(text) => {
+            cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key.to_string(), (std::time::Instant::now(), text.clone()));
+            Ok((text, None))
+        }
+        Err(e) => match cached() {
+            Some((at, text)) if at.elapsed() < VERSIONS_STALE_MAX => Ok((text, Some(at.elapsed()))),
+            _ => Err(e),
+        },
+    }
+}
+
+fn age_text(age: std::time::Duration) -> String {
+    let minutes = age.as_secs() / 60;
+    if minutes < 120 {
+        format!("{minutes} min")
+    } else {
+        format!("{} h", minutes / 60)
+    }
+}
+
 /// Status for one install folder: read `.build.info`, ask Blizzard.
 fn update_status(
     client: Option<&reqwest::blocking::Client>,
@@ -199,11 +264,13 @@ fn update_status(
             Some("install folder not known (or not on a local drive)".into()),
         );
     };
-    let Some(local) = std::fs::read_to_string(std::path::Path::new(dir).join(".build.info"))
-        .ok()
-        .and_then(|t| local_build(&t))
-    else {
-        return (UpdateStatus::Unknown, None, Some(".build.info missing or unreadable".into()));
+    let local = match std::fs::read_to_string(std::path::Path::new(dir).join(".build.info")) {
+        Ok(text) => local_build(&text, uid),
+        Err(_) => Err(".build.info missing or unreadable".into()),
+    };
+    let local = match local {
+        Ok(l) => l,
+        Err(e) => return (UpdateStatus::Unknown, None, Some(e)),
     };
     let version = local.version.clone();
     // `Product` is empty in StarCraft II's file; its uninstall uid (`s2`)
@@ -213,10 +280,29 @@ fn update_status(
     let Some(client) = client else {
         return (UpdateStatus::Unknown, version, Some("HTTP client could not start".into()));
     };
-    match fetch_versions(client, &local.branch, &product) {
-        Ok(text) => {
+    static CACHE: VersionsCache = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    let key = format!("{}/{product}", local.branch);
+    let mut fetch_error = None;
+    let answer = versions_cached(&CACHE, &key, || {
+        fetch_versions(client, &local.branch, &product).inspect_err(|e| fetch_error = Some(e.clone()))
+    });
+    match answer {
+        Ok((text, None)) => {
             let (status, reason) = compare_build(&local, &text);
             (status, version, reason)
+        }
+        Ok((text, Some(age))) => {
+            let (status, reason) = compare_build(&local, &text);
+            let stale = format!(
+                "{}; compared with Blizzard's answer from {} ago",
+                fetch_error.as_deref().unwrap_or("Blizzard could not be reached"),
+                age_text(age)
+            );
+            let reason = match reason {
+                Some(r) => format!("{r} ({stale})"),
+                None => stale,
+            };
+            (status, version, Some(reason))
         }
         Err(e) => (UpdateStatus::Unknown, version, Some(e)),
     }
@@ -354,19 +440,12 @@ impl LauncherProvider for BattleNetProvider {
             }
         }
 
-        let client = reqwest::blocking::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(2))
-            .timeout(std::time::Duration::from_secs(4))
-            .build()
-            .ok();
+        let client = super::http_client();
         // Few games per machine: one thread each, like GOG's lookups.
         let results: Vec<_> = std::thread::scope(|scope| {
             let handles: Vec<_> = found
                 .iter()
-                .map(|(game, dir)| {
-                    let client = client.as_ref();
-                    scope.spawn(move || update_status(client, dir.as_deref(), &game.id))
-                })
+                .map(|(game, dir)| scope.spawn(move || update_status(client, dir.as_deref(), &game.id)))
                 .collect();
             handles
                 .into_iter()
@@ -442,18 +521,18 @@ mod tests {
 
     #[test]
     fn build_info_active_row_is_read() {
-        let l = local_build(BUILD_INFO_S2).unwrap();
+        let l = local_build(BUILD_INFO_S2, "s2").unwrap();
         assert_eq!(l.branch, "eu");
         assert_eq!(l.build_key, "7a5f5cc89bdea88ce578d43e6834dd26");
         assert_eq!(l.version.as_deref(), Some("5.0.17.98745"));
         assert_eq!(l.product, None); // empty in the real StarCraft II file
-        assert!(local_build(&BUILD_INFO_S2.replace("|1|7a5f", "|0|7a5f")).is_none());
-        assert!(local_build("").is_none());
+        assert!(local_build(&BUILD_INFO_S2.replace("|1|7a5f", "|0|7a5f"), "s2").is_err());
+        assert!(local_build("", "s2").is_err());
     }
 
     #[test]
     fn equal_build_key_for_the_region_is_up_to_date() {
-        let l = local_build(BUILD_INFO_S2).unwrap();
+        let l = local_build(BUILD_INFO_S2, "s2").unwrap();
         assert_eq!(
             compare_build(&l, &versions("7a5f5cc89bdea88ce578d43e6834dd26", "98745")),
             (UpdateStatus::UpToDate, None)
@@ -462,7 +541,7 @@ mod tests {
 
     #[test]
     fn different_key_needs_a_higher_remote_build_number() {
-        let l = local_build(BUILD_INFO_S2).unwrap();
+        let l = local_build(BUILD_INFO_S2, "s2").unwrap();
         assert_eq!(compare_build(&l, &versions("ffff", "99000")).0, UpdateStatus::UpdateAvailable);
         // Different key but not a newer build: no guess.
         let (s, why) = compare_build(&l, &versions("ffff", "98745"));
@@ -473,14 +552,72 @@ mod tests {
 
     #[test]
     fn missing_region_row_or_garbage_answer_is_unknown() {
-        let mut l = local_build(BUILD_INFO_S2).unwrap();
+        let mut l = local_build(BUILD_INFO_S2, "s2").unwrap();
         l.branch = "xx".into();
         assert_eq!(
             compare_build(&l, &versions("7a5f5cc89bdea88ce578d43e6834dd26", "98745")).0,
             UpdateStatus::Unknown
         );
-        let l = local_build(BUILD_INFO_S2).unwrap();
+        let l = local_build(BUILD_INFO_S2, "s2").unwrap();
         assert_eq!(compare_build(&l, "<html>error</html>").0, UpdateStatus::Unknown);
+    }
+
+    /// Shape of a World of Warcraft root shared by several products (review
+    /// R4 M1; no WoW install on the reference machine, so the rows are made
+    /// up from the S2 header with one active row per product).
+    fn build_info_wow() -> String {
+        let header = BUILD_INFO_S2.lines().next().unwrap();
+        format!(
+            "{header}\neu|1|aaaa0000aaaa0000aaaa0000aaaa0000|c|||tpr/wow|h|s|t|||1.15.5.57979||wow_classic\neu|1|bbbb0000bbbb0000bbbb0000bbbb0000|c|||tpr/wow|h|s|t|||11.0.7.58046||wow\neu|0|cccc0000cccc0000cccc0000cccc0000|c|||tpr/wow|h|s|t|||11.1.0.58200||wowt\n"
+        )
+    }
+
+    #[test]
+    fn shared_folder_picks_the_row_of_this_product() {
+        let wow = build_info_wow();
+        let retail = local_build(&wow, "wow").unwrap();
+        assert_eq!(retail.build_key, "bbbb0000bbbb0000bbbb0000bbbb0000");
+        assert_eq!(retail.product.as_deref(), Some("wow"));
+        let classic = local_build(&wow, "wow_classic").unwrap();
+        assert_eq!(classic.version.as_deref(), Some("1.15.5.57979"));
+        // Several active rows and none for this uid: no guess.
+        let err = local_build(&wow, "wow_classic_era").unwrap_err();
+        assert!(err.contains("several products"), "{err}");
+        // A single active row is still used whatever its Product (Overwatch:
+        // uid `prometheus`, `Product=pro`).
+        let pro = BUILD_INFO_S2.replace("5.0.17.98745||", "2.26.0.1.156318||pro");
+        assert_eq!(local_build(&pro, "prometheus").unwrap().product.as_deref(), Some("pro"));
+    }
+
+    #[test]
+    fn fresh_cached_answer_makes_no_request() {
+        let cache = VersionsCache::default();
+        assert_eq!(versions_cached(&cache, "eu/s2", || Ok("A".into())), Ok(("A".into(), None)));
+        let answer = versions_cached(&cache, "eu/s2", || panic!("must not ask again"));
+        assert_eq!(answer, Ok(("A".into(), None)));
+        // Another key is asked.
+        assert_eq!(versions_cached(&cache, "us/s2", || Err("down".into())), Err("down".into()));
+    }
+
+    #[test]
+    fn failed_request_falls_back_to_a_stale_answer_up_to_six_hours() {
+        use std::time::{Duration, Instant};
+        let cache = VersionsCache::default();
+        let ago = |s: u64| Instant::now().checked_sub(Duration::from_secs(s)).unwrap();
+        cache.lock().unwrap().insert("eu/s2".into(), (ago(3600), "OLD".into()));
+        let (text, age) = versions_cached(&cache, "eu/s2", || Err("timed out".into())).unwrap();
+        assert_eq!(text, "OLD");
+        assert!(age.unwrap() >= Duration::from_secs(3600));
+        // A successful request replaces the stale entry.
+        assert_eq!(versions_cached(&cache, "eu/s2", || Ok("NEW".into())), Ok(("NEW".into(), None)));
+        // Older than 6 h: never used.
+        cache.lock().unwrap().insert("eu/s2".into(), (ago(6 * 3600 + 60), "OLD".into()));
+        assert_eq!(
+            versions_cached(&cache, "eu/s2", || Err("timed out".into())),
+            Err("timed out".into())
+        );
+        assert_eq!(age_text(Duration::from_secs(25 * 60)), "25 min");
+        assert_eq!(age_text(Duration::from_secs(5 * 3600)), "5 h");
     }
 
     #[test]

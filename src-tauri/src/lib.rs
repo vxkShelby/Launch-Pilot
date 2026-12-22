@@ -43,12 +43,23 @@ fn install_crash_logger() {
             .map(|s| s.to_string())
             .or_else(|| p.downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "unexpected internal error".to_string());
-        // An autostart launch (`--minimized`) happens at boot, when WebView2 creation can time out on a busy
-        // machine: log it, but do not put a modal box on the desktop for a window the user never asked to see.
-        if !std::env::args().any(|a| a == "--minimized") {
+        if !suppress_fatal_box(
+            STARTUP_DONE.load(std::sync::atomic::Ordering::SeqCst),
+            std::env::args().any(|a| a == "--minimized"),
+        ) {
             show_fatal_error(&msg);
         }
     }));
+}
+
+/// Set once `setup` has finished (the main window and its WebView2 exist).
+static STARTUP_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// An autostart launch (`--minimized`) happens at boot, when WebView2 creation can time out on a busy machine:
+/// a startup failure is only logged, not put in a modal box for a window the user never asked to see. After
+/// startup the box is shown as for any launch, since the user may have opened the window from the tray (R4 M2).
+fn suppress_fatal_box(startup_done: bool, minimized: bool) -> bool {
+    minimized && !startup_done
 }
 
 /// The release build is a GUI-subsystem process (`windows_subsystem =
@@ -110,6 +121,7 @@ pub fn run() {
             } else if let Some(w) = app.get_webview_window("main") {
                 let _ = w.hide();
             }
+            STARTUP_DONE.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -133,6 +145,7 @@ pub fn run() {
             shell::get_settings,
             shell::set_setting,
             shell::set_pending,
+            shell::set_taskbar_progress,
             shell::notify_updates
         ])
         .run(tauri::generate_context!())
@@ -142,4 +155,15 @@ pub fn run() {
             show_fatal_error(&message);
             std::process::exit(1);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn fatal_box_is_skipped_only_during_a_minimized_startup() {
+        assert!(super::suppress_fatal_box(false, true));
+        assert!(!super::suppress_fatal_box(true, true));
+        assert!(!super::suppress_fatal_box(false, false));
+        assert!(!super::suppress_fatal_box(true, false));
+    }
 }
