@@ -5,6 +5,19 @@ LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md
 is updated in the same release. Releases before v0.7.0 have no entries here
 (see the git history).
 
+## Unreleased
+
+### Fixes
+- A hidden start (autostart / tray) no longer takes the foreground window: the
+  window is created with `focus: false`; opening it from the tray still focuses
+  it. UNVERIFIED: found in a smoke test of 0.9.4 and fixed from the wry source,
+  not yet re-tested with another hidden start.
+- Update toasts are no longer dropped in tray mode when a hidden window still
+  reports focus: they are skipped only while the window is visible and focused.
+- Compare with another PC: an over-long name, id or launcher now says it is
+  too long instead of "missing".
+- PRIVACY.md: the PrismLauncher check is described as cached for 6 hours.
+
 ## 0.9.4 - 2026-12-22
 
 ### Features

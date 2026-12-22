@@ -1611,7 +1611,8 @@ let heldToasts: string[] = [];
 
 async function sendToasts(fresh: string[]) {
   // A toast over the window you are looking at is noise: only when it is hidden/unfocused.
-  if (!shellSettings.notify || document.hasFocus()) {
+  // Only skip when the window is both visible and focused: a hidden tray window can still report hasFocus().
+  if (!shellSettings.notify || (document.visibilityState === "visible" && document.hasFocus())) {
     heldToasts = [];
     return;
   }

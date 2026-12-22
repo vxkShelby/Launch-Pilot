@@ -246,6 +246,7 @@ export function parseLibrary(text: string): { games: LibraryEntry[] } | { error:
   const games: LibraryEntry[] = [];
   for (const g of d.games as unknown[]) {
     const e = g as Record<string, unknown>;
+    if (e && typeof e === "object" && [e.launcher, e.id, e.name].some((v) => typeof v === "string" && v.length > MAX_FIELD_CHARS)) return { error: `Entry ${games.length + 1} has a launcher, id or name that is too long.` };
     if (!e || typeof e !== "object" || !str(e.launcher) || !str(e.id) || !str(e.name)) return { error: `Entry ${games.length + 1} is missing its launcher, id or name.` };
     if (e.build != null && !str(e.build)) return { error: `Entry ${games.length + 1} has an unreadable build.` };
     games.push({

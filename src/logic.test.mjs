@@ -70,7 +70,7 @@ test("library import: untrusted text is rejected with a reason", () => {
   }
   assert.ok("error" in parseLibrary(" ".repeat(MAX_LIBRARY_CHARS + 1)));
   const long = '{"format":"launchpilot-library","games":[{"launcher":"s","id":"1","name":"' + "x".repeat(600) + '"}]}';
-  assert.ok("error" in parseLibrary(long));
+  assert.match(parseLibrary(long).error, /too long/);
   // An unknown status becomes unknown; markup stays plain text (rendered with textContent).
   const ok = parseLibrary('{"format":"launchpilot-library","games":[{"launcher":"s","id":"1","name":"<img src=x>","status":"pwned"}]}');
   assert.deepEqual(ok, { games: [{ launcher: "s", id: "1", name: "<img src=x>", status: "unknown", build: null }] });
