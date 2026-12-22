@@ -78,6 +78,7 @@ is updated in the same release. Releases before v0.7.0 have no entries here
 - Dependabot groups Tauri updates per ecosystem and skips reqwest 0.13
   (keeps the bundled certificate roots) and windows-sys beyond 0.61.
 - SECURITY.md, CONTRIBUTING.md and a pull request template.
+- MIT license (`LICENSE`), declared in `Cargo.toml` and `package.json`.
 
 ## 0.9.2 - 2026-12-01
 

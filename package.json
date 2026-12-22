@@ -2,6 +2,7 @@
   "name": "launchpilot",
   "private": true,
   "version": "0.9.3",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",

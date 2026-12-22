@@ -133,3 +133,7 @@ download. The minisign signature only protects self-updates: an installed copy v
 update against the public key built into it before running it. The app checks
 `https://github.com/vxkShelby/Launch-Pilot/releases/latest/download/latest.json` on startup and on
 its configurable auto-refresh timer.
+
+## License
+
+[MIT](LICENSE). Third-party crates and npm packages keep their own licenses.
