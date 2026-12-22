@@ -450,7 +450,7 @@ impl PrismLauncherProvider {
             return unknown("instance has no readable mmc-pack.json (Minecraft version unknown)");
         };
         let Some(index_path) = Self::find_modrinth_index(instance_path) else {
-            return unknown("mod updates are checked only for imported Modrinth packs (no modrinth.index.json)");
+            return unknown("mod updates are checked only for imported Modrinth packs (no current modrinth.index.json in the instance; the original pack index under mrpack\\ is not used)");
         };
         let Some(index) = std::fs::read_to_string(&index_path)
             .ok()

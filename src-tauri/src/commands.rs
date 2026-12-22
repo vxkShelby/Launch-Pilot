@@ -1,4 +1,4 @@
-use crate::providers::{all_providers, redact_user_paths, running_process_names, Game};
+use crate::providers::{all_providers, redact_user_paths, running_process_names, Game, UpdateStatus};
 use serde::{Deserialize, Serialize};
 
 // Threading: Tauri runs a plain `fn` command inline on the thread that
@@ -214,11 +214,17 @@ fn provider_data_blocking(launcher: &str) -> Option<ProviderResult> {
     };
     // A failed read is reported, not swallowed: the frontend can tell
     // "installed, check failed" apart from "installed, zero games".
-    let (games, error) = match provider.list_games() {
+    let (mut games, error) = match provider.list_games() {
         Ok(games) => (games, None),
         Err(e) => (Vec::new(), Some(redact_user_paths(&e))),
     };
 
+    for game in games
+        .iter_mut()
+        .filter(|g| g.status == UpdateStatus::Unknown && g.status_reason.is_none())
+    {
+        game.status_reason = permanent_unknown_reason(provider.id()).map(str::to_string);
+    }
     Some(ProviderResult {
         id: provider.id(),
         name: provider.display_name(),
@@ -434,9 +440,31 @@ pub async fn update_space(items: Vec<PendingItem>) -> Result<SpaceReport, String
     .map_err(|e| format!("free-space check failed: {e}"))
 }
 
+/// Why a launcher's rows are always Unknown when the provider gave no reason of its own. Only launchers
+/// whose local files carry no update information LaunchPilot can read; others must explain themselves.
+fn permanent_unknown_reason(id: &str) -> Option<&'static str> {
+    match id {
+        "epic" => Some("Epic's local files do not say whether a newer version exists, and LaunchPilot does not call Epic's servers"),
+        "ea" => Some("The EA app's local files do not say whether a newer version exists"),
+        "ubisoft" => Some("Ubisoft Connect's local files do not say whether a newer version exists"),
+        "ageofthering" => Some("This launcher keeps no update information LaunchPilot can read"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permanent_unknown_reasons_cover_only_launchers_without_update_data() {
+        for id in ["epic", "ea", "ubisoft", "ageofthering"] {
+            assert!(permanent_unknown_reason(id).is_some(), "{id}");
+        }
+        for id in ["steam", "gog", "battlenet", "prismlauncher", "wargaming"] {
+            assert!(permanent_unknown_reason(id).is_none(), "{id}");
+        }
+    }
 
     #[test]
     fn drive_of_takes_the_letter_from_steam_style_paths() {

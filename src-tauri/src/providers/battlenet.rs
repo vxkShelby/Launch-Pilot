@@ -355,6 +355,7 @@ impl LauncherProvider for BattleNetProvider {
         }
 
         let client = reqwest::blocking::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(2))
             .timeout(std::time::Duration::from_secs(4))
             .build()
             .ok();

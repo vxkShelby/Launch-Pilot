@@ -45,6 +45,14 @@ is updated in the same release. Releases before v0.7.0 have no entries here
   checkbox reads the same value (previously an elevated run could leave an
   unquoted HKLM entry that could not be turned off).
 - Error messages show `%USERPROFILE%` instead of your user folder.
+- Epic, EA, Ubisoft and Age of the Ring rows say why they are Unknown (their
+  local files carry no update information).
+- A hidden start with `--minimized` (autostart) that fails to create the
+  window now only writes `crash.log` instead of putting an error box on the
+  desktop at boot.
+- **Privacy** (documentation only): PRIVACY.md now lists the GitHub redirect host
+  `release-assets.githubusercontent.com` and notes that the WebView2 runtime may
+  contact Microsoft on its own.
 
 ### Security
 - Rust dependencies: serde_json 1.0.157 (stack overflow on deeply nested JSON,

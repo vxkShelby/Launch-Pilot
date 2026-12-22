@@ -10,7 +10,7 @@ one of them, and everything LaunchPilot writes on your PC.
   account token.
 - **No telemetry, no analytics.** No event tracking, no crash-reporting
   service, no usage metrics. LaunchPilot has no server of its own; every
-  request below goes to the third party named in the table.
+  request LaunchPilot itself makes goes to the third party named in the table.
 
 ## What is sent over the network
 
@@ -23,12 +23,12 @@ update check and download.
 
 | Host | Why | What the request contains | When |
 |---|---|---|---|
-| `content-system.gog.com` | Latest build of each installed GOG game, to compare with the installed build | The GOG **product id of each installed GOG game**, one request per game (`/products/<id>/os/windows/builds`) | Every refresh, only if GOG Galaxy is detected |
+| `content-system.gog.com` | Latest build of each installed GOG game, to compare with the installed build | The GOG **product id of each installed GOG game**, one request per game (`/products/<id>/os/windows/builds?generation=2`) | Every refresh, only if GOG Galaxy is detected |
 | `<region>.version.battle.net` (e.g. `eu.version.battle.net`) | Latest build of each installed Battle.net game, to compare with the installed build | The Battle.net **product code of each installed game** (e.g. `s2` for StarCraft II), one request per game (`/v2/products/<code>/versions`). The **region** of your install (e.g. `eu`, read from the game's `.build.info`) is part of the host name. No User-Agent is set (the HTTP client's default) | Every refresh, only if Battle.net games are detected |
 | `api.modrinth.com` | Latest version of each mod / pack file in a PrismLauncher instance that was installed from a Modrinth pack | The **Modrinth project id of each file**, plus that instance's **Minecraft version** and, for mods, its **mod loader** (e.g. Fabric) as query parameters. User-Agent `LaunchPilot` | Every refresh, one request per file, only for Modrinth-pack instances |
 | `api.github.com` | Latest PrismLauncher release, to compare with the installed PrismLauncher | Nothing beyond the fixed URL `/repos/PrismLauncher/PrismLauncher/releases/latest`. User-Agent `LaunchPilot` | Every refresh, only if PrismLauncher is detected |
-| `github.com` (this repository's releases) | Is there a newer LaunchPilot? | Nothing beyond the fixed URL `/vxkShelby/Launch-Pilot/releases/latest/download/latest.json` | At startup and on each auto-refresh tick (default every 30 minutes; Off disables the timer) |
-| `api.github.com` (this repository's release assets) | Download the LaunchPilot update installer | The asset URL listed in `latest.json` (`/repos/vxkShelby/Launch-Pilot/releases/assets/<id>`) | Only when you click **Install & restart**. The download is verified against the minisign public key built into the app before it is run |
+| `github.com` (this repository's releases; GitHub answers with redirects to `release-assets.githubusercontent.com`, which serves the file) | Is there a newer LaunchPilot? | Nothing beyond the fixed URL `/vxkShelby/Launch-Pilot/releases/latest/download/latest.json` | At startup and on each auto-refresh tick (default every 30 minutes; Off disables the timer) |
+| `api.github.com` (this repository's release assets; the download is redirected to `release-assets.githubusercontent.com`) | Download the LaunchPilot update installer | The asset URL listed in `latest.json` (`/repos/vxkShelby/Launch-Pilot/releases/assets/<id>`) | Only when you click **Install & restart**. The download is verified against the minisign public key built into the app before it is run |
 
 "Refresh" means app start, the Refresh button / F5, the auto-refresh timer,
 and the tray menu's **Refresh now**. With the tray option on, these timer
@@ -54,6 +54,10 @@ governed by that launcher's own privacy policy, not this one.
 
 The app's web view is locked down by a Content Security Policy that blocks
 any network access from the interface itself; fonts and icons are local.
+Separately, the Microsoft Edge WebView2 Runtime that draws the window may
+contact Microsoft (e.g. `edge.microsoft.com`) on its own. That traffic comes
+from the runtime, not from LaunchPilot, and is governed by Microsoft's
+privacy terms.
 
 ## What is stored on your PC
 
@@ -81,7 +85,7 @@ hand.
 In Settings you can turn on:
 
 - **Tray icon**: the app keeps running after you close the window, and the
-  refresh timer (including the GOG / Modrinth / GitHub requests above) keeps
+  refresh timer (including the GOG / Blizzard / Modrinth / GitHub requests above) keeps
   running while it is hidden.
 - **Update notifications**: local Windows toasts that show game names from
   your own library. They are shown by Windows on your PC; nothing is sent.

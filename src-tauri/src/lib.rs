@@ -43,7 +43,11 @@ fn install_crash_logger() {
             .map(|s| s.to_string())
             .or_else(|| p.downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "unexpected internal error".to_string());
-        show_fatal_error(&msg);
+        // An autostart launch (`--minimized`) happens at boot, when WebView2 creation can time out on a busy
+        // machine: log it, but do not put a modal box on the desktop for a window the user never asked to see.
+        if !std::env::args().any(|a| a == "--minimized") {
+            show_fatal_error(&msg);
+        }
     }));
 }
 
