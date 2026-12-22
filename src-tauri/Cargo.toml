@@ -1,6 +1,6 @@
 [package]
 name = "launchpilot"
-version = "0.9.4"
+version = "0.9.5"
 description = "Unified game-launcher update manager"
 authors = ["mmedv"]
 license = "MIT"
