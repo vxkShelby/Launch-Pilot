@@ -214,7 +214,8 @@ pub fn spawn_plantable_exe(path: &std::path::Path) -> Result<(), String> {
             "{file} was not started: it {why}; this launcher is only started from a fixed drive"
         ));
     }
-    trust::check_exe(path)?;
+    // Held until the start: the checked file cannot be swapped in between.
+    let _held = trust::check_exe(path)?;
     spawn_guessed_exe(path)
 }
 

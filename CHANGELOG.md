@@ -11,12 +11,14 @@ is updated in the same release. Releases before v0.7.0 have no entries here
 - Age of the Ring, the Wargaming Game Center fallback and the Riot Client are
   only started when the program and its folder belong to you, Administrators,
   SYSTEM or TrustedInstaller and no other single account can write to them.
-  Otherwise Open / Update shows an error that says why. Folders that broad
-  groups such as Authenticated Users or Everyone can write to are still
-  accepted, because normal installs on a data drive look like that; what this
-  leaves open, and which harmless installs are refused (for example files from
-  an earlier Windows installation), is listed in SECURITY.md. The check
-  accepts the Age of the Ring and Game Center installs on the test machine.
+  Otherwise Open / Update shows an error that says why. This stops a program
+  planted by another standard account in a folder of its own. It gives **no
+  protection** in a folder that Everyone, Users or Authenticated Users can
+  write to: LaunchPilot still starts the program there, because normal
+  installs on a data drive look like that (both Age of the Ring and Game
+  Center on the test machine do). SECURITY.md lists this, and which harmless
+  installs are refused (for example files from an earlier Windows
+  installation).
   UNVERIFIED: Open and Update were not clicked, no second Windows account was
   tried, and Riot was not installed.
 - Links to launchers are limited to the five schemes LaunchPilot uses

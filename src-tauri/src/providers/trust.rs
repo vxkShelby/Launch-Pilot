@@ -12,8 +12,8 @@
 // "Authenticated Users" modify on every folder made in the root of a data
 // drive, and Game Center's own folder grants Everyone full control (both read
 // on the reference machine), so refusing it would refuse normal installs. The
-// price: an account that can already write to a real install can overwrite the
-// exe in place, or put a DLL next to it, and this check does not notice.
+// price: in such a folder the check protects nothing. Any account can overwrite
+// the exe in place or put a DLL next to it, and it is still started.
 use std::path::Path;
 use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, GENERIC_ALL, GENERIC_WRITE};
 use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT};
@@ -21,7 +21,9 @@ use windows_sys::Win32::Security::{
     GetAce, GetTokenInformation, TokenUser, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE,
     OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY, TOKEN_USER,
 };
-use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_WRITE_DATA, WRITE_DAC, WRITE_OWNER};
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_SHARE_READ, FILE_WRITE_DATA, WRITE_DAC, WRITE_OWNER,
+};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 const EVERYONE: &str = "S-1-1-0";
@@ -77,16 +79,24 @@ fn check(owner: &str, grants: &[Grant], me: &str) -> Result<(), &'static str> {
 }
 
 /// Err (a message for the user) unless `exe` and its folder pass `check`.
-pub(super) fn check_exe(exe: &Path) -> Result<(), String> {
+/// The returned handle shares reading only: while it is held, nobody can
+/// overwrite, rename or delete the exe, so keep it until the start.
+pub(super) fn check_exe(exe: &Path) -> Result<std::fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
     let file = exe.file_name().unwrap_or_default().to_string_lossy();
     let refuse = |why: &str| format!("{file} was not started: {why}. If you trust it, start it yourself from its folder");
     let me = current_user_sid().ok_or_else(|| refuse("your Windows account could not be read"))?;
     let folder = exe.parent().ok_or_else(|| refuse("it has no folder"))?;
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(exe)
+        .map_err(|_| refuse("the file could not be opened to check it (missing, or in use by another program)"))?;
     for (path, what) in [(exe, "the file"), (folder, "its folder")] {
         let (owner, grants) = read_acl(path).ok_or_else(|| refuse(&format!("the owner and permissions of {what} could not be read")))?;
         check(&owner, &grants, &me).map_err(|why| refuse(&format!("{what} {why}")))?;
     }
-    Ok(())
+    Ok(held)
 }
 
 /// Owner SID and allow entries of a file or folder. None if anything cannot
@@ -271,10 +281,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("Tool.exe");
-        std::fs::write(&exe, "not a program").unwrap();
+        // A copy of a small Windows console program, so it can really be started.
+        let system32 = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32");
+        std::fs::copy(system32.join("hostname.exe"), &exe).unwrap();
+        let check_exe = |path: &Path| super::check_exe(path).map(drop);
         let icacls = |target: &Path, args: &[&str]| {
-            let system_root = std::env::var("SystemRoot").unwrap();
-            let run = std::process::Command::new(format!("{system_root}\\System32\\icacls.exe"))
+            let run = std::process::Command::new(system32.join("icacls.exe"))
                 .arg(target)
                 .args(args)
                 .output()
@@ -284,6 +296,13 @@ mod tests {
         let me = current_user_sid().unwrap();
         icacls(&dir, &["/inheritance:r", "/grant:r", &format!("*{me}:(OI)(CI)F")]);
         let own = check_exe(&exe);
+        // Held handle: the exe cannot be changed, but it still starts.
+        let held = super::check_exe(&exe);
+        let overwrite = std::fs::OpenOptions::new().write(true).open(&exe).is_err();
+        let rename = std::fs::rename(&exe, dir.join("Other.exe")).is_err();
+        let delete = std::fs::remove_file(&exe).is_err();
+        let started = std::process::Command::new(&exe).stdout(std::process::Stdio::null()).status();
+        drop(held);
         icacls(&dir, &["/grant", "*S-1-5-11:(OI)(CI)M"]);
         let broad = check_exe(&exe);
         icacls(&exe, &["/grant", "*S-1-5-32-546:M"]); // Guests, on the file only
@@ -296,11 +315,13 @@ mod tests {
 
         assert!(me.starts_with("S-1-5-"), "{me}");
         assert_eq!(own, Ok(()));
+        assert!(overwrite && rename && delete, "{overwrite} {rename} {delete}");
+        assert!(started.unwrap().success());
         assert_eq!(broad, Ok(()));
         let err = file_open.unwrap_err();
         assert!(err.starts_with("Tool.exe was not started: the file can be changed"), "{err}");
         let err = folder_open.unwrap_err();
         assert!(err.starts_with("Tool.exe was not started: its folder can be changed"), "{err}");
-        assert!(missing.unwrap_err().contains("could not be read"));
+        assert!(missing.unwrap_err().contains("could not be opened"));
     }
 }

@@ -93,17 +93,26 @@ they break one of these boundaries:
     than the broad built-in ones below, or
   - the owner or permissions cannot be read.
 
-  **What is not protected.** Write access for Everyone, Authenticated Users,
-  Users, INTERACTIVE, app packages and Windows services is accepted. Windows
-  gives Authenticated Users "modify" on every folder created in the root of a
-  data drive, and Game Center's own folder gives Everyone full control (both
-  seen on the test machine), so refusing that would refuse normal installs. In
-  such a folder another account can still overwrite the real exe in place
-  (the owner does not change) or add a DLL next to it, and LaunchPilot does
-  not notice. Folders above the exe's own folder are not checked, nor is the
-  moment between the check and the start. To close this, install into a folder
-  only administrators can write to, or remove the broad write permission from
-  the launcher's folder.
+  The exe is kept open from the check until it is started, so it cannot be
+  overwritten, renamed or deleted in between.
+
+  **What is not protected.** A folder that Everyone, Authenticated Users,
+  Users or INTERACTIVE can write to is **still launched from, and there the
+  check gives no protection**: any account on the PC can overwrite the real
+  exe beforehand (its owner does not change) or add a DLL next to it, and
+  LaunchPilot starts it. This is the normal state of a launcher installed in
+  the root of a data drive: Windows gives Authenticated Users "modify" on
+  folders created there, and Game Center's own folder gives Everyone full
+  control. Both Age of the Ring and Game Center looked like that on the test
+  machine, so the check does not protect either of them there. Refusing such
+  folders would refuse these normal installs. Write access for app packages
+  and Windows services is accepted too.
+
+  Also not covered: folders above the exe's own folder, links (junctions,
+  symbolic links) in the path being pointed elsewhere between the check and
+  the start, other files in the folder, and whether the program is signed. To
+  close the gap yourself, install into a folder only administrators can write
+  to, or remove the broad write permission from the launcher's folder.
 
   **Installs that are refused although they are fine:** files that belong to
   an account of an earlier Windows installation or to another person who
