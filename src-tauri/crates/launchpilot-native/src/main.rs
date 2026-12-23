@@ -1,6 +1,10 @@
 //! LaunchPilot native front end (egui/eframe + AccessKit). Not shipped: see
 //! .research/native-progress.md for status, measurements and gaps.
 //!
+//! `--minimized` (what "Start with Windows" passes): with the tray icon on, no
+//! window is created until the user opens it; with it off, the normal window
+//! opens without taking focus.
+//!
 //! Test/measurement flags (none changes what is read or started):
 //!   --offscreen         window placed far off-screen and not activated (UIA checks)
 //!   --exit-after-ms N   close by itself after N ms
@@ -8,16 +12,25 @@
 //!                       Update/Launch then do nothing. Without a valid N the
 //!                       app exits with code 2; it never falls back to real data
 //!   --metrics FILE      append timing numbers to FILE on exit
-//!   --no-persist        do not read or write native-ui.json (measurement runs)
+//!   --no-persist        do not read or write native-ui.json or settings.json, no
+//!                       tray and no toasts (measurement runs)
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod prefs;
 mod refresh;
+mod shell;
 mod view;
 
 use eframe::egui;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+
+#[cfg(not(windows))]
+compile_error!("the native front end is Windows only");
+
+/// The window exists, or the app runs in the tray without one.
+static STARTUP_DONE: AtomicBool = AtomicBool::new(false);
 
 fn arg(name: &str) -> Option<String> {
     let a: Vec<String> = std::env::args().collect();
@@ -105,6 +118,15 @@ impl eframe::App for NativeApp {
         // Runs before every `ui`, and alone while the window is minimised, so
         // refreshes and timers keep going.
         self.app.tick();
+        let (minimized, focused, close) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.minimized == Some(true), v.focused == Some(true), v.close_requested())
+        });
+        let commands = self.app.window_commands(minimized, focused, close);
+        if !commands.is_empty() {
+            commands.into_iter().for_each(|c| ctx.send_viewport_cmd(c));
+            ctx.request_repaint(); // a Close is only acted on in the next frame
+        }
         ctx.request_repaint_after(self.app.next_wake());
         if self.exit_at.is_some_and(|t| std::time::Instant::now() >= t) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -120,6 +142,7 @@ impl eframe::App for NativeApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.app.remove_tray();
         if let Some(path) = &self.metrics_file {
             let m = &self.app.metrics;
             let line = format!(
@@ -147,28 +170,10 @@ impl eframe::App for NativeApp {
 fn install_crash_logger() {
     std::panic::set_hook(Box::new(|info| {
         launchpilot_core::log_crash(&format!("native: {info}"));
-        launchpilot_core::fatal::show_fatal_error(&launchpilot_core::fatal::panic_message(info.payload()));
+        if !launchpilot_core::fatal::suppress_fatal_box(STARTUP_DONE.load(Ordering::SeqCst), flag("--minimized")) {
+            launchpilot_core::fatal::show_fatal_error(&launchpilot_core::fatal::panic_message(info.payload()));
+        }
     }));
-}
-
-/// One copy at a time: a second launch exits at once. The mutex name differs
-/// from the Tauri app's, so the preview can run next to the installed app.
-/// shortcut: the first copy's window is not brought forward (the Tauri app
-/// does that); add FindWindowW + SetForegroundWindow when this ships.
-#[cfg(windows)]
-fn already_running() -> bool {
-    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
-    use windows_sys::Win32::System::Threading::CreateMutexW;
-    let name: Vec<u16> = "Local\\LaunchPilotNativePreview".encode_utf16().chain(std::iter::once(0)).collect();
-    // SAFETY: NUL-terminated name; the handle is intentionally kept for the
-    // process lifetime (Windows closes it on exit).
-    let h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-    !h.is_null() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS
-}
-
-#[cfg(not(windows))]
-fn already_running() -> bool {
-    false
 }
 
 fn main() {
@@ -183,15 +188,56 @@ fn main() {
             std::process::exit(2);
         }
     };
+    let minimized = flag("--minimized");
+    let wake = Arc::new(shell::Waker::new());
+    let (shell_tx, events) = std::sync::mpsc::channel();
     // Demo/test runs may overlap a real one; only real runs are single-instance.
-    if demo.is_none() && already_running() {
-        return;
+    if demo.is_none() {
+        match shell::claim_instance(minimized) {
+            shell::Instance::First(signal) => signal.forward(shell_tx.clone(), wake.clone()),
+            shell::Instance::Second => return,
+        }
     }
     let exit_after = arg("--exit-after-ms").and_then(|s| s.parse::<u64>().ok());
+    let mut backend = demo.map_or_else(app::Backend::real, demo_backend);
+    backend.persist &= !flag("--no-persist");
+    let real = backend.persist;
+    let prefs = if real { prefs::load() } else { prefs::Prefs::default() };
+    let parts = shell::ShellParts {
+        shell: if real {
+            Box::new(shell::RealShell::new(shell_tx, wake.clone()))
+        } else {
+            Box::new(shell::NoShell)
+        },
+        settings: if real {
+            launchpilot_core::shell::load()
+        } else {
+            Default::default()
+        },
+        events,
+    };
+    let waker = wake.clone();
+    let mut app = app::App::new(backend, prefs, parts, Arc::new(move || waker.wake()));
+    app.metrics.start = Some(t0);
+    // The Tauri app's rule: stay hidden only behind a tray icon that exists.
+    let in_tray = minimized && app.tray_exists();
+    if in_tray {
+        STARTUP_DONE.store(true, Ordering::SeqCst);
+        if !shell::run_without_window(&mut app) {
+            app.remove_tray();
+            return;
+        }
+    }
     let mut vp = egui::ViewportBuilder::default()
         .with_title("LaunchPilot (native preview)")
         .with_inner_size([960.0, 720.0])
         .with_min_inner_size([420.0, 300.0]);
+    if let Ok(icon) = shell::app_icon() {
+        vp = vp.with_icon(icon);
+    }
+    if minimized && !in_tray {
+        vp = vp.with_active(false); // started by Windows, not by the user
+    }
     if flag("--offscreen") {
         vp = vp.with_position([-20000.0, -20000.0]).with_active(false);
     }
@@ -206,11 +252,9 @@ fn main() {
         Box::new(move |cc| {
             // Our own Ctrl +/-/0 steps (100..200 %) replace egui's free zoom.
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
-            let mut backend = demo.map_or_else(app::Backend::real, demo_backend);
-            backend.persist &= !flag("--no-persist");
-            let prefs = if backend.persist { prefs::load() } else { prefs::Prefs::default() };
-            let mut app = app::App::new(backend, prefs, Some(cc.egui_ctx.clone()));
-            app.metrics.start = Some(t0);
+            let _ = wake.ctx.set(cc.egui_ctx.clone());
+            app.window_opened();
+            STARTUP_DONE.store(true, Ordering::SeqCst);
             Ok(Box::new(NativeApp {
                 app,
                 exit_at: exit_after.map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms)),

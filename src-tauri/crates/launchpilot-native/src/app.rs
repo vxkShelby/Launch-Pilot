@@ -3,6 +3,7 @@
 
 use crate::prefs::{self, Prefs, SortMode, Theme, REFRESH_CHOICES, TEXT_STEPS};
 use crate::refresh::{now_ms, Lane, LastGood, Refresher, PROVIDER_TIMEOUT};
+use crate::shell::{Shell, ShellEvent, ShellParts};
 use crate::view::{self, StatusFilter};
 use eframe::egui::{self, Color32, Id, Key, Modifiers, RichText};
 use launchpilot_core::commands::{self as core, ProviderResult};
@@ -11,6 +12,7 @@ use launchpilot_core::logic::{
     status_label, IgnoreVerdict, IgnoredEntry, PendingGame, SnapEntry, Snapshot, StoredSnapshot,
 };
 use launchpilot_core::providers::{Game, UpdateStatus};
+use launchpilot_core::shell::{toast_body, tooltip, Settings};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -61,6 +63,23 @@ impl Backend {
     }
 }
 
+/// What the window's owner (main.rs) should do next; see `take_window_request`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WindowRequest {
+    Show,
+    Hide,
+    Quit,
+}
+
+/// What the user can see of the main window right now.
+#[derive(Clone, Copy, Default, Debug)]
+struct WindowState {
+    /// Exists and is not hidden to the tray (it may be minimised).
+    shown: bool,
+    minimized: bool,
+    focused: bool,
+}
+
 struct RowMsg {
     text: String,
     is_error: bool,
@@ -104,8 +123,24 @@ pub struct App {
     known_pending: HashMap<String, BTreeSet<String>>,
     last_snapshot: Option<StoredSnapshot>,
     snapshot_from_earlier_session: bool,
-    /// Newly found updates of the last pass (P3: toasts).
-    pub fresh_updates: Vec<String>,
+    shell: Box<dyn Shell>,
+    shell_rx: Receiver<ShellEvent>,
+    /// The tray/notify opt-ins (settings.json, shared with the Tauri app).
+    settings: Settings,
+    /// Read when Settings opens; the registry is the source of truth.
+    autostart: bool,
+    /// Why the last background setting could not be changed.
+    shell_error: String,
+    /// Text of the two quiet-hours fields while being edited; prefs change only
+    /// once it is a valid time.
+    quiet_edit: [String; 2],
+    window: WindowState,
+    window_request: Option<WindowRequest>,
+    quitting: bool,
+    /// Names found during quiet hours, toasted at the first check after they end.
+    held_toasts: Vec<String>,
+    /// Pending count the tray tooltip shows.
+    tray_count: Option<usize>,
     row_msgs: HashMap<String, RowMsg>,
     busy_actions: BTreeSet<String>,
     action_tx: Sender<ActionDone>,
@@ -133,18 +168,14 @@ pub struct App {
     load_tx: Sender<Loaded>,
     load_rx: Receiver<Loaded>,
     pub metrics: Metrics,
-    ctx: Option<egui::Context>,
+    /// Called from worker threads when there is something for `tick`.
+    wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl App {
-    pub fn new(backend: Backend, prefs: Prefs, ctx: Option<egui::Context>) -> Self {
-        let wake_ctx = ctx.clone();
-        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            if let Some(c) = &wake_ctx {
-                c.request_repaint();
-            }
-        });
-        let refresher = Refresher::new(backend.fetch.clone(), PROVIDER_TIMEOUT, wake);
+    pub fn new(backend: Backend, prefs: Prefs, shell: ShellParts, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let refresher = Refresher::new(backend.fetch.clone(), PROVIDER_TIMEOUT, wake.clone());
+        let quiet_edit = [prefs.quiet_from.clone(), prefs.quiet_to.clone()];
         let (action_tx, action_rx) = channel();
         let (load_tx, load_rx) = channel();
         let mut app = App {
@@ -166,7 +197,17 @@ impl App {
             known_pending: HashMap::new(),
             last_snapshot: None,
             snapshot_from_earlier_session: false,
-            fresh_updates: Vec::new(),
+            shell: shell.shell,
+            shell_rx: shell.events,
+            settings: shell.settings,
+            autostart: false,
+            shell_error: String::new(),
+            quiet_edit,
+            window: WindowState::default(),
+            window_request: None,
+            quitting: false,
+            held_toasts: Vec::new(),
+            tray_count: None,
             row_msgs: HashMap::new(),
             busy_actions: BTreeSet::new(),
             action_tx,
@@ -189,8 +230,14 @@ impl App {
                 start: Some(Instant::now()),
                 ..Default::default()
             },
-            ctx,
+            wake,
         };
+        if app.settings.tray {
+            if let Err(e) = app.shell.show_tray(true, &tooltip(None)) {
+                launchpilot_core::log_crash(&format!("native: tray: {e}"));
+                app.shell_error = format!("The tray icon could not be created: {e}");
+            }
+        }
         app.refresh(false);
         app
     }
@@ -306,6 +353,15 @@ impl App {
                 self.refresh_at = Some(Instant::now() + Duration::from_secs(5));
             }
         }
+        while let Ok(ev) = self.shell_rx.try_recv() {
+            match ev {
+                ShellEvent::Open => self.window_request = Some(WindowRequest::Show),
+                ShellEvent::Toggle if self.window.shown && !self.window.minimized => self.window_request = Some(WindowRequest::Hide),
+                ShellEvent::Toggle => self.window_request = Some(WindowRequest::Show),
+                ShellEvent::Refresh => self.refresh(false),
+                ShellEvent::Quit => self.window_request = Some(WindowRequest::Quit),
+            }
+        }
         self.row_msgs.retain(|_, m| m.until > Instant::now());
         self.poll_dialogs();
         if self.say_filter_at.is_some_and(|t| Instant::now() >= t) {
@@ -326,6 +382,155 @@ impl App {
                 self.refresh(false);
             }
         }
+        // Also follows Ignore and Restore, not only refreshes.
+        let pending = self.pending_counts().0;
+        if self.first_pass_done && self.tray_count != Some(pending) {
+            self.tray_count = Some(pending);
+            self.shell.set_tooltip(&tooltip(Some(pending as u32)));
+        }
+    }
+
+    // ------------------------------------------------- window, tray, toasts
+    pub fn tray_exists(&self) -> bool {
+        self.shell.tray_exists()
+    }
+
+    /// Removes the tray icon at exit; a leftover icon stays until hovered.
+    pub fn remove_tray(&mut self) {
+        let _ = self.shell.show_tray(false, "");
+    }
+
+    pub fn take_window_request(&mut self) -> Option<WindowRequest> {
+        self.window_request.take()
+    }
+
+    /// Called once per frame with the window's state; returns what to do with it.
+    /// Closing hides to the tray only with the opt-in on AND an icon that exists
+    /// (never hide into a tray that failed to build).
+    pub fn window_commands(&mut self, minimized: bool, focused: bool, close_requested: bool) -> Vec<egui::ViewportCommand> {
+        use egui::ViewportCommand as C;
+        self.window.minimized = minimized;
+        self.window.focused = focused;
+        let mut out = Vec::new();
+        if close_requested && !self.quitting && self.settings.tray && self.shell.tray_exists() {
+            out.push(C::CancelClose);
+            self.window_request = Some(WindowRequest::Hide);
+        }
+        match self.take_window_request() {
+            Some(WindowRequest::Show) => {
+                self.window.shown = true;
+                out.extend([C::Visible(true), C::Minimized(false), C::Focus]);
+            }
+            Some(WindowRequest::Hide) => {
+                self.window.shown = false;
+                out.push(C::Visible(false));
+            }
+            Some(WindowRequest::Quit) => {
+                self.quitting = true;
+                self.remove_tray();
+                out.push(C::Close);
+            }
+            None => {}
+        }
+        out
+    }
+
+    /// The window has just been created.
+    pub fn window_opened(&mut self) {
+        self.window.shown = true;
+    }
+
+    fn quiet_now(&self) -> bool {
+        let clock = |s: &str| logic::parse_clock(s);
+        match (
+            self.prefs.quiet_on,
+            self.shell.local_minutes(),
+            clock(&self.prefs.quiet_from),
+            clock(&self.prefs.quiet_to),
+        ) {
+            (true, Some(now), Some(from), Some(to)) => logic::in_quiet_hours(now, from, to),
+            _ => false,
+        }
+    }
+
+    /// One batched toast for newly found updates (main.ts `sendToasts`): not while
+    /// the user is looking at the window, held back during quiet hours.
+    fn send_toasts(&mut self, fresh: Vec<String>) {
+        let w = self.window;
+        if !self.settings.notify || (w.shown && !w.minimized && w.focused) {
+            self.held_toasts.clear();
+            return;
+        }
+        let mut names = std::mem::take(&mut self.held_toasts);
+        let quiet = self.quiet_now();
+        if !quiet {
+            let still: BTreeSet<&str> = self
+                .ok_results()
+                .flat_map(|(_, r)| &r.games)
+                .filter(|g| g.status == UpdateStatus::UpdateAvailable && !self.is_ignored(&view::game_key(g)))
+                .map(|g| g.name.as_str())
+                .collect();
+            names.retain(|n| still.contains(n.as_str()));
+        }
+        for n in fresh {
+            if !names.contains(&n) {
+                names.push(n);
+            }
+        }
+        if quiet {
+            self.held_toasts = names;
+        } else if !names.is_empty() {
+            if let Err(e) = self.shell.toast(&toast_body(&names)) {
+                self.say(format!("The notification could not be shown: {e}"));
+            }
+        }
+    }
+
+    fn shell_result(&mut self, r: Result<(), String>) {
+        self.shell_error = match r {
+            Ok(()) => String::new(),
+            Err(e) => format!("The setting was not changed: {e}"),
+        };
+        if !self.shell_error.is_empty() {
+            self.say(self.shell_error.clone());
+        }
+    }
+
+    /// Turns the tray opt-in on or off. A failed save undoes only a tray icon
+    /// created by this call.
+    fn set_tray(&mut self, on: bool) -> Result<(), String> {
+        let created = on && !self.shell.tray_exists();
+        if on {
+            let tip = tooltip(self.tray_count.map(|n| n as u32));
+            self.shell
+                .show_tray(true, &tip)
+                .map_err(|e| format!("could not create the tray icon: {e}"))?;
+        }
+        let next = Settings {
+            tray: on,
+            ..self.settings.clone()
+        };
+        if let Err(e) = self.shell.save_settings(&next) {
+            if created {
+                self.remove_tray();
+            }
+            return Err(e);
+        }
+        self.settings = next;
+        if !on {
+            self.remove_tray();
+        }
+        Ok(())
+    }
+
+    fn set_notify(&mut self, on: bool) -> Result<(), String> {
+        let next = Settings {
+            notify: on,
+            ..self.settings.clone()
+        };
+        self.shell.save_settings(&next)?;
+        self.settings = next;
+        Ok(())
     }
 
     /// When the UI must wake up again without input (timeouts, timers, row messages).
@@ -385,7 +590,7 @@ impl App {
 
     fn finish_pass(&mut self, full_pass: bool) {
         self.prune_ignored();
-        // Notification baseline (toasts are P3; the baseline is kept now).
+        // Always diffed, so the baseline stays current with notifications off.
         let mut fresh = Vec::new();
         let ids: Vec<String> = self.ok_results().map(|(id, _)| id.clone()).collect();
         for id in ids {
@@ -406,7 +611,7 @@ impl App {
             self.known_pending.insert(id, next);
             fresh.extend(f);
         }
-        self.fresh_updates = fresh;
+        self.send_toasts(fresh);
         if !full_pass {
             return;
         }
@@ -542,7 +747,7 @@ impl App {
         if !self.busy_actions.insert(key.clone()) {
             return;
         }
-        let (tx, action, ctx) = (self.action_tx.clone(), self.backend.action.clone(), self.ctx.clone());
+        let (tx, action, wake) = (self.action_tx.clone(), self.backend.action.clone(), self.wake.clone());
         let (launcher, id, name, ok_text) = (
             game.launcher.to_string(),
             game.id.clone(),
@@ -576,9 +781,7 @@ impl App {
                 is_error,
                 refresh_later,
             });
-            if let Some(c) = ctx {
-                c.request_repaint();
-            }
+            wake();
         });
     }
 
@@ -740,6 +943,8 @@ impl App {
             let settings = ui.selectable_label(self.settings_open, "Settings");
             if settings.clicked() {
                 self.settings_open = !self.settings_open;
+                self.autostart = self.shell.autostart();
+                self.quiet_edit = [self.prefs.quiet_from.clone(), self.prefs.quiet_to.clone()];
             }
             let (available, updating) = self.pending_counts();
             let games: usize = self.ok_results().map(|(_, r)| r.games.len()).sum();
@@ -839,6 +1044,8 @@ impl App {
             .checkbox(&mut self.prefs.urgent_first, "Launchers with updates or failed checks first")
             .changed();
         ui.separator();
+        dirty |= self.background_ui(ui);
+        ui.separator();
         ui.label("Ignored updates");
         ui.weak("An ignore covers the update that was pending when you clicked it. It ends once the game is seen up to date, updating or on a new build.");
         if self.prefs.ignored.is_empty() {
@@ -866,6 +1073,70 @@ impl App {
         if dirty {
             self.save_prefs();
         }
+    }
+
+    /// Tray, notifications, autostart and quiet hours. True if prefs changed.
+    fn background_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut dirty = false;
+        ui.label("In the background");
+        let (mut tray, mut notify, mut autostart) = (self.settings.tray, self.settings.notify, self.autostart);
+        if ui
+            .checkbox(&mut tray, "Show tray icon and keep running in the tray when closed")
+            .changed()
+        {
+            let r = self.set_tray(tray);
+            self.shell_result(r);
+        }
+        if ui.checkbox(&mut notify, "Notify me when a new update is found").changed() {
+            let r = self.set_notify(notify);
+            self.shell_result(r);
+        }
+        if ui.checkbox(&mut autostart, "Start with Windows (minimized to tray)").changed() {
+            let r = self.shell.set_autostart(autostart);
+            self.autostart = self.shell.autostart();
+            self.shell_result(r);
+        }
+        // Quiet hours only affect notifications: not offered while those are off.
+        ui.add_enabled_ui(self.settings.notify, |ui| {
+            dirty |= ui
+                .checkbox(&mut self.prefs.quiet_on, "Quiet hours: no notifications between these times")
+                .changed();
+            ui.horizontal_wrapped(|ui| {
+                let fields = [("Start", &mut self.prefs.quiet_from), ("End", &mut self.prefs.quiet_to)];
+                for (text, (name, stored)) in self.quiet_edit.iter_mut().zip(fields) {
+                    ui.label(name);
+                    let r = ui.add(egui::TextEdit::singleline(text).desired_width(50.0).char_limit(5));
+                    let enabled = ui.is_enabled();
+                    r.widget_info(|| {
+                        let mut i = egui::WidgetInfo::labeled(
+                            egui::accesskit::Role::TextInput,
+                            enabled,
+                            format!("Quiet hours {}, HH:MM", name.to_lowercase()),
+                        );
+                        i.current_text_value = Some(text.clone());
+                        i
+                    });
+                    if r.changed() && logic::parse_clock(text).is_some() {
+                        *stored = text.clone();
+                        dirty = true;
+                    }
+                }
+            });
+        });
+        if self.quiet_edit.iter().any(|t| logic::parse_clock(t).is_none()) {
+            let text = format!(
+                "Enter times as HH:MM, for example 22:00. Until then {} to {} stays set.",
+                self.prefs.quiet_from, self.prefs.quiet_to
+            );
+            ui.colored_label(error_color(ui), text);
+        }
+        ui.weak(
+            "Notifications appear only while the window is hidden or unfocused. Quiet hours follow this PC's clock; an update found during them is notified at the first check after they end, if it is still pending. With the tray icon off, Start with Windows opens the normal window instead.",
+        );
+        if !self.shell_error.is_empty() {
+            ui.colored_label(error_color(ui), &self.shell_error);
+        }
+        dirty
     }
 
     fn lane_rank(&self, id: &str) -> u8 {
@@ -1275,7 +1546,76 @@ mod ui_tests {
     }
 
     fn harness_with(backend: Backend) -> Harness<'static, App> {
-        let app = App::new(backend, Prefs::default(), None);
+        harness_shell(backend, Prefs::default(), Settings::default()).0
+    }
+
+    /// What the fake desktop saw and how it should behave. Nothing real is
+    /// touched: no tray, no toast, no registry, no settings.json.
+    #[derive(Default)]
+    struct Desk {
+        tray: bool,
+        tooltip: String,
+        toasts: Vec<String>,
+        saved: Vec<Settings>,
+        autostart: bool,
+        minutes: u32,
+        fail_tray: bool,
+        fail_save: bool,
+    }
+
+    struct FakeShell(Arc<Mutex<Desk>>);
+
+    impl Shell for FakeShell {
+        fn show_tray(&mut self, on: bool, tooltip: &str) -> Result<(), String> {
+            let mut d = self.0.lock().unwrap();
+            if on && d.fail_tray {
+                return Err("no taskbar".into());
+            }
+            d.tray = on;
+            d.tooltip = tooltip.into();
+            Ok(())
+        }
+        fn tray_exists(&self) -> bool {
+            self.0.lock().unwrap().tray
+        }
+        fn set_tooltip(&mut self, tooltip: &str) {
+            self.0.lock().unwrap().tooltip = tooltip.into();
+        }
+        fn toast(&mut self, body: &str) -> Result<(), String> {
+            self.0.lock().unwrap().toasts.push(body.into());
+            Ok(())
+        }
+        fn save_settings(&mut self, s: &Settings) -> Result<(), String> {
+            let mut d = self.0.lock().unwrap();
+            if d.fail_save {
+                return Err("disk full".into());
+            }
+            d.saved.push(s.clone());
+            Ok(())
+        }
+        fn autostart(&self) -> bool {
+            self.0.lock().unwrap().autostart
+        }
+        fn set_autostart(&mut self, on: bool) -> Result<(), String> {
+            self.0.lock().unwrap().autostart = on;
+            Ok(())
+        }
+        fn local_minutes(&self) -> Option<u32> {
+            Some(self.0.lock().unwrap().minutes)
+        }
+    }
+
+    type DeskRef = Arc<Mutex<Desk>>;
+
+    fn harness_shell(backend: Backend, prefs: Prefs, settings: Settings) -> (Harness<'static, App>, DeskRef, Sender<ShellEvent>) {
+        let desk = DeskRef::default();
+        let (tx, events) = channel();
+        let shell = ShellParts {
+            shell: Box::new(FakeShell(desk.clone())),
+            settings,
+            events,
+        };
+        let app = App::new(backend, prefs, shell, Arc::new(|| {}));
         // Same order as eframe: logic (tick), then ui.
         let mut h = Harness::new_ui_state(
             |ui, app: &mut App| {
@@ -1293,7 +1633,7 @@ mod ui_tests {
         }
         assert!(h.state().first_pass_done, "fake refresh did not finish");
         h.run();
-        h
+        (h, desk, tx)
     }
 
     /// Steps the UI until `done`, for results that arrive from worker threads.
@@ -1485,6 +1825,190 @@ mod ui_tests {
         h.run();
         assert!(h.state().dialog.is_none());
         assert!(h.get_by_label("Tools").is_focused());
+    }
+
+    const NOTIFY: Settings = Settings { tray: true, notify: true };
+
+    #[test]
+    fn background_settings_have_names_and_change_only_what_was_saved() {
+        let (mut h, desk, _tx) = harness_shell(fake(Arc::default()), Prefs::default(), Settings::default());
+        h.get_by_label("Settings").click();
+        h.run();
+        let tray = "Show tray icon and keep running in the tray when closed";
+        h.get_by_label(tray).click();
+        h.run();
+        assert!(desk.lock().unwrap().tray);
+        assert_eq!(desk.lock().unwrap().saved, [Settings { tray: true, notify: false }]);
+        // The tooltip starts from the real count, not from "unknown".
+        assert_eq!(desk.lock().unwrap().tooltip, "LaunchPilot - 1 update available");
+        h.get_by_label("Start with Windows (minimized to tray)").click();
+        h.run();
+        assert!(desk.lock().unwrap().autostart && h.state().autostart);
+        h.get_by_label(tray).click();
+        h.run();
+        assert!(!desk.lock().unwrap().tray && !h.state().settings.tray);
+        // A failed save leaves no icon behind and says why.
+        desk.lock().unwrap().fail_save = true;
+        h.get_by_label(tray).click();
+        h.run();
+        assert!(!desk.lock().unwrap().tray && !h.state().settings.tray);
+        assert!(h.state().status_line.contains("disk full"));
+        // A tray that cannot be built is not saved as on.
+        desk.lock().unwrap().fail_save = false;
+        desk.lock().unwrap().fail_tray = true;
+        h.get_by_label(tray).click();
+        h.run();
+        assert!(!h.state().settings.tray);
+        assert!(h.state().shell_error.contains("no taskbar"));
+        assert_eq!(desk.lock().unwrap().saved.len(), 2);
+    }
+
+    #[test]
+    fn quiet_hours_need_notifications_and_a_valid_time() {
+        let (mut h, _desk, _tx) = harness_shell(fake(Arc::default()), Prefs::default(), Settings::default());
+        h.get_by_label("Settings").click();
+        h.run();
+        let quiet = "Quiet hours: no notifications between these times";
+        h.get_by_label(quiet).click();
+        h.run();
+        assert!(!h.state().prefs.quiet_on, "disabled while notifications are off");
+        h.get_by_label("Notify me when a new update is found").click();
+        h.run();
+        h.get_by_label(quiet).click();
+        h.run();
+        assert!(h.state().prefs.quiet_on);
+        let field = "Quiet hours start, HH:MM";
+        h.get_by_label(field).focus();
+        h.run();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.run();
+        h.get_by_label(field).type_text("7:1");
+        h.run();
+        h.get_by_label_contains("Enter times as HH:MM");
+        assert_eq!(h.state().prefs.quiet_from, "22:00", "an unfinished time is not stored");
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.run();
+        h.get_by_label(field).type_text("21:30");
+        h.run();
+        assert_eq!(h.state().prefs.quiet_from, "21:30");
+        assert!(h.query_by_label_contains("Enter times as HH:MM").is_none());
+    }
+
+    #[test]
+    fn closing_hides_only_into_a_tray_that_exists_and_quit_really_quits() {
+        use egui::ViewportCommand as C;
+        let (mut h, desk, tx) = harness_shell(fake(Arc::default()), Prefs::default(), NOTIFY);
+        let app = h.state_mut();
+        app.window_opened();
+        assert_eq!(app.window_commands(false, true, false), []);
+        assert_eq!(app.window_commands(false, true, true), [C::CancelClose, C::Visible(false)]);
+        assert!(!app.window.shown);
+        tx.send(ShellEvent::Toggle).unwrap();
+        app.tick();
+        assert_eq!(
+            app.window_commands(false, false, false),
+            [C::Visible(true), C::Minimized(false), C::Focus]
+        );
+        tx.send(ShellEvent::Toggle).unwrap();
+        app.tick();
+        assert_eq!(app.window_commands(false, true, false), [C::Visible(false)]);
+        // The icon could not be created (or is off): closing closes.
+        desk.lock().unwrap().tray = false;
+        assert_eq!(app.window_commands(false, true, true), []);
+        desk.lock().unwrap().tray = true;
+        tx.send(ShellEvent::Quit).unwrap();
+        app.tick();
+        assert_eq!(app.window_commands(false, false, false), [C::Close]);
+        assert!(!desk.lock().unwrap().tray, "no icon left behind");
+        assert_eq!(app.window_commands(false, false, true), [], "Quit is not turned into hide");
+    }
+
+    #[test]
+    fn a_minimized_window_is_opened_by_a_tray_click_not_hidden() {
+        let (mut h, _desk, tx) = harness_shell(fake(Arc::default()), Prefs::default(), NOTIFY);
+        let app = h.state_mut();
+        app.window_opened();
+        app.window_commands(true, false, false);
+        tx.send(ShellEvent::Toggle).unwrap();
+        app.tick();
+        assert_eq!(app.take_window_request(), Some(WindowRequest::Show));
+    }
+
+    /// Harness whose window is hidden in the tray, with notifications on.
+    fn hidden(games: &Games, prefs: Prefs, settings: Settings) -> (Harness<'static, App>, DeskRef) {
+        let (h, desk, _tx) = harness_shell(changing(games.clone()), prefs, settings);
+        (h, desk)
+    }
+
+    #[test]
+    fn a_toast_names_only_updates_new_since_the_first_check() {
+        use UpdateStatus::*;
+        let games: Games = Arc::new(Mutex::new(vec![("A", UpdateAvailable), ("B", UpToDate)]));
+        let (mut h, desk) = hidden(&games, Prefs::default(), NOTIFY);
+        assert!(desk.lock().unwrap().toasts.is_empty(), "starting the app never notifies");
+        games.lock().unwrap()[1].1 = UpdateAvailable;
+        refresh_and_wait(&mut h);
+        refresh_and_wait(&mut h);
+        assert_eq!(desk.lock().unwrap().toasts, ["B: update available"], "once, not on every refresh");
+        assert_eq!(desk.lock().unwrap().tooltip, "LaunchPilot - 2 updates available");
+    }
+
+    #[test]
+    fn no_toast_while_looking_at_the_window_or_with_notifications_off() {
+        use UpdateStatus::*;
+        for (settings, minimized, focused, expected) in [
+            (NOTIFY, false, true, 0),
+            (NOTIFY, false, false, 1),
+            (NOTIFY, true, true, 1),
+            (Settings { tray: true, notify: false }, false, false, 0),
+        ] {
+            let games: Games = Arc::new(Mutex::new(vec![("A", UpToDate)]));
+            let (mut h, desk) = hidden(&games, Prefs::default(), settings);
+            h.state_mut().window_opened();
+            h.state_mut().window_commands(minimized, focused, false);
+            games.lock().unwrap()[0].1 = UpdateAvailable;
+            refresh_and_wait(&mut h);
+            assert_eq!(
+                desk.lock().unwrap().toasts.len(),
+                expected,
+                "minimized {minimized}, focused {focused}"
+            );
+        }
+    }
+
+    #[test]
+    fn quiet_hours_hold_toasts_until_they_end_and_drop_what_is_no_longer_pending() {
+        use UpdateStatus::*;
+        let games: Games = Arc::new(Mutex::new(vec![("A", UpToDate), ("B", UpToDate)]));
+        let (mut h, desk) = hidden(
+            &games,
+            Prefs {
+                quiet_on: true,
+                ..Default::default()
+            },
+            NOTIFY,
+        );
+        desk.lock().unwrap().minutes = 23 * 60; // inside 22:00 to 08:00
+        *games.lock().unwrap() = vec![("A", UpdateAvailable), ("B", UpdateAvailable)];
+        refresh_and_wait(&mut h);
+        assert!(desk.lock().unwrap().toasts.is_empty());
+        games.lock().unwrap()[0].1 = UpToDate; // A was updated during the night
+        desk.lock().unwrap().minutes = 8 * 60;
+        refresh_and_wait(&mut h);
+        assert_eq!(desk.lock().unwrap().toasts, ["B: update available"]);
+        refresh_and_wait(&mut h);
+        assert_eq!(desk.lock().unwrap().toasts.len(), 1);
+    }
+
+    #[test]
+    fn tray_refresh_starts_a_pass_and_never_an_action() {
+        let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (mut h, _desk, tx) = harness_shell(fake(calls.clone()), Prefs::default(), NOTIFY);
+        let before = h.state().last_pass_started;
+        tx.send(ShellEvent::Refresh).unwrap();
+        until(&mut h, "the tray refresh", |a| a.last_pass_started != before && !a.refresher.busy());
+        assert_eq!(h.state().window_request, None, "the window stays as it is");
+        assert!(calls.lock().unwrap().is_empty());
     }
 
     #[test]

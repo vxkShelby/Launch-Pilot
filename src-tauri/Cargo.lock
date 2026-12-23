@@ -2701,6 +2701,8 @@ dependencies = [
  "launchpilot-core",
  "serde",
  "serde_json",
+ "tauri-winrt-notification",
+ "tray-icon",
  "windows-sys 0.61.2",
 ]
 

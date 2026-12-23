@@ -58,13 +58,11 @@ impl App {
             Dialog::Leftovers(None),
             "Leftovers opened. Looking through your Steam library folders.",
         );
-        let (tx, ctx) = (self.load_tx.clone(), self.ctx.clone());
+        let (tx, wake) = (self.load_tx.clone(), self.wake.clone());
         // Walks folders on disk: only when the dialog opens, never on the timer.
         std::thread::spawn(move || {
             let _ = tx.send(Loaded::Leftovers(launchpilot_core::leftovers::find()));
-            if let Some(c) = ctx {
-                c.request_repaint();
-            }
+            wake();
         });
     }
 
@@ -80,12 +78,10 @@ impl App {
                 bytes: g.size_bytes,
             })
             .collect();
-        let (tx, ctx) = (self.load_tx.clone(), self.ctx.clone());
+        let (tx, wake) = (self.load_tx.clone(), self.wake.clone());
         std::thread::spawn(move || {
             let _ = tx.send(Loaded::Disk(core::update_space(&items)));
-            if let Some(c) = ctx {
-                c.request_repaint();
-            }
+            wake();
         });
     }
 

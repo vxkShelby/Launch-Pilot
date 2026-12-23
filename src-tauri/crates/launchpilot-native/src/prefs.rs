@@ -4,7 +4,7 @@
 //! the WebView2 profile and is NOT migrated (UNVERIFIED whether it could be
 //! read without WebView2; not attempted).
 
-use launchpilot_core::logic::{IgnoredEntry, StoredSnapshot};
+use launchpilot_core::logic::{parse_clock, IgnoredEntry, StoredSnapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -59,7 +59,8 @@ pub struct Prefs {
     /// key `launcher:gameId`.
     pub ignored: BTreeMap<String, IgnoredEntry>,
     pub last_seen: Option<StoredSnapshot>,
-    /// Quiet hours "HH:MM" (toasts held while inside); empty = off.
+    /// Quiet hours: toasts are held from `quiet_from` until `quiet_to` ("HH:MM").
+    pub quiet_on: bool,
     pub quiet_from: String,
     pub quiet_to: String,
 }
@@ -76,8 +77,9 @@ impl Default for Prefs {
             lane_order: Vec::new(),
             ignored: BTreeMap::new(),
             last_seen: None,
-            quiet_from: String::new(),
-            quiet_to: String::new(),
+            quiet_on: false,
+            quiet_from: "22:00".into(),
+            quiet_to: "08:00".into(),
         }
     }
 }
@@ -88,6 +90,11 @@ impl Prefs {
         self.text_pct = self.text_pct.clamp(100, 200);
         if !REFRESH_CHOICES.contains(&self.refresh_minutes) {
             self.refresh_minutes = 30;
+        }
+        // An unreadable time turns quiet hours off, as in the web app.
+        if parse_clock(&self.quiet_from).is_none() || parse_clock(&self.quiet_to).is_none() {
+            let d = Prefs::default();
+            (self.quiet_on, self.quiet_from, self.quiet_to) = (d.quiet_on, d.quiet_from, d.quiet_to);
         }
         self
     }
@@ -119,6 +126,9 @@ mod tests {
         let p: Prefs = serde_json::from_str(r#"{"text_pct": 900, "refresh_minutes": 7, "theme": "dark"}"#).unwrap();
         let p = p.sanitized();
         assert_eq!((p.text_pct, p.refresh_minutes, p.theme), (200, 30, Theme::Dark));
+        let q: Prefs = serde_json::from_str(r#"{"quiet_on": true, "quiet_from": "25:00", "quiet_to": "07:00"}"#).unwrap();
+        let q = q.sanitized();
+        assert_eq!((q.quiet_on, q.quiet_from.as_str(), q.quiet_to.as_str()), (false, "22:00", "08:00"));
         let round: Prefs = serde_json::from_str(&serde_json::to_string(&Prefs::default()).unwrap()).unwrap();
         assert_eq!(round, Prefs::default());
     }
