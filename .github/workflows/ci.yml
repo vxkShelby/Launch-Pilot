@@ -59,11 +59,23 @@ jobs:
         run: npm test
 
       - name: Rust tests
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -p launchpilot -p launchpilot-core
 
       # cargo fmt --check is not run: the tree is not rustfmt-clean today
       # (checked locally before this workflow was added). Add it after a
       # one-time `cargo fmt` commit.
+
+  # The egui front end (not shipped). Its own job, so its extra packages are
+  # never built next to the app and never in release.yml, which holds the key.
+  native:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Rust tests (native front end)
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -p launchpilot-native
 
   # RustSec advisories and duplicate-crate report for the Windows dependency
   # graph (deny.toml). Separate job: the action is a Docker container action,

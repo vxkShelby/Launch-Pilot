@@ -1,4 +1,4 @@
-//! Concurrent per-launcher refresh with a generation counter and a
+//! Concurrent per-launcher refresh with numbered requests and a
 //! per-provider timeout: the native port of `loadGames` / `fetchLauncher` /
 //! `retryLane` in src/main.ts. No UI code here, so it is unit-tested.
 //!
@@ -6,6 +6,10 @@
 //! task per launcher the same way). A provider that hangs past the timeout is
 //! reported as failed; its thread keeps running until the provider returns,
 //! and its late answer is dropped (same as the web UI's `withTimeout`).
+//!
+//! A panicking provider ends the process: the release profile is
+//! `panic = "abort"`, so there is nothing to catch (review r7 M8); the panic
+//! hook in main.rs logs it and shows the fatal-error box.
 
 use launchpilot_core::commands::ProviderResult;
 use std::collections::HashMap;
@@ -85,9 +89,10 @@ impl Lane {
 type Fetch = Arc<dyn Fn(&str) -> Option<ProviderResult> + Send + Sync>;
 
 struct Answer {
-    gen: u64,
+    /// Number of the request this answers.
+    req: u64,
     id: String,
-    /// Err = the worker thread panicked.
+    /// Err = the worker thread could not be started.
     result: Result<Option<ProviderResult>, String>,
 }
 
@@ -102,11 +107,14 @@ pub struct Polled {
 }
 
 pub struct Refresher {
-    pub gen: u64,
+    last_req: u64,
     running: bool,
     retrying: bool,
     queued: bool,
-    waiting: HashMap<String, Instant>,
+    /// Launcher id -> (asked at, request number). Every read gets its own
+    /// number, so a timed-out read that returns during a later retry is not
+    /// taken for the retry's answer.
+    waiting: HashMap<String, (Instant, u64)>,
     pub settled: usize,
     pub total: usize,
     tx: Sender<Answer>,
@@ -121,7 +129,7 @@ impl Refresher {
     pub fn new(fetch: Fetch, timeout: Duration, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (tx, rx) = channel();
         Refresher {
-            gen: 0,
+            last_req: 0,
             running: false,
             retrying: false,
             queued: false,
@@ -140,50 +148,49 @@ impl Refresher {
         self.running
     }
 
-    fn spawn(&self, id: &str) {
-        let (tx, fetch, wake, gen, id, failed_id) = (
+    /// A pass or a retry is in flight: `start_pass` would only queue.
+    pub fn busy(&self) -> bool {
+        self.running || self.retrying
+    }
+
+    fn spawn(&mut self, id: &str) {
+        self.last_req += 1;
+        let req = self.last_req;
+        self.waiting.insert(id.to_string(), (Instant::now(), req));
+        let (tx, fetch, wake, id, failed_id) = (
             self.tx.clone(),
             self.fetch.clone(),
             self.wake.clone(),
-            self.gen,
             id.to_string(),
             id.to_string(),
         );
         let spawned = std::thread::Builder::new().name(format!("provider-{id}")).spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fetch(&id))).map_err(|p| {
-                p.downcast_ref::<&str>()
-                    .map(|s| s.to_string())
-                    .or_else(|| p.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| "provider check failed".into())
-            });
-            let _ = tx.send(Answer { gen, id, result });
+            let result = Ok(fetch(&id));
+            let _ = tx.send(Answer { req, id, result });
             wake();
         });
         if let Err(e) = spawned {
             // Reported through the normal path so the lane does not stay "Checking…".
             let _ = self.tx.send(Answer {
-                gen: self.gen,
+                req,
                 id: failed_id,
                 result: Err(format!("could not start a worker thread: {e}")),
             });
         }
     }
 
-    /// Starts a pass over `ids`, or queues one trailing pass if one is running.
+    /// Starts a pass over `ids`, or queues one trailing pass while `busy`.
     pub fn start_pass(&mut self, ids: &[String]) {
-        if self.running || self.retrying {
+        if self.busy() {
             self.queued = true;
             return;
         }
         self.queued = false;
-        self.gen += 1;
         self.running = true;
         self.waiting.clear();
         self.settled = 0;
         self.total = ids.len();
-        let now = Instant::now();
         for id in ids {
-            self.waiting.insert(id.clone(), now);
             self.spawn(id);
         }
     }
@@ -195,7 +202,6 @@ impl Refresher {
             return false;
         }
         self.retrying = true;
-        self.waiting.insert(id.to_string(), Instant::now());
         self.spawn(id);
         true
     }
@@ -205,14 +211,15 @@ impl Refresher {
         std::mem::take(&mut self.queued)
     }
 
-    /// Drains answers and timeouts. Late answers (older generation, or a lane
-    /// that already timed out) are dropped.
+    /// Drains answers and timeouts. An answer to anything but the lane's current
+    /// request (an older pass, a read that already timed out) is dropped.
     pub fn poll(&mut self) -> Polled {
         let mut out = Polled::default();
         while let Ok(a) = self.rx.try_recv() {
-            if a.gen != self.gen || self.waiting.remove(&a.id).is_none() {
+            if self.waiting.get(&a.id).is_none_or(|(_, req)| *req != a.req) {
                 continue;
             }
+            self.waiting.remove(&a.id);
             self.settled += 1;
             let lane = match a.result {
                 Ok(None) => Lane::Absent,
@@ -243,7 +250,7 @@ impl Refresher {
         let expired: Vec<String> = self
             .waiting
             .iter()
-            .filter(|(_, t)| t.elapsed() >= self.timeout)
+            .filter(|(_, (t, _))| t.elapsed() >= self.timeout)
             .map(|(id, _)| id.clone())
             .collect();
         for id in expired {
@@ -276,7 +283,7 @@ impl Refresher {
 
     /// Time until the next timeout check is due (for repaint scheduling).
     pub fn next_deadline(&self) -> Option<Duration> {
-        self.waiting.values().map(|t| self.timeout.saturating_sub(t.elapsed())).min()
+        self.waiting.values().map(|(t, _)| self.timeout.saturating_sub(t.elapsed())).min()
     }
 }
 
@@ -316,17 +323,15 @@ mod tests {
         let fetch: Fetch = Arc::new(|id: &str| match id {
             "a" => Some(result("a", None)),
             "b" => Some(result("b", Some("config locked"))),
-            "p" => panic!("boom"),
             _ => None,
         });
         let mut r = Refresher::new(fetch, Duration::from_secs(5), Arc::new(|| {}));
-        r.start_pass(&["a".into(), "b".into(), "c".into(), "p".into()]);
+        r.start_pass(&["a".into(), "b".into(), "c".into()]);
         let lanes = wait_for(&mut r, |p| p.pass_done);
         let get = |id: &str| lanes.iter().find(|(i, _)| i == id).map(|(_, l)| l.clone()).unwrap();
         assert!(matches!(get("a"), Lane::Ok { .. }));
         assert!(matches!(get("b"), Lane::Error { ref message, .. } if message == "config locked"));
         assert!(matches!(get("c"), Lane::Absent));
-        assert!(matches!(get("p"), Lane::Error { ref message, .. } if message == "boom"));
         assert!(!r.running());
     }
 
@@ -349,28 +354,30 @@ mod tests {
 
     #[test]
     fn a_refresh_during_a_pass_queues_exactly_one_more() {
-        let fetch: Fetch = Arc::new(|_: &str| {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let fetch: Fetch = Arc::new(move |_: &str| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(30));
             None
         });
         let mut r = Refresher::new(fetch, Duration::from_secs(5), Arc::new(|| {}));
         r.start_pass(&["a".into()]);
-        let gen = r.gen;
         r.start_pass(&["a".into()]);
         r.start_pass(&["a".into()]);
-        assert_eq!(r.gen, gen, "no second concurrent pass");
         wait_for(&mut r, |p| p.pass_done);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "no second concurrent pass");
         assert!(r.take_queued());
         assert!(!r.take_queued());
     }
 
     #[test]
-    fn an_older_generation_answer_never_overwrites_a_newer_pass() {
+    fn an_older_request_answer_never_overwrites_a_newer_pass() {
         let fetch: Fetch = Arc::new(|_: &str| Some(result("a", None)));
         let mut r = Refresher::new(fetch, Duration::from_secs(5), Arc::new(|| {}));
-        // Simulate an answer from generation 0 arriving during generation 1.
+        // Simulate an answer to request 0 arriving during request 1.
         r.tx.send(Answer {
-            gen: 0,
+            req: 0,
             id: "a".into(),
             result: Ok(None),
         })
@@ -379,6 +386,38 @@ mod tests {
         let lanes = wait_for(&mut r, |p| p.pass_done);
         assert_eq!(lanes.len(), 1);
         assert!(matches!(lanes[0].1, Lane::Ok { .. }));
+    }
+
+    /// Review r7 M3: read 1 hangs and times out, the user retries, then read 1
+    /// returns. Only the retry's own answer may fill the lane.
+    #[test]
+    fn a_timed_out_reads_late_answer_is_not_taken_for_the_retry() {
+        let (release, gate) = channel::<Option<&'static str>>();
+        let gate = std::sync::Mutex::new(gate);
+        // Each read takes the next released answer; the mutex keeps them in order.
+        let fetch: Fetch = Arc::new(move |_: &str| Some(result("a", gate.lock().unwrap().recv().unwrap())));
+        let mut r = Refresher::new(fetch, Duration::from_millis(400), Arc::new(|| {}));
+        r.start_pass(&["a".into()]);
+        wait_for(&mut r, |p| p.pass_done);
+        assert!(r.retry("a"));
+        release.send(Some("stale read")).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(r.poll().lanes.is_empty(), "the first read's answer must be dropped");
+        assert!(r.busy(), "still waiting for the retry");
+        release.send(None).unwrap();
+        let lanes = wait_for(&mut r, |p| p.retry_done);
+        assert!(matches!(lanes[..], [(_, Lane::Ok { .. })]), "{lanes:?}");
+    }
+
+    #[test]
+    fn a_pass_requested_during_a_retry_is_queued() {
+        let fetch: Fetch = Arc::new(|_: &str| None);
+        let mut r = Refresher::new(fetch, Duration::from_secs(5), Arc::new(|| {}));
+        assert!(r.retry("a"));
+        assert!(r.busy() && !r.running());
+        r.start_pass(&["a".into()]);
+        wait_for(&mut r, |p| p.retry_done);
+        assert!(r.take_queued());
     }
 
     #[test]

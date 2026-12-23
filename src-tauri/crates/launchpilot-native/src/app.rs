@@ -23,6 +23,12 @@ use dialogs::{Dialog, Loaded};
 const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
 /// Speak a changed filter once typing pauses (main.ts `sayFilter`).
 const FILTER_SAY_DELAY: Duration = Duration::from_millis(500);
+/// Secondary text per theme. egui's default (text colour at 60 % alpha) is
+/// under 3:1; these are at least 4.5:1 on the panel (WCAG 1.4.3, tested below).
+const WEAK_TEXT: [(egui::Theme, Color32); 2] = [
+    (egui::Theme::Dark, Color32::from_gray(165)),
+    (egui::Theme::Light, Color32::from_gray(85)),
+];
 
 pub type Fetch = Arc<dyn Fn(&str) -> Option<ProviderResult> + Send + Sync>;
 pub type Action = Arc<dyn Fn(&str, &str, bool) -> Result<(), String> + Send + Sync>;
@@ -106,6 +112,8 @@ pub struct App {
     action_rx: Receiver<ActionDone>,
     refresh_at: Option<Instant>,
     user_started: bool,
+    /// The queued trailing pass was asked for by the user.
+    queued_by_user: bool,
     pending_before: usize,
     /// Focus stops of the last frame (lane headers and rows), in screen order.
     stops: Vec<Id>,
@@ -118,6 +126,10 @@ pub struct App {
     say_filter_at: Option<Instant>,
     focus_search: bool,
     dialog: Option<Dialog>,
+    /// Move focus into the Tools window that just opened.
+    dialog_focus: bool,
+    /// The Tools button, which gets focus back when a Tools window closes.
+    tools_id: Option<Id>,
     load_tx: Sender<Loaded>,
     load_rx: Receiver<Loaded>,
     pub metrics: Metrics,
@@ -161,6 +173,7 @@ impl App {
             action_rx,
             refresh_at: None,
             user_started: false,
+            queued_by_user: false,
             pending_before: 0,
             stops: Vec::new(),
             list_ids: HashMap::new(),
@@ -168,6 +181,8 @@ impl App {
             say_filter_at: None,
             focus_search: false,
             dialog: None,
+            dialog_focus: false,
+            tools_id: None,
             load_tx,
             load_rx,
             metrics: Metrics {
@@ -180,12 +195,22 @@ impl App {
         app
     }
 
+    /// Puts `text` in the polite live region. The same text twice in a row still
+    /// has to change the node, or a screen reader stays silent the second time.
+    fn say(&mut self, text: impl Into<String>) {
+        let mut text = text.into();
+        if self.status_line == text {
+            text.push('\u{a0}');
+        }
+        self.status_line = text;
+    }
+
     fn save_prefs(&mut self) {
         if !self.backend.persist {
             return;
         }
         if let Err(e) = prefs::save(&self.prefs) {
-            self.status_line = format!("Settings could not be saved: {e}");
+            self.say(format!("Settings could not be saved: {e}"));
         }
     }
 
@@ -200,8 +225,9 @@ impl App {
 
     // ------------------------------------------------------------ refresh
     pub fn refresh(&mut self, user_started: bool) {
-        if self.refresher.running() {
+        if self.refresher.busy() {
             self.refresher.start_pass(&[]); // queues one trailing pass
+            self.queued_by_user |= user_started;
             return;
         }
         self.ids = (self.backend.ids)();
@@ -211,7 +237,7 @@ impl App {
         self.user_started = user_started;
         self.pending_before = self.pending_counts().0;
         if user_started {
-            self.status_line = "Refreshing launchers…".into();
+            self.say("Refreshing launchers…");
         }
         self.last_pass_started = Some(Instant::now());
         self.refresher.start_pass(&self.ids);
@@ -227,21 +253,24 @@ impl App {
 
     fn set_lane(&mut self, id: String, lane: Lane) {
         let prev = self.lanes.get(&id);
+        let retried = matches!(prev, Some(Lane::Error { retrying: true, .. }));
+        let same = matches!((prev, &lane), (Some(Lane::Error { message: a, .. }), Lane::Error { message: b, .. }) if a == b);
         let lane = lane.inherit_last(prev);
-        // Speak a failed check once, not on every refresh that still fails.
-        if let Lane::Error {
-            message, retrying: false, ..
-        } = &lane
-        {
-            let same = matches!(prev, Some(Lane::Error { message: m, .. }) if m == message);
-            if !same {
-                self.status_line = format!("{}: check failed: {message}", self.label(&id));
-            }
+        let name = self.label(&id);
+        match &lane {
+            // A retry always gets a spoken result; a refresh speaks a failed check
+            // once, not every time it still fails.
+            Lane::Error { message, .. } if retried && same => self.say(format!("{name}: check failed again: {message}")),
+            Lane::Error { message, .. } if !same => self.say(format!("{name}: check failed: {message}")),
+            Lane::Ok { .. } if retried => self.say(format!("{name}: check worked.")),
+            Lane::Absent if retried => self.say(format!("{name}: not found on this PC any more.")),
+            _ => {}
         }
         self.lanes.insert(id, lane);
     }
 
-    /// Poll workers, timers and action results. Called every frame (also while hidden).
+    /// Poll workers, timers and action results. Called once per frame, also while
+    /// the window is hidden or minimised (no `ui` call then).
     pub fn tick(&mut self) {
         let polled = self.refresher.poll();
         for (id, lane) in polled.lanes {
@@ -250,13 +279,15 @@ impl App {
         if polled.pass_done || polled.retry_done {
             self.finish_pass(polled.pass_done);
         }
-        if polled.pass_done && self.refresher.take_queued() {
-            self.refresh(false);
+        // A refresh asked for during a retry is queued too (review r7 M1).
+        if (polled.pass_done || polled.retry_done) && self.refresher.take_queued() {
+            let by_user = std::mem::take(&mut self.queued_by_user);
+            self.refresh(by_user);
         }
         while let Ok(done) = self.action_rx.try_recv() {
             self.busy_actions.remove(&done.key);
             // Spoken once through the live status line, as the web app's showRowMsg → announce().
-            self.status_line = done.text.clone();
+            self.say(done.text.clone());
             self.row_msgs.insert(
                 done.key,
                 RowMsg {
@@ -279,13 +310,17 @@ impl App {
         self.poll_dialogs();
         if self.say_filter_at.is_some_and(|t| Instant::now() >= t) {
             self.say_filter_at = None;
-            self.status_line = logic::filter_announcement(self.filter_result.0, self.filtering(), &self.filter_result.1);
+            self.say(logic::filter_announcement(
+                self.filter_result.0,
+                self.filtering(),
+                &self.filter_result.1,
+            ));
         }
         if self.refresh_at.is_some_and(|t| Instant::now() >= t) {
             self.refresh_at = None;
             self.refresh(false);
         }
-        if self.prefs.refresh_minutes > 0 && !self.refresher.running() {
+        if self.prefs.refresh_minutes > 0 && !self.refresher.busy() {
             let due = Duration::from_secs(u64::from(self.prefs.refresh_minutes) * 60);
             if self.last_pass_started.is_some_and(|t| t.elapsed() >= due) {
                 self.refresh(false);
@@ -389,7 +424,7 @@ impl App {
             .sum::<usize>();
         let label = pending_label(available, updating);
         if self.user_started {
-            self.status_line = format!(
+            self.say(format!(
                 "Refresh finished. {}, {}.{}",
                 plural(games, "game"),
                 if label.is_empty() { "no updates" } else { &label },
@@ -398,13 +433,13 @@ impl App {
                 } else {
                     format!(" Changed: {changed}.")
                 }
-            );
+            ));
         } else if !changed.is_empty() || available != self.pending_before {
-            self.status_line = if changed.is_empty() {
+            self.say(if changed.is_empty() {
                 format!("{}.", if label.is_empty() { "No updates".into() } else { label })
             } else {
                 format!("Changed: {changed}.")
-            };
+            });
         }
         self.user_started = false;
     }
@@ -518,9 +553,7 @@ impl App {
         // unanswered UAC prompt) is reported after ACTION_TIMEOUT by a watchdog.
         let (done_tx, done_rx) = channel::<Result<(), String>>();
         std::thread::spawn(move || {
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| action(&launcher, &id, update)))
-                .unwrap_or_else(|_| Err("internal error".into()));
-            let _ = done_tx.send(r);
+            let _ = done_tx.send(action(&launcher, &id, update));
         });
         std::thread::spawn(move || {
             let (text, is_error, refresh_later) = match done_rx.recv_timeout(ACTION_TIMEOUT) {
@@ -556,6 +589,11 @@ impl App {
             Theme::Dark => egui::ThemePreference::Dark,
             Theme::Light => egui::ThemePreference::Light,
         });
+        for (theme, color) in WEAK_TEXT {
+            if ctx.style_of(theme).visuals.weak_text_color != Some(color) {
+                ctx.style_mut_of(theme, |s| s.visuals.weak_text_color = Some(color));
+            }
+        }
         let z = self.prefs.text_pct as f32 / 100.0;
         if (ctx.zoom_factor() - z).abs() > f32::EPSILON {
             ctx.set_zoom_factor(z);
@@ -627,7 +665,6 @@ impl App {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let t0 = Instant::now();
         let ctx = ui.ctx().clone();
-        self.tick();
         self.apply_look(&ctx);
         self.handle_keys(&ctx);
         let compact = self.prefs.compact;
@@ -663,7 +700,6 @@ impl App {
         if m.first_frame_ms.is_none() {
             m.first_frame_ms = m.start.map(|s| s.elapsed().as_millis());
         }
-        ctx.request_repaint_after(self.next_wake());
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
@@ -698,7 +734,7 @@ impl App {
                     &view::format_time_ms(now_ms(), now_ms()),
                 );
                 ui.ctx().copy_text(report);
-                self.status_line = "Report copied to the clipboard.".into();
+                self.say("Report copied to the clipboard.");
             }
             self.tools_menu(ui);
             let settings = ui.selectable_label(self.settings_open, "Settings");
@@ -768,7 +804,8 @@ impl App {
                 }
             });
         }
-        // Polite live region: AccessKit raises UIA LiveRegionChanged for it.
+        // Polite live region. That accesskit_windows raises UIA LiveRegionChanged
+        // for it is from its source, not observed with a screen reader.
         let status = ui.label(if self.status_line.is_empty() { " " } else { &self.status_line });
         ui.ctx()
             .accesskit_node_builder(status.id, |n| n.set_live(egui::accesskit::Live::Polite));
@@ -925,7 +962,7 @@ impl App {
                     }
                     Lane::Error { message, retrying, last: None, .. } => {
                         ui.colored_label(error_color(ui), format!("Check failed: {message}"));
-                        let b = retry_button(ui, *retrying, &name);
+                        let b = retry_button(ui, *retrying, id, &name);
                         list_ids.insert(b.id, at);
                         if b.clicked() {
                             self.retry(id);
@@ -939,7 +976,7 @@ impl App {
                         error_color(ui),
                         format!("Check failed: {message}. Showing the list from the last check that worked; statuses may be out of date and are left out of Update and Ignore."),
                     );
-                    let b = retry_button(ui, retrying, &name);
+                    let b = retry_button(ui, retrying, id, &name);
                     list_ids.insert(b.id, at);
                     if b.clicked() {
                         self.retry(id);
@@ -1000,7 +1037,15 @@ impl App {
         let key = view::game_key(g);
         let at = stops.len();
         let mut buttons: Vec<Id> = Vec::new();
-        ui.horizontal_wrapped(|ui| {
+        // egui keeps focus by widget id, and automatic ids are positional. Without
+        // fixed ids, a refresh that adds or removes a row or a button would leave
+        // focus on another game's Update or Launch (review r7 M2). So each row has
+        // its own explicit id (`push_id` is not enough: it still mixes in the
+        // position), and every optional widget below uses up one id when absent.
+        let row_scope = egui::UiBuilder::new()
+            .scope_id(Id::unique(("row", &key)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true));
+        ui.scope_builder(row_scope, |ui| {
             status_chip(ui, g);
             // The row's focus stop (j/k); its accessible name summarises the row.
             let row = ui.add(egui::Button::selectable(false, RichText::new(&g.name).strong()).frame(false));
@@ -1010,11 +1055,16 @@ impl App {
                 row.scroll_to_me(None);
             }
             stops.push(row.id);
+            // `extend`: a label that breaks across lines would use more than one id.
             if ignored {
-                ui.weak("Ignored").on_hover_text("Left out of the counts, notifications and Update all");
+                ui.add(egui::Label::new(RichText::new("Ignored").weak()).extend()).on_hover_text("Left out of the counts and notifications");
+            } else {
+                ui.skip_ahead_auto_ids(1);
             }
             if let Some(s) = view::size_text(g) {
-                ui.weak(s);
+                ui.add(egui::Label::new(RichText::new(s).weak()).extend());
+            } else {
+                ui.skip_ahead_auto_ids(1);
             }
             let busy = self.busy_actions.contains(&key);
             if !ignored && !stale && g.status == UpdateStatus::UpdateAvailable && r.can_update {
@@ -1026,16 +1076,20 @@ impl App {
                 if b.clicked() {
                     self.run_action(g, launcher_name, true);
                 }
+            } else {
+                ui.skip_ahead_auto_ids(1);
             }
             if !ignored && !stale && g.status == UpdateStatus::UpdateAvailable {
-                let b = ui.button("Ignore").on_hover_text("Leave this update out of the counts, notifications and Update all. It ends when the game is next seen up to date or on a new build.");
+                let b = ui.button("Ignore").on_hover_text("Leave this update out of the counts and notifications. It ends when the game is next seen up to date or on a new build.");
                 b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, format!("Ignore this update of {}", g.name)));
                 buttons.push(b.id);
                 if b.clicked() {
                     self.prefs.ignored.insert(key.clone(), IgnoredEntry { label: format!("{} ({launcher_name})", g.name), build: g.installed_build.clone() });
-                    self.status_line = format!("Ignoring this update of \"{}\". Restore it in the lane or in Settings.", g.name);
+                    self.say(format!("Ignoring this update of \"{}\". Restore it in the lane or in Settings.", g.name));
                     self.save_prefs();
                 }
+            } else {
+                ui.skip_ahead_auto_ids(1);
             }
             if ignored {
                 let b = ui.button("Restore");
@@ -1045,6 +1099,8 @@ impl App {
                     self.prefs.ignored.remove(&key);
                     self.save_prefs();
                 }
+            } else {
+                ui.skip_ahead_auto_ids(1);
             }
             if r.can_launch {
                 let b = ui.add_enabled(!busy, egui::Button::new("Launch"));
@@ -1105,24 +1161,31 @@ fn refresh_label(m: u32) -> String {
 }
 
 fn error_color(ui: &egui::Ui) -> Color32 {
-    if ui.visuals().dark_mode {
+    error_text(ui.visuals().dark_mode)
+}
+
+fn error_text(dark: bool) -> Color32 {
+    if dark {
         Color32::from_rgb(255, 140, 130)
     } else {
         Color32::from_rgb(170, 20, 20)
     }
 }
 
-fn retry_button(ui: &mut egui::Ui, retrying: bool, name: &str) -> egui::Response {
-    let b = ui.add_enabled(!retrying, egui::Button::new(if retrying { "Retrying…" } else { "Retry" }));
+fn retry_button(ui: &mut egui::Ui, retrying: bool, launcher: &str, name: &str) -> egui::Response {
+    let scope = egui::UiBuilder::new().scope_id(Id::unique(("retry", launcher)));
+    let b = ui
+        .scope_builder(scope, |ui| {
+            ui.add_enabled(!retrying, egui::Button::new(if retrying { "Retrying…" } else { "Retry" }))
+        })
+        .inner;
     b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, !retrying, format!("Retry {name}")));
     b
 }
 
-/// Status chip. Colours keep at least 4.5:1 text contrast on their fill in
-/// both themes (UNVERIFIED by a contrast tool; picked from the web palette).
-fn status_chip(ui: &mut egui::Ui, g: &Game) {
-    let dark = ui.visuals().dark_mode;
-    let (fill, text) = match (g.status, dark) {
+/// (fill, text) of a status chip, at least 4.5:1 in both themes (tested below).
+fn chip_colors(status: UpdateStatus, dark: bool) -> (Color32, Color32) {
+    match (status, dark) {
         (UpdateStatus::UpdateAvailable, false) => (Color32::from_rgb(255, 214, 153), Color32::from_rgb(90, 50, 0)),
         (UpdateStatus::UpdateAvailable, true) => (Color32::from_rgb(110, 70, 10), Color32::from_rgb(255, 224, 180)),
         (UpdateStatus::Updating, false) => (Color32::from_rgb(200, 222, 255), Color32::from_rgb(10, 50, 120)),
@@ -1131,7 +1194,11 @@ fn status_chip(ui: &mut egui::Ui, g: &Game) {
         (UpdateStatus::UpToDate, true) => (Color32::from_rgb(25, 80, 45), Color32::from_rgb(205, 240, 215)),
         (UpdateStatus::Unknown, false) => (Color32::from_rgb(228, 228, 232), Color32::from_rgb(55, 55, 60)),
         (UpdateStatus::Unknown, true) => (Color32::from_rgb(60, 60, 66), Color32::from_rgb(225, 225, 230)),
-    };
+    }
+}
+
+fn status_chip(ui: &mut egui::Ui, g: &Game) {
+    let (fill, text) = chip_colors(g.status, ui.visuals().dark_mode);
     let tip = g.status_reason.clone().unwrap_or_else(|| {
         if g.status == UpdateStatus::Unknown {
             view::UNKNOWN_TIP.into()
@@ -1204,8 +1271,19 @@ mod ui_tests {
     }
 
     fn harness(calls: Arc<Mutex<Vec<String>>>) -> Harness<'static, App> {
-        let app = App::new(fake(calls), Prefs::default(), None);
-        let mut h = Harness::new_ui_state(|ui, app: &mut App| app.ui(ui), app);
+        harness_with(fake(calls))
+    }
+
+    fn harness_with(backend: Backend) -> Harness<'static, App> {
+        let app = App::new(backend, Prefs::default(), None);
+        // Same order as eframe: logic (tick), then ui.
+        let mut h = Harness::new_ui_state(
+            |ui, app: &mut App| {
+                app.tick();
+                app.ui(ui);
+            },
+            app,
+        );
         for _ in 0..200 {
             h.run_steps(1);
             if h.state().first_pass_done {
@@ -1216,6 +1294,197 @@ mod ui_tests {
         assert!(h.state().first_pass_done, "fake refresh did not finish");
         h.run();
         h
+    }
+
+    /// Steps the UI until `done`, for results that arrive from worker threads.
+    fn until(h: &mut Harness<'static, App>, what: &str, done: impl Fn(&App) -> bool) {
+        for _ in 0..400 {
+            h.run_steps(1);
+            if done(h.state()) {
+                h.run();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    /// WCAG 2.x contrast ratio of two opaque colours.
+    fn contrast(a: Color32, b: Color32) -> f64 {
+        let lum = |c: Color32| {
+            let f = |v: u8| {
+                let v = f64::from(v) / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn text_colours_reach_wcag_aa_on_their_backgrounds() {
+        for (theme, weak) in WEAK_TEXT {
+            let v = theme.default_visuals();
+            for bg in [v.panel_fill, v.window_fill, v.extreme_bg_color] {
+                assert!(contrast(weak, bg) >= 4.5, "weak text {theme:?} on {bg:?}: {}", contrast(weak, bg));
+                assert!(contrast(error_text(v.dark_mode), bg) >= 4.5, "error text {theme:?} on {bg:?}");
+            }
+            for s in [
+                UpdateStatus::UpdateAvailable,
+                UpdateStatus::Updating,
+                UpdateStatus::UpToDate,
+                UpdateStatus::Unknown,
+            ] {
+                let (fill, text) = chip_colors(s, v.dark_mode);
+                assert!(contrast(text, fill) >= 4.5, "chip {s:?} {theme:?}");
+            }
+        }
+        // The app really uses them.
+        let h = harness(Arc::default());
+        for (theme, weak) in WEAK_TEXT {
+            assert_eq!(h.ctx.style_of(theme).visuals.weak_text_color(), weak);
+        }
+    }
+
+    type Games = Arc<Mutex<Vec<(&'static str, UpdateStatus)>>>;
+
+    /// One Steam lane whose games the test changes between refreshes.
+    fn changing(games: Games) -> Backend {
+        Backend {
+            ids: Arc::new(|| vec!["steam".into()]),
+            fetch: Arc::new(move |_| {
+                let list = games
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(n, s)| Game {
+                        launcher: "steam",
+                        id: n.to_string(),
+                        name: n.to_string(),
+                        status: *s,
+                        ..Default::default()
+                    })
+                    .collect();
+                Some(ProviderResult {
+                    id: "steam",
+                    name: "Steam",
+                    games: list,
+                    running: false,
+                    can_launch: true,
+                    can_update: true,
+                    error: None,
+                })
+            }),
+            action: Arc::new(|_, _, _| panic!("no action may start")),
+            persist: false,
+        }
+    }
+
+    fn refresh_and_wait(h: &mut Harness<'static, App>) {
+        h.state_mut().refresh(false);
+        until(h, "the refresh", |a| !a.refresher.busy());
+    }
+
+    /// Review r7 M2: a refresh must never leave focus on another game's button.
+    #[test]
+    fn focus_stays_on_the_same_games_button_when_the_list_changes() {
+        use UpdateStatus::*;
+        let games: Games = Arc::new(Mutex::new(vec![("B", UpdateAvailable), ("C", UpToDate), ("D", UpToDate)]));
+        let mut h = harness_with(changing(games.clone()));
+        h.get_by_label("Launch C").focus();
+        h.run();
+        assert!(h.get_by_label("Launch C").is_focused());
+        // B loses its Update and Ignore buttons, C gains them, A appears above.
+        *games.lock().unwrap() = vec![("A", UpToDate), ("B", UpToDate), ("C", UpdateAvailable), ("D", UpToDate)];
+        refresh_and_wait(&mut h);
+        h.get_by_label("Launch A");
+        assert!(h.get_by_label("Launch C").is_focused());
+        // The focused game itself goes away: focus is dropped, not handed on.
+        *games.lock().unwrap() = vec![("A", UpToDate), ("B", UpToDate), ("D", UpToDate)];
+        refresh_and_wait(&mut h);
+        assert!(h.query_by_label("Launch C").is_none());
+        assert_eq!(h.ctx.memory(|m| m.focused()), None);
+    }
+
+    /// Review r7 M1: F5 while a lane retry is in flight runs once the retry is done.
+    #[test]
+    fn a_refresh_during_a_retry_is_not_lost_and_the_retry_result_is_spoken() {
+        let (release, gate) = channel::<()>();
+        let gate = Mutex::new(gate);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let backend = Backend {
+            ids: Arc::new(|| vec!["gog".into()]),
+            fetch: Arc::new(move |_| {
+                // Only the second read (the retry) waits for the test.
+                if seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                    gate.lock().unwrap().recv().unwrap();
+                }
+                Some(ProviderResult {
+                    id: "gog",
+                    name: "GOG Galaxy",
+                    games: vec![],
+                    running: false,
+                    can_launch: true,
+                    can_update: true,
+                    error: Some("config locked".into()),
+                })
+            }),
+            action: Arc::new(|_, _, _| panic!("no action may start")),
+            persist: false,
+        };
+        let mut h = harness_with(backend);
+        h.get_by_label("Retry GOG Galaxy").click();
+        h.run();
+        assert!(h.state().refresher.busy());
+        h.key_press(Key::F5);
+        h.run();
+        assert!(!h.state().status_line.contains("Refreshing"), "nothing is being refreshed yet");
+        let before = h.state().last_pass_started;
+        release.send(()).unwrap();
+        until(&mut h, "the queued pass", |a| !a.refresher.busy() && a.last_pass_started != before);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3, "first pass, retry, queued pass");
+        assert!(h.state().status_line.starts_with("Refresh finished."), "{}", h.state().status_line);
+        // A retry alone: the unchanged error is still spoken.
+        h.get_by_label("Retry GOG Galaxy").click();
+        h.run_steps(2);
+        until(&mut h, "the retry", |a| !a.refresher.busy());
+        assert_eq!(h.state().status_line, "GOG Galaxy: check failed again: config locked");
+    }
+
+    #[test]
+    fn the_same_message_twice_still_changes_the_live_region() {
+        let mut h = harness(Arc::default());
+        h.state_mut().say("Report copied to the clipboard.");
+        let first = h.state().status_line.clone();
+        h.state_mut().say("Report copied to the clipboard.");
+        assert_ne!(h.state().status_line, first);
+        assert_eq!(h.state().status_line.trim(), first);
+    }
+
+    #[test]
+    fn a_tools_window_is_announced_takes_focus_and_escape_returns_it() {
+        let mut h = harness(Arc::default());
+        h.get_by_label("Tools").click();
+        h.run();
+        h.get_by_label("Compare libraries…").click();
+        h.run();
+        assert!(h.state().status_line.contains("Compare libraries"), "{}", h.state().status_line);
+        assert!(h.get_by_label("Library JSON from the other PC").is_focused());
+        h.get_by_label("Library JSON from the other PC").type_text("nope");
+        h.run();
+        h.get_by_label("Compare").click();
+        h.run();
+        assert!(h.state().status_line.contains("not valid JSON"), "{}", h.state().status_line);
+        h.key_press(Key::Escape);
+        h.run();
+        assert!(h.state().dialog.is_none());
+        assert!(h.get_by_label("Tools").is_focused());
     }
 
     #[test]

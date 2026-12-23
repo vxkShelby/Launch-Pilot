@@ -1,6 +1,8 @@
 //! Leftovers, disk usage and library export/compare (web dialogs
 //! `#leftovers-panel`, `#disk-panel`, `#compare-panel`). PORT: these are egui
 //! windows, not modal `<dialog>`s: no focus trap and no inert background.
+//! Opening one is announced and moves focus into it; Escape or Close returns
+//! focus to the Tools button.
 
 use super::*;
 use launchpilot_core::leftovers::Leftover;
@@ -10,7 +12,7 @@ use launchpilot_core::logic::{
 
 pub(super) enum Dialog {
     Leftovers(Option<Vec<Leftover>>),
-    Disk(Option<Result<core::SpaceReport, String>>),
+    Disk(Option<core::SpaceReport>),
     Compare {
         text: String,
         result: Option<Result<logic::LibraryDiff, String>>,
@@ -19,7 +21,7 @@ pub(super) enum Dialog {
 
 pub(super) enum Loaded {
     Leftovers(Vec<Leftover>),
-    Disk(Result<core::SpaceReport, String>),
+    Disk(core::SpaceReport),
 }
 
 fn kind_text(kind: &str) -> (&'static str, &'static str) {
@@ -45,13 +47,21 @@ impl App {
         self.ok_results().flat_map(|(_, r)| r.games.iter().cloned()).collect()
     }
 
+    fn open_dialog(&mut self, dialog: Dialog, text: &str) {
+        self.dialog = Some(dialog);
+        self.dialog_focus = true;
+        self.say(text);
+    }
+
     pub(super) fn open_leftovers(&mut self) {
-        self.dialog = Some(Dialog::Leftovers(None));
+        self.open_dialog(
+            Dialog::Leftovers(None),
+            "Leftovers opened. Looking through your Steam library folders.",
+        );
         let (tx, ctx) = (self.load_tx.clone(), self.ctx.clone());
         // Walks folders on disk: only when the dialog opens, never on the timer.
         std::thread::spawn(move || {
-            let found = std::panic::catch_unwind(launchpilot_core::leftovers::find).unwrap_or_default();
-            let _ = tx.send(Loaded::Leftovers(found));
+            let _ = tx.send(Loaded::Leftovers(launchpilot_core::leftovers::find()));
             if let Some(c) = ctx {
                 c.request_repaint();
             }
@@ -59,7 +69,7 @@ impl App {
     }
 
     pub(super) fn open_disk(&mut self) {
-        self.dialog = Some(Dialog::Disk(None));
+        self.open_dialog(Dialog::Disk(None), "Disk usage opened. Reading free space.");
         let items: Vec<core::PendingItem> = self
             .all_games()
             .into_iter()
@@ -72,8 +82,7 @@ impl App {
             .collect();
         let (tx, ctx) = (self.load_tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
-            let r = std::panic::catch_unwind(|| core::update_space(&items)).map_err(|_| "internal error".to_string());
-            let _ = tx.send(Loaded::Disk(r));
+            let _ = tx.send(Loaded::Disk(core::update_space(&items)));
             if let Some(c) = ctx {
                 c.request_repaint();
             }
@@ -82,11 +91,19 @@ impl App {
 
     pub(super) fn poll_dialogs(&mut self) {
         while let Ok(l) = self.load_rx.try_recv() {
-            match (l, &mut self.dialog) {
-                (Loaded::Leftovers(v), Some(Dialog::Leftovers(slot))) => *slot = Some(v),
-                (Loaded::Disk(r), Some(Dialog::Disk(slot))) => *slot = Some(r),
-                _ => {} // dialog closed or replaced meanwhile: drop the late answer
-            }
+            let text = match (l, &mut self.dialog) {
+                (Loaded::Leftovers(v), Some(Dialog::Leftovers(slot))) => {
+                    let n = v.len();
+                    *slot = Some(v);
+                    format!("Leftovers: {} found.", if n == 0 { "nothing".into() } else { plural(n, "item") })
+                }
+                (Loaded::Disk(r), Some(Dialog::Disk(slot))) => {
+                    *slot = Some(r);
+                    "Disk usage: free space read.".into()
+                }
+                _ => continue, // dialog closed or replaced meanwhile: drop the late answer
+            };
+            self.say(text);
         }
     }
 
@@ -105,13 +122,20 @@ impl App {
 
     pub(super) fn dialogs_ui(&mut self, ctx: &egui::Context) {
         let Some(mut dialog) = self.dialog.take() else { return };
-        let mut open = true;
+        let mut open = !ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        let mut close_clicked = false;
+        let mut first = None;
         let title = match dialog {
             Dialog::Leftovers(_) => "Leftovers (report only)",
             Dialog::Disk(_) => "Disk usage",
             Dialog::Compare { .. } => "Compare libraries",
         };
-        egui::Window::new(title).open(&mut open).default_width(560.0).vscroll(true).show(ctx, |ui| match &mut dialog {
+        egui::Window::new(title).open(&mut open).default_width(560.0).vscroll(true).show(ctx, |ui| {
+            let close = ui.button("Close");
+            close.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, format!("Close {title}")));
+            close_clicked = close.clicked();
+            first = Some(close);
+            match &mut dialog {
             Dialog::Leftovers(None) => {
                 ui.label("Looking through your Steam library folders… this can take a few seconds.");
             }
@@ -135,7 +159,7 @@ impl App {
                 }
                 if !paths.is_empty() && ui.button("Copy all paths").clicked() {
                     ui.ctx().copy_text(paths.join("\n"));
-                    self.status_line = format!("Copied {} to the clipboard.", plural(paths.len(), "path"));
+                    self.say(format!("Copied {} to the clipboard.", plural(paths.len(), "path")));
                 }
             }
             Dialog::Disk(report) => {
@@ -160,10 +184,7 @@ impl App {
                     None => {
                         ui.label("Reading free space…");
                     }
-                    Some(Err(e)) => {
-                        ui.label(format!("Could not read the drives: {e}"));
-                    }
-                    Some(Ok(rep)) => {
+                    Some(rep) => {
                         if rep.drives.is_empty() && rep.unplaced == 0 {
                             ui.label("No Steam games read.");
                         }
@@ -182,9 +203,20 @@ impl App {
                 ui.label("Paste the text from \"Copy library as JSON\" on the other PC. Only launcher, id, name, status and build are compared.");
                 let edit = ui.add(egui::TextEdit::multiline(text).desired_rows(6).desired_width(f32::INFINITY).char_limit(logic::MAX_LIBRARY_CHARS));
                 edit.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::MultilineTextInput, true, "Library JSON from the other PC"));
+                first = Some(edit);
                 if ui.button("Compare").clicked() {
                     let here = self.library_entries();
-                    *result = Some(parse_library(text).map(|there| compare_libraries(&here, &there)));
+                    let r = parse_library(text).map(|there| compare_libraries(&here, &there));
+                    self.say(match &r {
+                        Err(e) => e.clone(),
+                        Ok(d) => format!(
+                            "Compared. Only on this PC: {}. Only on the other PC: {}. Different builds: {}.",
+                            d.only_here.len(),
+                            d.only_there.len(),
+                            d.builds.len()
+                        ),
+                    });
+                    *result = Some(r);
                 }
                 match result {
                     Some(Err(e)) => {
@@ -204,14 +236,27 @@ impl App {
                     None => {}
                 }
             }
+            }
         });
-        if open {
+        if open && !close_clicked {
             self.dialog = Some(dialog);
+            // Asked for until it sticks: the window's first frame is an invisible
+            // sizing pass, where widgets cannot take focus.
+            if let (true, Some(w)) = (self.dialog_focus, first) {
+                if w.has_focus() {
+                    self.dialog_focus = false;
+                } else {
+                    w.request_focus();
+                    ctx.request_repaint();
+                }
+            }
+        } else if let Some(id) = self.tools_id {
+            ctx.memory_mut(|m| m.request_focus(id));
         }
     }
 
     pub(super) fn tools_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("Tools", |ui| {
+        let menu = ui.menu_button("Tools", |ui| {
             if ui.button("Leftovers…").clicked() {
                 self.open_leftovers();
                 ui.close();
@@ -222,16 +267,20 @@ impl App {
             }
             if ui.button("Copy library as JSON").clicked() {
                 ui.ctx().copy_text(library_json(&self.library_entries()));
-                self.status_line = "Copied the library as JSON (launcher, id, name, status, build only).".into();
+                self.say("Copied the library as JSON (launcher, id, name, status, build only).");
                 ui.close();
             }
             if ui.button("Compare libraries…").clicked() {
-                self.dialog = Some(Dialog::Compare {
-                    text: String::new(),
-                    result: None,
-                });
+                self.open_dialog(
+                    Dialog::Compare {
+                        text: String::new(),
+                        result: None,
+                    },
+                    "Compare libraries opened.",
+                );
                 ui.close();
             }
         });
+        self.tools_id = Some(menu.response.id);
     }
 }

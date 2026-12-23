@@ -1,6 +1,7 @@
 mod commands;
 mod shell;
 
+use launchpilot_core::fatal::{panic_message, show_fatal_error, suppress_fatal_box};
 use launchpilot_core::log_crash;
 
 // panic = "abort" in the release profile still runs this hook first, it just
@@ -13,50 +14,17 @@ use launchpilot_core::log_crash;
 fn install_crash_logger() {
     std::panic::set_hook(Box::new(|info| {
         log_crash(&info.to_string());
-        let p = info.payload();
-        let msg = p
-            .downcast_ref::<&str>()
-            .map(|s| s.to_string())
-            .or_else(|| p.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "unexpected internal error".to_string());
         if !suppress_fatal_box(
             STARTUP_DONE.load(std::sync::atomic::Ordering::SeqCst),
             std::env::args().any(|a| a == "--minimized"),
         ) {
-            show_fatal_error(&msg);
+            show_fatal_error(&panic_message(info.payload()));
         }
     }));
 }
 
 /// Set once `setup` has finished (the main window and its WebView2 exist).
 static STARTUP_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// An autostart launch (`--minimized`) happens at boot, when WebView2 creation can time out on a busy machine:
-/// a startup failure is only logged, not put in a modal box for a window the user never asked to see. After
-/// startup the box is shown as for any launch, since the user may have opened the window from the tray (R4 M2).
-fn suppress_fatal_box(startup_done: bool, minimized: bool) -> bool {
-    minimized && !startup_done
-}
-
-/// The release build is a GUI-subsystem process (`windows_subsystem =
-/// "windows"` in main.rs), so a fatal error such as a missing WebView2
-/// runtime would otherwise end the process with no visible sign. Show a
-/// native message box with the error and where the log is.
-#[cfg(windows)]
-fn show_fatal_error(message: &str) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
-    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
-    let text = wide(&format!(
-        "LaunchPilot hit a fatal error and has to close.\n\n{message}\n\nDetails were written to %APPDATA%\\LaunchPilot\\crash.log"
-    ));
-    let title = wide("LaunchPilot");
-    // SAFETY: both buffers are NUL-terminated UTF-16 and outlive the call; a
-    // null owner window is allowed.
-    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR) };
-}
-
-#[cfg(not(windows))]
-fn show_fatal_error(_message: &str) {}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -135,14 +103,6 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn fatal_box_is_skipped_only_during_a_minimized_startup() {
-        assert!(super::suppress_fatal_box(false, true));
-        assert!(!super::suppress_fatal_box(true, true));
-        assert!(!super::suppress_fatal_box(false, false));
-        assert!(!super::suppress_fatal_box(true, false));
-    }
-
     /// Review R11 H1: without this flag an old signed installer can be served
     /// under a new version number. Pins the config key the updater plugin reads.
     #[test]

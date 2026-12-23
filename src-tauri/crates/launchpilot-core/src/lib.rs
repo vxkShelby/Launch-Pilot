@@ -4,6 +4,7 @@
 //! (`src-tauri`) and the native app (`crates/launchpilot-native`).
 
 pub mod commands;
+pub mod fatal;
 pub mod ini;
 pub mod leftovers;
 pub mod logic;

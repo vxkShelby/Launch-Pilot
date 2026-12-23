@@ -1,8 +1,9 @@
 # Design: updating existing users from the Tauri app to the native app
 
-Status: design only, branch `native-rust`. Nothing here is built, signed or
-published. Facts are tagged **[F]** file in this repo, **[C]** cited source
-(via `.research/rust-rewrite.md`), **[U]** UNVERIFIED.
+Status: design only, branch `native-rust`. No updater code exists in the native
+app, and nothing here is built, signed or published. Facts are tagged **[F]**
+file in this repo, **[P]** read in the source of tauri-plugin-updater 2.14.1,
+**[C]** cited source (via `.research/rust-rewrite.md`), **[U]** UNVERIFIED.
 
 ## Hard constraint
 
@@ -22,71 +23,174 @@ therefore be:
    uninstaller registry entry, so it updates in place instead of installing a
    second copy,
 4. honouring `/UPDATE` the same way: no data removal on update
-   (`hooks.nsh` `NSIS_HOOK_POSTUNINSTALL` [F]).
+   (`hooks.nsh` `NSIS_HOOK_POSTUNINSTALL` [F]),
+5. signed with the release's version in the signature's trusted comment: since
+   0.9.6 the Tauri app sets `requireSignedVersion: true` [F] and refuses a
+   signature without it.
 
 If any of these breaks, existing users are stranded on 0.9.x with no in-app way
 forward.
 
+## Gates before any bridge release
+
+The bridge is the release that moves 0.9.x users to the native exe. It cannot be
+undone from our side: a user on a native build without a working updater has no
+in-app way forward. All of these must be true, each shown on a VM snapshot and
+not on the owner's machine, **before** a native installer is named in
+`latest.json`:
+
+1. **Native to native self-update works.** Native build N updates itself to N+1
+   through its own updater (step 1 below), with a real signed pair served from a
+   test endpoint. A design or unit tests alone do not pass this gate.
+2. **`--minimized` works.** The kept Run value `"<exe>" --minimized` starts the
+   native app with no window and no focus change when the tray icon is on, and
+   with an unfocused window when it is off. The code is on this branch
+   (`shell::run_without_window`); it has never been run on a desktop [U].
+3. **Tray parity.** Users with `tray: true` keep a tray icon, close-to-tray, the
+   menu, and the pending count in the tooltip. Code is on this branch, not run
+   [U]. Known gap: the native tray menu has no "Update all…", because the
+   native app has no Update all. Add it or name it in the release notes.
+4. **The preview ids are switched** in `crates/launchpilot-native/src/shell.rs`:
+   `RUN_VALUE` becomes `launchpilot_core::shell::APP_NAME`, or "Start with
+   Windows" is lost for every updated user. The instance name and the window
+   title drop their "preview" part.
+5. **The exe has the Tauri app's file name** in the same directory. The Run
+   value, the Start menu shortcut and the installer's running-app check all go
+   by that path [U: the last one is from the NSIS template, not re-read here].
+6. **0.9.x to native works**: a 0.9.x install updated with its own in-app
+   updater ends up running the native exe, `%APPDATA%\LaunchPilot\settings.json`
+   intact, one uninstall entry, no second copy.
+7. The success criteria of `.research/rust-rewrite.md` section 5.
+
 ## Plan
 
-### Step 1: the bridge release keeps Tauri's bundler
+### Step 1: the native app can update itself
 
-The cheapest way to meet 1 to 4 is to keep `tauri-cli`'s NSIS bundler for the
-first native releases and only swap the binary it packs:
+Built and proven first, although no user has the native app yet (gate 1).
+
+- Same `latest.json` URL and format, same public key. The key is a compile-time
+  constant. No environment variable, setting, command-line flag or debug build
+  changes the key or the URL, or skips a check.
+- UI: same banner as today ("Update available", "Install & restart"); nothing
+  is downloaded or installed without that click.
+
+**Required checks, in this order.** Any failure means: nothing is run, the
+downloaded bytes are dropped, the user sees one error line, and the app keeps
+running. There is no fallback path.
+
+1. `latest.json` is fetched over **https only** (`reqwest` `https_only(true)`,
+   which also covers every redirect), with a timeout and a size cap (64 KiB).
+2. `version` parses as semver and is **strictly newer** than the running
+   version. Equal or older is "no update", with no override: there is no
+   downgrade path.
+3. `platforms.windows-x86_64` exists with a non-empty `url` and a non-empty
+   `signature`. A missing or empty field is an error, never "unsigned but
+   allowed".
+4. The installer is downloaded over https only, with a hard cap (32 MiB; the
+   current installer is 2.7 MiB) enforced while reading, not only from
+   `Content-Length`. The signature protects integrity, not memory.
+5. The signature decodes: base64, then the minisign text [P] `verify_signature`.
+   The minisign signature over the bytes in memory verifies against the
+   embedded key (`minisign-verify`, the crate the plugin uses [C]).
+6. Only after 5, the **trusted comment** is read (minisign's global signature
+   covers it; before `verify` it is attacker-controlled). It must contain a
+   `version:` field (tab-separated `key:value` pairs [P] `signed_version`).
+   **Missing means refuse.**
+7. That signed version must **equal** the announced version. `latest.json` is
+   not signed, so without this check whoever can edit the release assets could
+   serve an old, validly signed installer as "v9.9.9" (review r7 H1). The plugin
+   does the same check [P] `verify_signed_version`, and makes it mandatory only
+   with `requireSignedVersion`.
+
+**Running the installer without a swap window.** Between check and start, any
+process of the same user could replace a file at a known path; if LaunchPilot
+runs elevated that is a privilege escalation. The plugin has this gap: it closes
+the file before starting it [P] `write_to_temp`. So:
+
+- Verify in memory first. Then create a new, randomly named directory under
+  `%TEMP%` and create the file in it with `create_new`; if it already exists,
+  stop.
+- Write, flush, then reopen for reading with a share mode that allows only
+  other readers (`FILE_SHARE_READ`, no write, no delete). Re-hash the bytes
+  through that handle, compare with the verified bytes, and **keep the handle
+  open** until the installer process has been created. While it is open, Windows
+  refuses to write, rename or delete the file.
+- The write handle has to be closed first, because an image cannot be started
+  while a writable handle is open; the re-hash is what covers that moment.
+  [U: that ShellExecute starts a file held this way needs a test on a VM.]
+- Leftover directories of earlier updates are removed at the next start, only by
+  their own exact name prefix.
+
+**Installer arguments**, the same as the plugin in passive mode [P]
+`nsis_args`, `updater_parameters`: `/P /UPDATE /R /ARGS <current arguments>`.
+
+| Flag | Meaning | Without it |
+|---|---|---|
+| `/P` | passive: progress window, no questions | full wizard |
+| `/UPDATE` | update mode, `hooks.nsh` keeps user data | the data checkbox could apply |
+| `/R` | start the app again afterwards | the app just disappears |
+| `/ARGS …` | arguments for that start; must come last | `--minimized` is lost |
+
+The arguments are escaped the way the plugin does
+(`escape_nsis_current_exe_arg` [P]). The app exits only after ShellExecute
+reported success (result above 32); otherwise it keeps running and says so.
+
+**Tests that must exist with the code**, none of which may start a process:
+
+- wrong key; one flipped byte; truncated file; missing, empty and undecodable
+  signature; missing `windows-x86_64`;
+- trusted comment without `version:`; signed version older than announced (the
+  replay above); signed version equal but not newer than the running one;
+- announced version older than, equal to, or not parseable as semver;
+- `http://` URL, and an https URL that redirects to http;
+- body larger than the cap, with and without `Content-Length`;
+- the exact argument string, with and without `--minimized`;
+- a real `.sig` of a published release against its installer (fixture), so the
+  format is checked against what CI produces and not only against our own signer.
+
+`cargo-packager-updater` reads the same `latest.json` shape and uses minisign,
+but its last release is from 2025-07 and compatibility with our key and `.sig`
+files is [U]; prefer the small own implementation above.
+
+### Step 2: the bridge release keeps Tauri's bundler
+
+Only after every gate above is met.
+
+The cheapest way to meet constraints 1 to 5 is to keep `tauri-cli`'s NSIS
+bundler for the first native releases and only swap the binary it packs:
 
 - `tauri build` builds the `launchpilot` crate. Point the bundle at the native
   exe instead: either make `launchpilot-native` the crate tauri-cli builds
   (rename its bin to `launchpilot` and keep a minimal `tauri.conf.json` with
   `bundle` + `plugins.updater` only) or post-process the bundle with
   `bundle.windows.nsis.template` [U: neither was tried; tauri-cli may require
-  the tauri crate as the main binary, in which case use step 1b].
-- 1b, fallback: generate the NSIS script once with `tauri build` (it is kept
+  the tauri crate as the main binary, in which case use step 2b].
+- 2b, fallback: generate the NSIS script once with `tauri build` (it is kept
   under `target\release\nsis\x64\installer.nsi` [U path]), commit it as a
   template, and run `makensis` on it with the native exe substituted. Same
   installer, same registry keys, same hooks.
-- Signing stays the existing CI step (`tauri signer sign` with
-  `TAURI_SIGNING_PRIVATE_KEY`), which writes the `.sig` and the
-  `latest.json` entry [U: exact CI command not re-read here]. The minisign
-  format does not depend on what the installer contains.
-
-Exit criterion for step 1: a 0.9.x install updated through its own in-app
-updater ends up running the native exe, with settings intact
-(`%APPDATA%\LaunchPilot\settings.json`) and the HKCU Run value still pointing
-at the same exe path. Test on a VM snapshot; not on the owner's machine.
-
-### Step 2: the native app updates itself
-
-The native app needs its own updater for every release after the bridge:
-
-- Same `latest.json` URL and format, same public key embedded at build time.
-- Verify with `minisign-verify` (the crate `tauri-plugin-updater` itself uses
-  [C] crates.io deps, per `.research/rust-rewrite.md` section 2) before
-  running anything; refuse on any mismatch. Tauri's `.sig` file is the
-  minisign signature base64-encoded once more [U: check against
-  tauri-plugin-updater source before relying on it].
-- Download with the existing `reqwest` (rustls, webpki roots) into
-  `%TEMP%`, then run the setup with `/P /UPDATE` (passive + update mode, the
-  flags the plugin passes [U: confirm in tauri-plugin-updater 2.14
-  `updater.rs`]) and exit.
-- UI: same banner as today ("Update available", "Install & restart");
-  nothing installs without that click.
-- Security-critical code we then own: a few hundred lines, with tests for a
-  wrong key, a truncated file and a replaced URL.
-
-`cargo-packager-updater` reads the same `latest.json` shape and uses
-minisign, but its last release is from 2025-07 and compatibility with our key
-and `.sig` files is [U]; prefer the small own implementation above.
+- Signing stays the existing CI step (tauri-action with
+  `TAURI_SIGNING_PRIVATE_KEY` [F] `release.yml`), which writes the `.sig` and
+  the `latest.json` entry. With step 2b the signer has to be called on its own,
+  and it must still put `version:` into the trusted comment (constraint 5)
+  [U: which signer option does that].
+- The release job must not build crates it does not ship while the key is in its
+  environment. That is why `default-members` is only the shipped app and the
+  native tests run in their own CI job.
 
 ### What must not change
 
 - Install directory, product name, identifier, uninstaller key.
 - `hooks.nsh` behaviour (data folder removed only on a real uninstall with the
   box ticked, never on `/UPDATE`).
-- The HKCU Run value name `LaunchPilot` and its quoted `"<exe>" --minimized`
+- The HKCU Run value name `LaunchPilot` (the preview uses another name, gate 4)
+  and its quoted `"<exe>" --minimized`
   form (`launchpilot_core::shell::autostart`), so "Start with Windows" keeps
   working after the switch.
 - `%APPDATA%\LaunchPilot\settings.json` (tray/notify opt-ins) is read by both
-  apps through `launchpilot_core::shell`.
+  apps through `launchpilot_core::shell`. That already holds for the preview:
+  changing the tray or notification option there also changes it for an
+  installed Tauri app.
 
 ### What is lost in the switch (tell users in the release notes)
 
@@ -101,8 +205,20 @@ and `.sig` files is [U]; prefer the small own implementation above.
 
 ### Rollback
 
-Keep publishing the Tauri installer as a separate asset for at least one
-release after the bridge. A user can reinstall it over the native one (same
-directory and keys). `latest.json` is only switched to the native installer
-after it has met the success criteria of `.research/rust-rewrite.md` section 5
-for two releases, as that document recommends.
+Until the bridge is released, `latest.json` stays on the Tauri build. The native
+installer is first published only as a separate, manually downloaded asset, so
+trying it is a user's own choice; its own updater then needs its own
+`latest-native.json`, or it would be offered the Tauri build.
+
+After the bridge, publish the Tauri installer as a separate asset for at least
+one release. A user can reinstall it over the native one (same directory and
+keys). This is a stopgap and the release notes must say so: `latest.json` then
+names the native installer, so the reinstalled Tauri app offers the native
+version again at its next check. A real rollback for everyone means publishing a
+**newer** version number whose installer contains the Tauri build; pointing
+`latest.json` back at an older version does nothing, because both updaters refuse
+anything that is not newer.
+
+`latest.json` is switched only after the native build has met the success
+criteria of `.research/rust-rewrite.md` section 5 for two of those separate
+releases, as that document recommends.

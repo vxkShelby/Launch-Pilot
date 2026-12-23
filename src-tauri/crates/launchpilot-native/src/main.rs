@@ -5,7 +5,8 @@
 //!   --offscreen         window placed far off-screen and not activated (UIA checks)
 //!   --exit-after-ms N   close by itself after N ms
 //!   --demo N            N synthetic games instead of the real providers;
-//!                       Update/Launch then do nothing
+//!                       Update/Launch then do nothing. Without a valid N the
+//!                       app exits with code 2; it never falls back to real data
 //!   --metrics FILE      append timing numbers to FILE on exit
 //!   --no-persist        do not read or write native-ui.json (measurement runs)
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -25,6 +26,18 @@ fn arg(name: &str) -> Option<String> {
 
 fn flag(name: &str) -> bool {
     std::env::args().any(|a| a == name)
+}
+
+/// `--demo N`. `Err` when the flag is there without a usable number: the
+/// caller must stop, never fall through to the real backend (review r7 M6).
+fn demo_count(args: &[String]) -> Result<Option<usize>, String> {
+    let Some(i) = args.iter().position(|a| a == "--demo") else {
+        return Ok(None);
+    };
+    match args.get(i + 1).map(|s| s.parse()) {
+        Some(Ok(n)) => Ok(Some(n)),
+        _ => Err("--demo needs a number of games, for example --demo 1000".into()),
+    }
 }
 
 /// Synthetic data for measurements: 10 launchers, `n` games spread over them.
@@ -89,8 +102,10 @@ struct NativeApp {
 
 impl eframe::App for NativeApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Runs also while the window is hidden, so refreshes keep completing.
+        // Runs before every `ui`, and alone while the window is minimised, so
+        // refreshes and timers keep going.
         self.app.tick();
+        ctx.request_repaint_after(self.app.next_wake());
         if self.exit_at.is_some_and(|t| std::time::Instant::now() >= t) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -127,9 +142,12 @@ impl eframe::App for NativeApp {
     }
 }
 
+/// `panic = "abort"` still runs this hook first: one line in the log and a
+/// message box, as in the Tauri app, instead of a window that just disappears.
 fn install_crash_logger() {
     std::panic::set_hook(Box::new(|info| {
         launchpilot_core::log_crash(&format!("native: {info}"));
+        launchpilot_core::fatal::show_fatal_error(&launchpilot_core::fatal::panic_message(info.payload()));
     }));
 }
 
@@ -153,15 +171,22 @@ fn already_running() -> bool {
     false
 }
 
-fn main() -> eframe::Result {
+fn main() {
     // Metrics count from here, so window and GL creation are included.
     let t0 = std::time::Instant::now();
     install_crash_logger();
+    let args: Vec<String> = std::env::args().collect();
+    let demo = match demo_count(&args) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    };
     // Demo/test runs may overlap a real one; only real runs are single-instance.
-    if !flag("--demo") && already_running() {
-        return Ok(());
+    if demo.is_none() && already_running() {
+        return;
     }
-    let demo = arg("--demo").and_then(|s| s.parse::<usize>().ok());
     let exit_after = arg("--exit-after-ms").and_then(|s| s.parse::<u64>().ok());
     let mut vp = egui::ViewportBuilder::default()
         .with_title("LaunchPilot (native preview)")
@@ -175,7 +200,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     let metrics_file = arg("--metrics");
-    eframe::run_native(
+    let result = eframe::run_native(
         "LaunchPilot",
         options,
         Box::new(move |cc| {
@@ -192,5 +217,32 @@ fn main() -> eframe::Result {
                 metrics_file,
             }))
         }),
-    )
+    );
+    // For example no usable OpenGL driver.
+    if let Err(e) = result {
+        let message = format!("could not open the window: {e}");
+        launchpilot_core::log_crash(&format!("native: {message}"));
+        launchpilot_core::fatal::show_fatal_error(&message);
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_without_a_number_is_an_error_never_real_data() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(demo_count(&args(&["lp"])), Ok(None));
+        assert_eq!(demo_count(&args(&["lp", "--demo", "50"])), Ok(Some(50)));
+        for bad in [
+            &["lp", "--demo"][..],
+            &["lp", "--demo", "abc"],
+            &["lp", "--demo", "--offscreen"],
+            &["lp", "--demo", "-1"],
+        ] {
+            assert!(demo_count(&args(bad)).is_err(), "{bad:?}");
+        }
+    }
 }

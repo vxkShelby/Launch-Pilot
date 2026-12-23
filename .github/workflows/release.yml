@@ -106,7 +106,7 @@ jobs:
         run: npm test
 
       - name: Rust tests
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -p launchpilot -p launchpilot-core
 
       # The signing key is in this step's environment, and `tauri build` would
       # run beforeBuildCommand (npm run build: tsc + vite and their deps) inside
