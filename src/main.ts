@@ -2000,7 +2000,7 @@ async function checkForUpdates() {
     // quiet, self-clearing line, not a warning that stays for the whole session.
     setUpdateBanner("", false);
     // Never over another message (e.g. an Update all result).
-    if ($("#action-status")?.hidden) setAction(`Could not check for a LaunchPilot update (${err}). It is tried again with the next refresh.`, 15_000);
+    if ($("#action-status")?.hidden) setAction(`Could not check for a LaunchPilot update (${err}). It is tried again on the next automatic refresh or the next start.`, 15_000);
   } finally {
     updateInFlight = false;
   }

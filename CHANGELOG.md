@@ -14,6 +14,28 @@ is updated in the same release. Releases before v0.7.0 have no entries here
   which any account on the PC can edit, is no longer used to pick the program
   to run. UNVERIFIED: Open/Update were not clicked; the registry value was
   only read and the path check is unit-tested.
+- Epic Games: when the `.item` manifests are missing but the newer Epic
+  launcher's data folder (`%LOCALAPPDATA%\com.epicgames.eglv2`) exists, the
+  Epic section now says "Epic changed its library format; LaunchPilot cannot
+  read it yet" instead of showing no games. That folder alone also counts as
+  Epic being installed. The new format is not read. UNVERIFIED: based on a
+  report from another project (Playnite issue #4448) that Epic Games Launcher
+  0.127.0 moves to that folder; no install with the new format was available,
+  so this was only tested with made-up folders.
+
+### Documentation
+- README, PRIVACY, SECURITY and CONTRIBUTING corrected to match the code:
+  Prism per-mod checks need a `modrinth.index.json` at the instance root,
+  `minecraft\` or `.minecraft\` (the copy under `mrpack\` is not read, so it
+  is unverified on a real pack); the 10-minute (Battle.net) and 6-hour (Prism)
+  reuse applies only to good answers; the running dot is never filled for
+  Rockstar; `lp.lastSeen` holds every game's name; GOG requests depend on
+  GOG's registry key, not Galaxy; start-with-Windows can reset Task Manager's
+  switch and remove an old all-users entry; and the in-app message after a
+  failed LaunchPilot update check now says it is retried on the next automatic
+  refresh or start (a manual refresh does not retry it).
+- The uninstaller's removal of `%APPDATA%\LaunchPilot` (from 0.9.3) is still
+  UNVERIFIED on a built installer; PRIVACY.md now says so.
 
 ### Security
 - In-app updates now require the update's signature to name the version being
@@ -110,8 +132,12 @@ from the CSS colour values. Visual rendering is UNVERIFIED throughout.
   activated (with `focus: true` they were). The original foreground steal
   seen in the 0.9.4 smoke test did not recur in either run, so the effect on
   a real autostart is UNVERIFIED.
-- Update toasts are no longer dropped in tray mode when a hidden window still
-  reports focus: they are skipped only while the window is visible and focused.
+- Update toasts in tray mode: the check now skips a toast only while the page
+  reports both visible and focused. UNVERIFIED: no real toast was triggered.
+  In the hidden test window the page still reported "visible", so this change
+  alone does nothing there; it relies on the hidden start no longer taking
+  focus (first item). A window that was focused and then closed to the tray
+  was not tested.
 - Compare with another PC: an over-long name, id or launcher now says it is
   too long instead of "missing".
 - PRIVACY.md: the PrismLauncher check is described as cached for 6 hours.
@@ -148,8 +174,10 @@ from the CSS colour values. Visual rendering is UNVERIFIED throughout.
   uses it too), and Blizzard's answer is reused for 10 minutes. When Blizzard
   cannot be reached, an answer up to 6 hours old is used and the row says how
   old it is; an older one is never used.
-- **Privacy:** Battle.net games are therefore checked at most once per 10
-  minutes each instead of on every refresh. Same host, same request contents.
+- **Privacy:** Battle.net games are therefore no longer checked on every
+  refresh: a good answer is reused for 10 minutes per game (in memory, so a
+  restart asks again); while Blizzard cannot be reached, every refresh asks
+  again. Same host, same request contents.
 - Steam play time no longer disappears while Steam is closed (the account
   that used Steam last is read).
 - A copy started with Windows (`--minimized`) shows the fatal-error box
@@ -170,7 +198,7 @@ from the CSS colour values. Visual rendering is UNVERIFIED throughout.
   profile folder, not the start of a longer folder name.
 
 ### Dependencies
-- Tauri 2.13.1 (crates and npm packages together, tilde-pinned), tauri-build 2.8.1,
+- Tauri 2.13 (crate 2.13.1, @tauri-apps/api 2.13.0, CLI 2.13.1; tilde-pinned), tauri-build 2.8.1,
   plugin-process 2.4.0, single-instance 2.5.5. Tauri 2.13's default permission
   set also allows `resolve_external_bin` and four tray commands that the
   window never uses; they are denied explicitly in `capabilities/default.json`.
@@ -198,8 +226,10 @@ from the CSS colour values. Visual rendering is UNVERIFIED throughout.
 - Steam rows show play time ("Played about N h") read from Steam's own
   `localconfig.vdf`. The unit (minutes) is inferred, hence "about". Nothing
   is sent anywhere.
-- Prism: the GitHub release check gets a 10 s timeout with one retry, keeps
-  the last good result for 6 hours, and says why when it cannot answer
+- Prism: the GitHub release check gets a 10 s timeout with one retry, reuses
+  a good result for 6 hours without asking again; when GitHub cannot be
+  reached it compares with the last good result of this session, however
+  old, and says so. It also says why when it cannot answer
   (rate limit, network). The installed version is read from the exe instead of
   PowerShell. Two-part tags like `13.0` compare correctly.
 - GOG: a game installed from a beta branch shows Unknown with a reason instead

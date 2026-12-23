@@ -24,7 +24,7 @@ See what needs updating across Steam, Epic, GOG, EA, Ubisoft Connect, Battle.net
 ## Why
 
 Every launcher has its own "check for updates" button, buried in its own window. LaunchPilot reads
-what each launcher already knows locally (plus GOG's, Modrinth's and GitHub's public version APIs, see
+what each launcher already knows locally (plus GOG's, Blizzard's, Modrinth's and GitHub's public version APIs, see
 [Privacy](#privacy--support)) — no accounts, no passwords, no scraping — and puts it in
 one dense, dark dashboard. Nothing here is invented: if a launcher doesn't expose a real way to know
 whether an update is pending, LaunchPilot says **Unknown** instead of guessing.
@@ -33,9 +33,9 @@ whether an update is pending, LaunchPilot says **Unknown** instead of guessing.
 
 - Lists installed games per launcher, each in its own collapsible section, with local icons where one can be found (see below).
 - Shows a status per game: **Up to date**, **Update available**, **Updating…**, or **Unknown**.
-- **Update** button on games with an update available, and **Update all (N)** for every pending one in sequence. Only Steam receives a per-game request (`steam://validate/<appid>`, Steam's verify-files command); GOG Galaxy opens on the game's page; EA, Ubisoft, Battle.net, PrismLauncher, Wargaming, Riot and Age of the Ring are just opened, and you start the update there. Update all sends the Steam requests and opens every other launcher once (GOG Galaxy included). Epic and Rockstar have no Update button (see the table). LaunchPilot never downloads games itself.
+- **Update** button (Steam) or **Open launcher** button (other launchers) on games with an update available, and **Update all (N)** for every pending one in sequence. Only Steam receives a per-game request (`steam://validate/<appid>`, Steam's verify-files command); GOG Galaxy opens on the game's page; EA, Ubisoft, Battle.net, PrismLauncher, Wargaming, Riot and Age of the Ring are just opened, and you start the update there. Update all sends the Steam requests and opens every other launcher once (GOG Galaxy included). Epic has no Update button; Riot and Rockstar have no game rows, only an Open button for the launcher (see the table). LaunchPilot never downloads games itself.
 - **Launch** button on games for Steam (`steam://rungameid`), GOG Galaxy (the exe GOG registers), EA app (the exe in the game's uninstall entry) and Ubisoft Connect (best-match exe in the install folder: the exe named like the folder, else the largest one; Ubisoft games installed through Steam are launched via Steam). Other launchers get no Launch button.
-- Shows whether each launcher's process is running (a dot next to its name).
+- Shows whether each launcher's process is running (a dot next to its name). Not available for the Rockstar Games Launcher (always shown as not running); the process names for GOG Galaxy, Epic and Riot are taken from other projects and were not seen running on the test machine.
 - Filter box, manual refresh, and auto-refresh (Off / 15 / 30 / 60 minutes, default 30).
 - Steam rows note Workshop items whose installed version differs from the latest one Steam has seen (from `steamapps\workshop\appworkshop_<appid>.acf`; never changes the game's status, and that "differs" state has not been seen on a real install yet).
 - Settings > Library: **Disk usage** (sizes the launchers already report, per launcher, plus Steam libraries per drive with free space; games without a size are counted, never estimated), **Copy library as JSON** (launcher, id, name, status, build; no paths) and **Compare with another PC** (paste the other PC's JSON: games only here, only there, different build). Nothing is sent anywhere.
@@ -51,14 +51,14 @@ whether an update is pending, LaunchPilot says **Unknown** instead of guessing.
 | Launcher | Detect | Game list | Update status | Launch button | Update trigger |
 |---|:---:|:---:|:---:|:---:|---|
 | **Steam** | ✅ | ✅ | ✅ (`StateFlags` + build id vs. target build id); Workshop items: note only (`appworkshop_<appid>.acf` manifest vs. latest manifest) | ✅ `steam://rungameid/<appid>` | `steam://validate/<appid>` |
-| **Epic Games** | ✅ | ✅ | live "Updating" (`bIsIncompleteInstall` + staging writes) | — | none (no update-only mechanism exists; no Update button) |
+| **Epic Games** | ✅ | ✅ (`.item` manifests; the newer launcher's library format is not read, the section then says so) | live "Updating" (`bIsIncompleteInstall` + staging writes; never seen on a real download, inferred from the manifest fields) | — | none (no update-only mechanism exists; no Update button) |
 | **GOG Galaxy** | ✅ | ✅ | ✅ installed build vs. `content-system.gog.com` (no login) | ✅ exe registered by GOG | `goggalaxy://openGameView/<id>` (opens the game page) |
 | **EA app** | ✅ | ✅ (registry) | live "Updating" (recent `.tmp` staging writes); a stalled `.tmp` shows "Update available" | ✅ exe from the uninstall entry | `origin2://` (opens client) |
-| **Ubisoft Connect** | ✅ | ✅ (registry + Steam cross-detect) | Unknown *(no local field exists)* | ✅ best-match exe (heuristic), or via Steam for Steam-installed titles | `uplay://` (opens client) |
-| **Battle.net** | ✅ | ✅ (registry, known-product table) | live "Updating" (log-based); "Update available" only when Blizzard's version list shows a higher build than the local `.build.info` (otherwise Unknown) | — | `battlenet://` (opens client) |
+| **Ubisoft Connect** | ✅ | ✅ (registry + Steam cross-detect; registry route unverified: no native Ubisoft install was available, the Steam route was seen working) | Unknown *(no local field exists)* | ✅ best-match exe (heuristic), or via Steam for Steam-installed titles | `uplay://` (opens client) |
+| **Battle.net** | ✅ | ✅ (registry; names from a known-product table, else the uninstall entry) | live "Updating" (log-based); "Up to date" when the local `.build.info` build key equals Blizzard's; "Update available" only when Blizzard's build number is higher (that case has not been seen on a real install yet); otherwise Unknown with a reason | — | `battlenet://` (opens client) |
 | **Riot Client** | ✅ (unverified: no Riot install was available to test) | not available | not available | — | opens the Riot client |
-| **PrismLauncher** | ✅ | ✅ | ✅ launcher itself (GitHub releases) + per-mod (Modrinth pack instances only) | — | launches `prismlauncher.exe` |
-| **Wargaming Game Center** | ✅ | ✅ (`preferences.xml`) | ✅ (`game_info.xml` installed vs. available; Unknown if nothing could be read) | — | launches `wgc.exe` (install folder from Game Center's `wgc_path.dat`, else a drive scan) |
+| **PrismLauncher** | ✅ | ✅ | ✅ launcher itself (GitHub releases). Per-mod: only when the instance has a `modrinth.index.json` at its root, `minecraft\` or `.minecraft\` (unverified: on the test machine Prism kept the pack index under `mrpack\`, which is not read, so those instances show Unknown) | — | launches `prismlauncher.exe` |
+| **Wargaming Game Center** | ✅ | ✅ (`preferences.xml`) | ✅ (`game_info.xml` installed vs. available; Unknown if the file has no version pair or is cut off; a game whose `game_info.xml` cannot be opened is not listed) | — | launches `wgc.exe` (from the `wgc://` link handler Game Center registers, else a drive scan) |
 | **Rockstar Games Launcher** | ✅ (registry + `Launcher.exe`) | — *(game list is opaque binary)* | — | — | opens the launcher only |
 | **Age of the Ring** | heuristic (drive scan, no installer footprint) | ✅ (mod + 2 base games) | Unknown *(no local field exists)* | — | launches `AotR_Launcher.exe` |
 
@@ -80,7 +80,7 @@ No accounts, no telemetry, no analytics. LaunchPilot does send some requests, an
 anonymous about your library: on every refresh, GOG receives the product id of each installed GOG
 game, and Modrinth receives the project id of each file in your Modrinth-pack PrismLauncher
 instances together with the instance's Minecraft version and loader. Blizzard receives the product
-code and region of each installed Battle.net game (at most once per 10 minutes per game). GitHub is asked for the latest
+code and region of each installed Battle.net game (a good answer is reused for 10 minutes per game). GitHub is asked for the latest
 PrismLauncher release and for a newer LaunchPilot. [PRIVACY.md](PRIVACY.md) lists every request and
 every file and registry value LaunchPilot writes, and what to delete by hand after uninstalling.
 Bug reports and questions go through [SUPPORT.md](SUPPORT.md) (GitHub Issues + Discussions).
@@ -131,7 +131,7 @@ Push a tag matching `v*` (e.g. `v0.2.0`) or run the `release` workflow manually.
 builds the Windows installer, its minisign update signature and `latest.json` and attaches them to a
 draft GitHub Release. The release body, and the `notes` in `latest.json` that the in-app update
 banner shows, are taken from the version's section in [CHANGELOG.md](CHANGELOG.md)
-(`## 0.9.3 - <date>` or `## Unreleased (0.9.3)`), so write that section before tagging; review
+(`## x.y.z - <date>` or `## Unreleased (x.y.z)`), so write that section before tagging; review
 the draft before publishing it. The workflow refuses to rebuild a version whose release is already published;
 bump the version instead.
 
