@@ -298,9 +298,48 @@ export function filterAnnouncement(shown: number, filtering: boolean, emptyText:
   return shown === 1 ? "1 game shown." : `${shown} games shown.`;
 }
 
-// WCAG 2.1.4: single-letter J/K act only with focus in the list or on nothing (body),
-// never while another control has focus; arrows and Enter only inside the list.
-export function listKeyApplies(key: string, inList: boolean, onBody: boolean): boolean {
-  if (key === "j" || key === "k") return inList || onBody;
+// WCAG 2.1.4: single-letter J/K can be switched off in Settings (`singleKeys`), and act only with focus in
+// the list or on nothing (body), never while another control has focus; arrows and Enter only inside the list.
+export function listKeyApplies(key: string, inList: boolean, onBody: boolean, singleKeys: boolean): boolean {
+  if (key === "j" || key === "k") return singleKeys && (inList || onBody);
   return inList && (key === "ArrowDown" || key === "ArrowUp" || key === "Enter");
+}
+
+// --------------------------------------------------------------- sorting
+// The values stored in `lp.sort`; "name" is the default.
+const SORT_MODES = ["name", "status", "last_updated", "last_played", "play_time", "size"] as const;
+export type SortMode = (typeof SORT_MODES)[number];
+
+export function parseSortMode(saved: string | null): SortMode {
+  return SORT_MODES.find((m) => m === saved) ?? "name";
+}
+
+export interface SortableGame {
+  name: string;
+  status: UpdateStatus;
+  last_updated: number | null;
+  last_played: number | null;
+  play_time_minutes: number | null;
+  size_bytes: number | null;
+}
+
+const STATUS_RANK: Record<UpdateStatus, number> = { update_available: 0, updating: 1, unknown: 2, up_to_date: 3 };
+const NAME_COLLATOR = new Intl.Collator(); // same order as localeCompare, without a new collator per call
+
+// Largest first; a missing value goes last.
+function descNullLast(a: number | null | undefined, b: number | null | undefined): number {
+  if (a == null || b == null) return Number(a == null) - Number(b == null);
+  return b - a;
+}
+
+// Ties, and rows without the sorted value, are ordered by name.
+export function compareGames(a: SortableGame, b: SortableGame, mode: SortMode): number {
+  let r = 0;
+  if (mode === "status") r = STATUS_RANK[a.status] - STATUS_RANK[b.status];
+  // Only Steam reports last_updated; 0 is "no date", not 1970.
+  else if (mode === "last_updated") r = descNullLast(a.last_updated || null, b.last_updated || null);
+  else if (mode === "last_played") r = descNullLast(a.last_played, b.last_played);
+  else if (mode === "play_time") r = descNullLast(a.play_time_minutes, b.play_time_minutes);
+  else if (mode === "size") r = descNullLast(a.size_bytes, b.size_bytes);
+  return r || NAME_COLLATOR.compare(a.name, b.name);
 }

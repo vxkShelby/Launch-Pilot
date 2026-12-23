@@ -14,8 +14,9 @@ Before reporting a wrong status, check the launcher matrix in the
 [README](README.md#whats-real-per-launcher): **Unknown** is expected for
 launchers that expose no update information (Ubisoft Connect, Age of the
 Ring, and Epic / EA when nothing is installing). It also appears
-when GOG, Blizzard (Battle.net) or Modrinth could not be reached, or for PrismLauncher instances not
-installed from a Modrinth pack. The Rockstar Games Launcher is detected and
+when GOG, Blizzard (Battle.net) or Modrinth could not be reached, or for PrismLauncher instances where no
+Modrinth pack index is found (`modrinth.index.json` at the instance root,
+`minecraft\` or `.minecraft\`; the copy under `mrpack\` is not read). The Rockstar Games Launcher is detected and
 can be opened, but no games or update status are shown. The Riot Client is
 detected, but its game list and update status are not available (no Riot
 install was available for testing; reports from Riot users are welcome).

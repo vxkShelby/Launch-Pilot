@@ -5,6 +5,54 @@ LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md
 is updated in the same release. Releases before v0.7.0 have no entries here
 (see the git history).
 
+## Unreleased
+
+UNVERIFIED: nothing in this section was seen in the running app. The sort and
+shortcut rules have automated tests; the look, focus and screen-reader or
+voice-control behaviour do not.
+
+### Added
+- Sort by "Recently updated (Steam)": inside each launcher, the games Steam
+  updated last come first. Only Steam reports this date, so other launchers'
+  games, and Steam games without a date, are ordered by name.
+- **Privacy:** Settings > Keyboard shortcuts has a new "Single-key shortcuts"
+  switch (on by default). Off, J and K do nothing; the arrow keys still work
+  inside the list. The choice is stored on this PC as `lp.singleKeys`.
+
+### Changed
+- Closing Disk usage, Compare or Leftover folders goes back to Settings, on
+  the button that opened it, instead of the main window.
+- Dialogs are wider with slightly larger titles, and a checkbox stays next to
+  the first line of a long label.
+- In the top bar only the pending-update count is amber, not the whole line.
+- The "Working 1/3…" text on Update all is no longer faded.
+- Small text changes: launcher headers say "size known for 3 of 5", "Not found
+  on this PC" has the same arrow as the other sections, and the top and bottom
+  bars use the normal text font.
+
+### Fixes
+- Accessibility: the spoken names of the "Open launcher" and row "Restore"
+  buttons now start with the text on the button, and the name of Update all
+  follows its "Working 1/3…" text, so voice control can match them.
+- Enter closes the welcome dialog again right after it opens (since 0.9.6 it
+  needed Tab first).
+- Tabbing through a long dialog should no longer leave the focused control
+  behind the button bar at the bottom.
+- Screen readers: the same filter result twice in a row is announced again,
+  and a filter result no longer replaces another message announced just before.
+- The shortcut list and the introduction now say when J/K and the arrow keys
+  work (focus in the list; J/K also when nothing has focus).
+- A Steam game whose manifest has 0 as its update date no longer shows
+  "Updated" with a 1970 date.
+- A launcher with an empty list now says "no installed games found" instead of
+  "game list read: no installed games": for Epic, an unreadable folder also
+  gives an empty list.
+
+### Documentation
+- SUPPORT and the in-app text now say that mod checks cover only PrismLauncher
+  instances where a Modrinth pack index is found, and that notifications are
+  held back only while the window reports itself visible and focused.
+
 ## 0.9.6 - 2026-12-23
 
 ### Fixes

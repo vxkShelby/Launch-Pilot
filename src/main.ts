@@ -28,6 +28,9 @@ import {
   type LibraryEntry,
   filterAnnouncement,
   listKeyApplies,
+  type SortMode,
+  parseSortMode,
+  compareGames,
 } from "./logic";
 
 // Every field below mirrors the backend JSON (snake_case). `null` always means
@@ -77,7 +80,6 @@ type LaneState =
   | { kind: "error"; name: string; message: string; retrying: boolean; failedAt: number; last?: GoodRead };
 
 type StatusFilter = "all" | "pending" | "up_to_date" | "unknown";
-type SortMode = "name" | "status" | "last_played" | "play_time" | "size";
 type Theme = "system" | "dark" | "light";
 
 const STATUS_LABEL: Record<UpdateStatus, string> = {
@@ -102,7 +104,8 @@ const LAUNCHER_LABEL: Record<string, string> = {
 };
 
 // Providers whose list_games always returns [] (src-tauri/src/providers riot.rs,
-// rockstar.rs; keep in sync). For every other launcher an empty list was read and is empty.
+// rockstar.rs; keep in sync). For every other launcher an empty list means no installed game was found
+// (not proof there is none: Epic also returns an empty list when its manifest folder can't be read).
 const DETECT_ONLY = new Set(["riot", "rockstar"]);
 
 const PLAY_TIME_TIP = "From Steam's own localconfig.vdf. Steam doesn't document the unit; LaunchPilot reads it as minutes, so this is rounded.";
@@ -143,6 +146,7 @@ const LANE_ORDER_KEY = "lp.laneOrder";
 const URGENT_FIRST_KEY = "lp.urgentFirst";
 const LAST_SEEN_KEY = "lp.lastSeen";
 const QUIET_KEY = "lp.quietHours";
+const SINGLE_KEYS_KEY = "lp.singleKeys";
 // No answer from trigger_update / launch_game by then: stop waiting (the call may still act).
 const ACTION_TIMEOUT_MS = 30_000;
 
@@ -430,24 +434,7 @@ function allGames(): Game[] {
 }
 
 // ---------------------------------------------------------------- sorting
-const STATUS_RANK: Record<UpdateStatus, number> = { update_available: 0, updating: 1, unknown: 2, up_to_date: 3 };
-
-function cmpNullLast(a: number | null, b: number | null, desc: boolean): number {
-  if (a == null && b == null) return 0;
-  if (a == null) return 1;
-  if (b == null) return -1;
-  return desc ? b - a : a - b;
-}
-
-function compareGames(a: Game, b: Game): number {
-  let r = 0;
-  if (sortMode === "status") r = STATUS_RANK[a.status] - STATUS_RANK[b.status];
-  else if (sortMode === "last_played") r = cmpNullLast(a.last_played, b.last_played, true);
-  else if (sortMode === "play_time") r = cmpNullLast(a.play_time_minutes ?? null, b.play_time_minutes ?? null, true);
-  else if (sortMode === "size") r = cmpNullLast(a.size_bytes, b.size_bytes, true);
-  return r !== 0 ? r : NAME_COLLATOR.compare(a.name, b.name);
-}
-const NAME_COLLATOR = new Intl.Collator(); // same order as localeCompare, without a new collator per call
+const bySort = (a: Game, b: Game) => compareGames(a, b, sortMode);
 
 // --------------------------------------------------------------- icons (H2)
 // Icons are requested only when their <img> becomes visible (rows inside a
@@ -577,9 +564,13 @@ function setAction(text: string, autoClearMs = 0) {
   if (text) announce(text);
 }
 
+// A new line per message: the same sentence twice is still a change, and a second message does not
+// replace one that is waiting to be spoken. The region is not atomic, so only the new line is read.
 function announce(text: string) {
-  const el = $("#sr-status");
-  if (el) el.textContent = text;
+  const line = document.createElement("div");
+  line.textContent = text;
+  $("#sr-status")?.append(line);
+  window.setTimeout(() => line.remove(), 10_000);
 }
 
 // -------------------------------------------------------------- game rows
@@ -624,7 +615,8 @@ function buildSubLine(game: Game, result: ProviderResult): HTMLElement | null {
     }
   }
   if (game.installed_build) parts.push(`Build ${game.installed_build}`);
-  if (game.last_updated != null && formatDate(game.last_updated)) parts.push(`Updated ${formatDate(game.last_updated)}`);
+  // 0 = no date (it would show as 1970).
+  if (game.last_updated && formatDate(game.last_updated)) parts.push(`Updated ${formatDate(game.last_updated)}`);
   if (game.last_played != null && formatDate(game.last_played)) parts.push(`Last played ${formatDate(game.last_played)}`);
   if (game.install_date) parts.push(`Installed ${formatInstallDate(game.install_date)}`);
   if (game.play_time_minutes != null) {
@@ -746,9 +738,10 @@ function buildGameRow(game: Game, result: ProviderResult, isIgnored = false, sta
     btn.textContent = request ? "Update" : "Open launcher";
     btn.dataset.focusId = `update:${key}`;
     // The title is not spoken when aria-label is set, so the name says what the click really does.
+    // It starts with the visible label (WCAG 2.5.3), so voice control can match it.
     btn.setAttribute(
       "aria-label",
-      request ? `Update ${game.name}: asks ${launcherName} to verify it` : `Open ${launcherName} to update ${game.name}`,
+      request ? `Update ${game.name}: asks ${launcherName} to verify it` : `Open launcher to update ${game.name}: opens ${launcherName}`,
     );
     btn.title = request ? `Ask ${launcherName} to verify this game` : `Open ${launcherName} to update it there`;
     btn.onclick = () => {
@@ -793,7 +786,7 @@ function buildGameRow(game: Game, result: ProviderResult, isIgnored = false, sta
     rst.className = "btn-quiet";
     rst.textContent = "Restore";
     rst.dataset.focusId = `restore:${key}`;
-    rst.setAttribute("aria-label", `Stop ignoring ${game.name}`);
+    rst.setAttribute("aria-label", `Restore ${game.name}: stop ignoring its update`);
     rst.onclick = () => {
       ignored.delete(key);
       saveIgnored();
@@ -868,10 +861,10 @@ function renderLaneTimes() {
 function buildLauncherSection(launcher: string, result: ProviderResult, staleErr?: Extract<LaneState, { kind: "error" }>): HTMLElement {
   const stale = !!staleErr;
   const visible = visibleGamesOf(result);
-  const ignoredGames = result.games.filter((g) => ignored.has(gameKey(g))).sort(compareGames);
+  const ignoredGames = result.games.filter((g) => ignored.has(gameKey(g))).sort(bySort);
   const ignoredCount = ignoredGames.length;
-  const needsUpdate = visible.filter(isPending).sort(compareGames);
-  const rest = visible.filter((g) => !isPending(g)).sort(compareGames);
+  const needsUpdate = visible.filter(isPending).sort(bySort);
+  const rest = visible.filter((g) => !isPending(g)).sort(bySort);
   const counts = countPending(visible);
   const pendingTotal = counts.available + counts.updating;
   const label = launcherLabel(launcher, result.name);
@@ -918,7 +911,7 @@ function buildLauncherSection(launcher: string, result: ProviderResult, staleErr
   if (sized.length > 0) {
     metaText += ` · ${formatSize(totalBytes)}`;
     if (sized.length < visible.length) {
-      metaText += ` (${sized.length} of ${visible.length} sized)`;
+      metaText += ` (size known for ${sized.length} of ${visible.length})`;
       meta.title = "Only games with a known size are summed";
     }
   }
@@ -1030,7 +1023,7 @@ function buildConnectedRow(result: ProviderResult): HTMLElement {
   note.className = "muted connected-note";
   note.textContent = DETECT_ONLY.has(result.id)
     ? "detected; LaunchPilot can't read this launcher's game list"
-    : "game list read: no installed games";
+    : "no installed games found";
   name.append(buildLauncherIcon(result.id), buildRunningDot(result.running), launcherLabel(result.id, result.name), note);
   const btn = document.createElement("button");
   btn.textContent = "Open";
@@ -1286,9 +1279,12 @@ function updateStats() {
   const ignoredCount = allGames().length - visible.length;
   const counts = countPending(visible);
   const label = pendingLabel(counts);
-  statsEl.textContent = `${plural(visible.length, "game")} · ${label || "no updates"}${ignoredCount > 0 ? ` · ${ignoredCount} ignored` : ""}`;
-  statsEl.title = statsEl.textContent;
-  statsEl.classList.toggle("stats-pending", counts.available > 0);
+  // Only the part that needs attention is amber.
+  const pend = document.createElement("span");
+  pend.textContent = label || "no updates";
+  pend.classList.toggle("stats-pending", counts.available > 0);
+  statsEl.replaceChildren(`${plural(visible.length, "game")} · `, pend, ignoredCount > 0 ? ` · ${ignoredCount} ignored` : "");
+  statsEl.title = statsEl.textContent ?? "";
 
   if (updateAllBtn && !updateAllRunning) {
     const n = updatableGames().length;
@@ -1342,7 +1338,7 @@ function renderNotDetected() {
   const names = launcherIds.filter((id) => lanes.get(id)?.kind === "absent").map((id) => launcherLabel(id));
   // Hidden only until the first pass has an answer, not during every refresh.
   det.hidden = !firstPassDone || names.length === 0;
-  summary.textContent = `Not found on this PC (${names.length})`;
+  summary.replaceChildren(buildChevron(), `Not found on this PC (${names.length})`);
   list.textContent = `${names.join(", ")}. LaunchPilot looked for these launchers and found no install.`;
 }
 
@@ -1892,6 +1888,7 @@ async function runUpdateAll() {
   updateAllRunning = true;
   syncBusyButtons();
   btn.setAttribute("aria-busy", "true");
+  btn.removeAttribute("aria-label"); // the visible "Working 1/3…" is the name now; updateStats sets it again
   let requested = 0;
   const opened: string[] = [];
   let failedGames = 0;
@@ -2055,7 +2052,7 @@ function buildReport(): string {
   ];
   for (const state of lanes.values()) {
     if (state.kind !== "ok") continue;
-    for (const g of [...state.result.games].sort(compareGames)) {
+    for (const g of [...state.result.games].sort(bySort)) {
       const size = g.size_bytes == null ? dash : `${APPROX_SIZE_LAUNCHERS.has(g.launcher) ? "approx. " : ""}${formatSize(g.size_bytes)}`;
       lines.push(
         `| ${esc(launcherLabel(g.launcher, state.result.name))} | ${esc(g.name)} | ${STATUS_LABEL[g.status]}${ignored.has(gameKey(g)) ? " (ignored)" : ""} | ${size} | ${esc(g.installed_build ?? dash)} | ${(g.last_played != null && formatDate(g.last_played)) || dash} | ${(g.last_updated != null && formatDate(g.last_updated)) || dash} | ${g.play_time_minutes != null ? playTimeText(g.play_time_minutes) : dash} | ${g.status_reason ? esc(g.status_reason) : dash} |`,
@@ -2413,9 +2410,11 @@ function renderLaneOrderList(focusId = "") {
   }
 }
 
+const singleKeysOn = () => store.get(SINGLE_KEYS_KEY) !== "0"; // default on
+
 // j/k or Up/Down move between visible lane headers and game rows; Enter on a
 // row moves into its buttons (Enter/Space on a header opens/closes it natively).
-// Never while typing in a field or with a dialog open.
+// Never while typing in a field or with a dialog open. J/K can be switched off in Settings.
 function handleListKeys(e: KeyboardEvent) {
   if (e.ctrlKey || e.altKey || e.metaKey || document.querySelector("dialog[open]")) return;
   const t = e.target as HTMLElement;
@@ -2423,7 +2422,7 @@ function handleListKeys(e: KeyboardEvent) {
   const list = $("#game-list");
   if (!list) return;
   const inList = list.contains(t);
-  if (!listKeyApplies(e.key, inList, t === document.body)) return;
+  if (!listKeyApplies(e.key, inList, t === document.body, singleKeysOn())) return;
   const stops = [...list.querySelectorAll<HTMLElement>(".launcher-section > summary, .rest-section > summary, .game-row")].filter(
     // checkVisibility also excludes rows inside a closed <details> (offsetParent does not).
     (el) => (el.checkVisibility ? el.checkVisibility() : el.offsetParent !== null) && !el.closest("[hidden]"),
@@ -2537,8 +2536,7 @@ function setupControls() {
 
   const sortSelect = $<HTMLSelectElement>("#sort-select");
   if (sortSelect) {
-    const saved = store.get(SORT_KEY);
-    if (saved === "name" || saved === "status" || saved === "last_played" || saved === "play_time" || saved === "size") sortMode = saved;
+    sortMode = parseSortMode(store.get(SORT_KEY));
     sortSelect.value = sortMode;
     sortSelect.addEventListener("change", () => {
       sortMode = sortSelect.value as SortMode;
@@ -2549,18 +2547,24 @@ function setupControls() {
 
   const settings = $<HTMLDialogElement>("#settings-panel");
   setupDialog(settings);
-  $("#settings-btn")?.addEventListener("click", () => {
+  const openSettings = () => {
     renderIgnoredList();
     renderLaneOrderList();
     const urgent = $<HTMLInputElement>("#opt-urgent-first");
     if (urgent) urgent.checked = urgentFirst();
     settings?.showModal();
-  });
+  };
+  $("#settings-btn")?.addEventListener("click", openSettings);
+  // Dialogs opened from Settings go back to it, on the button that opened them.
+  const backToSettings = (opener: string) => {
+    openSettings();
+    $(opener)?.focus();
+  };
   const leftovers = $<HTMLDialogElement>("#leftovers-panel");
   setupDialog(leftovers);
   leftovers?.addEventListener("close", () => {
     leftoversToken++; // a late answer must not fill a closed dialog
-    $("#settings-btn")?.focus();
+    backToSettings("#find-leftovers");
   });
   $("#find-leftovers")?.addEventListener("click", () => {
     settings?.close();
@@ -2574,10 +2578,13 @@ function setupControls() {
   });
 
   // Library: disk usage, JSON copy, compare with another PC.
-  for (const id of ["#disk-panel", "#compare-panel"]) {
+  for (const [id, opener] of [
+    ["#disk-panel", "#open-disk"],
+    ["#compare-panel", "#open-compare"],
+  ]) {
     const dlg = $<HTMLDialogElement>(id);
     setupDialog(dlg);
-    dlg?.addEventListener("close", () => $("#settings-btn")?.focus());
+    dlg?.addEventListener("close", () => backToSettings(opener));
   }
   $("#disk-panel")?.addEventListener("close", () => diskToken++);
   $("#open-disk")?.addEventListener("click", () => {
@@ -2636,6 +2643,21 @@ function setupControls() {
     urgentBox.addEventListener("change", () => {
       store.set(URGENT_FIRST_KEY, urgentBox.checked ? "1" : "0");
       reorderList();
+    });
+  }
+
+  const singleKeysBox = $<HTMLInputElement>("#opt-single-keys");
+  if (singleKeysBox) {
+    // The footer hint, the shortcut list and the introduction name J/K only while they work.
+    const showHint = () =>
+      document.querySelectorAll<HTMLElement>(".jk-hint").forEach((el) => {
+        el.hidden = !singleKeysBox.checked;
+      });
+    singleKeysBox.checked = singleKeysOn();
+    showHint();
+    singleKeysBox.addEventListener("change", () => {
+      store.set(SINGLE_KEYS_KEY, singleKeysBox.checked ? "1" : "0");
+      showHint();
     });
   }
 
@@ -2713,6 +2735,13 @@ function setupOnboarding() {
   if (!dlg) return;
   setupDialog(dlg);
   dlg.addEventListener("close", () => store.set(ONBOARDING_SEEN_KEY, "1"));
+  // Focus starts on the title, not on "Got it": Enter there closes too. Not on auto-repeat (Enter held on
+  // "Show the introduction again"), and without passing the key on to the button that gets focus back.
+  $("#onboarding-title")?.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    if (!e.repeat) dlg.close();
+  });
   if (!store.get(ONBOARDING_SEEN_KEY)) dlg.showModal();
 }
 

@@ -66,7 +66,7 @@
   --font-ui: "IBM Plex Sans", "Segoe UI", Avenir, Helvetica, Arial, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
 
-  /* Two text sizes: caption 12px, body 14px at 100% (rem, so zoom scales them). */
+  /* Two text sizes: caption 12px, body 14px at 100% (rem, so zoom scales them); dialog titles are 16px. */
   --fs-cap: 0.8572rem;
   --fs-body: 1rem;
   --radius-control: 4px;
@@ -268,10 +268,8 @@ textarea:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: var(--font-mono);
   font-size: var(--fs-cap);
   font-variant-numeric: tabular-nums;
-  transition: color 0.15s ease;
 }
 
 .stats-pending {
@@ -331,6 +329,12 @@ button:hover:not(:disabled) {
 button:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+/* "Working 2/5…" is progress text: keep it readable. */
+#update-all-btn[aria-busy="true"]:disabled {
+  opacity: 1;
+  cursor: progress;
 }
 
 #update-all-btn,
@@ -882,8 +886,16 @@ dialog .btn-quiet {
 }
 
 .not-detected summary {
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
   cursor: pointer;
   padding: 0.25rem 0;
+  list-style: none;
+}
+
+.not-detected summary::-webkit-details-marker {
+  display: none;
 }
 
 .not-detected p {
@@ -1017,10 +1029,11 @@ dialog .btn-quiet {
 
 /* ----------------------------------------------------------- dialogs */
 dialog {
-  width: 26rem;
+  width: 32rem;
   max-width: calc(100vw - 2rem);
   max-height: calc(100vh - 2rem);
   overflow: auto;
+  scroll-padding-bottom: 4rem; /* a control reached with Tab stops above the sticky .dialog-actions */
   padding: 0;
   background: var(--bg-1);
   color: var(--ink);
@@ -1038,7 +1051,7 @@ dialog::backdrop {
 
 .dialog-card h2 {
   margin: 0 0 1rem;
-  font-size: var(--fs-body);
+  font-size: 1.1429rem;
   font-weight: 600;
 }
 
@@ -1072,9 +1085,13 @@ dialog::backdrop {
 
 .settings-check {
   display: flex;
-  align-items: center;
+  align-items: flex-start; /* a wrapped label keeps its box on the first line */
   gap: 0.6rem;
   margin-bottom: 0.5rem;
+}
+.settings-check > input[type="checkbox"] {
+  flex: none;
+  margin-top: calc((1.5rem - 13px) / 2); /* centred on one line of text */
 }
 
 .opt-error {
@@ -1181,7 +1198,6 @@ kbd {
   padding: 0.4rem 1.25rem;
   border-top: 1px solid var(--line);
   background: var(--bg-1);
-  font-family: var(--font-mono);
   font-size: var(--fs-cap);
 }
 
@@ -1326,6 +1342,7 @@ kbd {
 /* ------------------------------------------- library / quiet hours (0.9.4) */
 .quiet-row {
   flex-wrap: wrap;
+  align-items: center;
 }
 /* Disabled while notifications are off (the styled time fields would otherwise look live). */
 .quiet-row:has(input:disabled) {
