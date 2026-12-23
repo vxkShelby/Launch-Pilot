@@ -120,6 +120,10 @@ impl LauncherProvider for EpicProvider {
         read_manifests(&dir, eglv2_dir().as_deref())
     }
 
+    fn notice(&self) -> Option<String> {
+        old_list_notice(&self.manifests_dir()?, &eglv2_dir()?)
+    }
+
     // Process name not observed running here. CORROBORATED: its own installer registers the process as
     // "EpicGamesLauncher.exe" — the same name Epic uses in its own
     // launcher's window title and multiple third-party tools (e.g.
@@ -184,12 +188,8 @@ fn new_library_file(eglv2: &Path) -> Option<PathBuf> {
 
 const NEW_FORMAT_ERROR: &str = "Epic changed its library format; LaunchPilot cannot read it yet";
 
-/// Reads the `.item` manifests in `dir`. When the newer launcher's library file
-/// exists and there are no manifests, or it is newer than every one of them
-/// (left behind by a migration, so the list would be old), reports that instead
-/// of an empty or stale list. The new format is never parsed.
-fn read_manifests(dir: &Path, eglv2: Option<&Path>) -> Result<Vec<Game>, String> {
-    let item_files: Vec<PathBuf> = std::fs::read_dir(dir)
+fn item_files(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
         .map(|entries| {
             entries
                 .flatten()
@@ -197,14 +197,28 @@ fn read_manifests(dir: &Path, eglv2: Option<&Path>) -> Result<Vec<Game>, String>
                 .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("item"))
                 .collect()
         })
-        .unwrap_or_default();
-    if let Some(library) = eglv2.and_then(new_library_file) {
-        let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-        // `None` (no manifest, or no readable time) sorts before any time.
-        let newest_item = item_files.iter().map(|p| modified(p)).max().flatten();
-        if item_files.is_empty() || modified(&library) > newest_item {
-            return Err(NEW_FORMAT_ERROR.to_string());
-        }
+        .unwrap_or_default()
+}
+
+/// Said when the newer launcher's library file was written after every `.item`
+/// manifest. Only a hint: what makes the launcher rewrite either is not known,
+/// so the list is still shown (review R12 M1).
+fn old_list_notice(dir: &Path, eglv2: &Path) -> Option<String> {
+    let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let library = modified(&new_library_file(eglv2)?)?;
+    let newest_item = item_files(dir).iter().filter_map(|p| modified(p)).max()?;
+    (library > newest_item).then(|| {
+        "This list may be out of date: Epic also keeps a newer library file (installations.jsonl) that LaunchPilot cannot read".to_string()
+    })
+}
+
+/// Reads the `.item` manifests in `dir`. When there are none but the newer
+/// launcher's library file exists, reports that instead of an empty list
+/// (which would read as "no games installed"). The new format is never parsed.
+fn read_manifests(dir: &Path, eglv2: Option<&Path>) -> Result<Vec<Game>, String> {
+    let item_files = item_files(dir);
+    if item_files.is_empty() && eglv2.and_then(new_library_file).is_some() {
+        return Err(NEW_FORMAT_ERROR.to_string());
     }
 
     let mut games = Vec::new();
@@ -293,7 +307,7 @@ mod tests {
     const GAME_ITEM: &str = r#"{"DisplayName":"Some Game","AppName":"abc","AppVersionString":"1.0","InstallSize":5,"bIsApplication":true}"#;
 
     #[test]
-    fn new_launcher_library_file_without_newer_items_is_an_error() {
+    fn new_launcher_library_file_is_an_error_only_without_items() {
         let root = make_temp_dir("newfmt");
         let manifests = root.join("Manifests");
         let eglv2 = root.join("com.epicgames.eglv2");
@@ -314,7 +328,9 @@ mod tests {
         std::fs::write(manifests.join("notes.txt"), "x").unwrap();
         assert_eq!(read_manifests(&manifests, Some(&eglv2)).err().as_deref(), Some(NEW_FORMAT_ERROR));
 
-        // .item files at least as new as the library file: read as before.
+        assert_eq!(old_list_notice(&manifests, &eglv2), None); // the error covers it
+
+        // .item files present: always listed. Newer than the library file: no notice.
         std::fs::write(manifests.join("a.item"), GAME_ITEM).unwrap();
         std::fs::write(manifests.join("b.item"), GAME_ITEM).unwrap();
         let set_age = |path: &Path, secs: u64| {
@@ -328,9 +344,11 @@ mod tests {
         let games = read_manifests(&manifests, Some(&eglv2)).unwrap();
         assert_eq!(games.len(), 2);
         assert_eq!(games[0].name, "Some Game");
-        // The library file is newer than every .item: the old list is stale.
+        assert_eq!(old_list_notice(&manifests, &eglv2), None);
+        // The library file is newer than every .item: same list, with a notice.
         set_age(&library, 10);
-        assert_eq!(read_manifests(&manifests, Some(&eglv2)).err().as_deref(), Some(NEW_FORMAT_ERROR));
+        assert_eq!(read_manifests(&manifests, Some(&eglv2)).unwrap().len(), 2);
+        assert!(old_list_notice(&manifests, &eglv2).unwrap().contains("may be out of date"));
 
         std::fs::remove_dir_all(&root).unwrap();
     }
