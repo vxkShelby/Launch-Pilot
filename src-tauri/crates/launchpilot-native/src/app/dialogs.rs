@@ -4,12 +4,17 @@
 
 use super::*;
 use launchpilot_core::leftovers::Leftover;
-use launchpilot_core::logic::{compare_libraries, format_size, group_leftovers, library_json, parse_library, size_by_launcher, LibraryEntry};
+use launchpilot_core::logic::{
+    compare_libraries, format_size, group_leftovers, library_json, parse_library, size_by_launcher, LibraryEntry,
+};
 
 pub(super) enum Dialog {
     Leftovers(Option<Vec<Leftover>>),
     Disk(Option<Result<core::SpaceReport, String>>),
-    Compare { text: String, result: Option<Result<logic::LibraryDiff, String>> },
+    Compare {
+        text: String,
+        result: Option<Result<logic::LibraryDiff, String>>,
+    },
 }
 
 pub(super) enum Loaded {
@@ -23,8 +28,14 @@ fn kind_text(kind: &str) -> (&'static str, &'static str) {
             "Game folders no installed game points to",
             "This can be user data or a tool (for example Steam Controller Configs). Check before removing it.",
         ),
-        "orphan_shader_cache" => ("Shader caches without an installed game", "Steam rebuilds shader caches when a game needs them."),
-        "stuck_download" => ("Download folders without an installed game", "Leftovers of a download that no installed game owns."),
+        "orphan_shader_cache" => (
+            "Shader caches without an installed game",
+            "Steam rebuilds shader caches when a game needs them.",
+        ),
+        "stuck_download" => (
+            "Download folders without an installed game",
+            "Leftovers of a download that no installed game owns.",
+        ),
         _ => ("Other", ""),
     }
 }
@@ -53,7 +64,11 @@ impl App {
             .all_games()
             .into_iter()
             .filter(|g| g.launcher == "steam")
-            .map(|g| core::PendingItem { launcher: g.launcher.into(), game_id: g.id, bytes: g.size_bytes })
+            .map(|g| core::PendingItem {
+                launcher: g.launcher.into(),
+                game_id: g.id,
+                bytes: g.size_bytes,
+            })
             .collect();
         let (tx, ctx) = (self.load_tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
@@ -78,7 +93,13 @@ impl App {
     fn library_entries(&self) -> Vec<LibraryEntry> {
         self.all_games()
             .into_iter()
-            .map(|g| LibraryEntry { launcher: g.launcher.into(), id: g.id, name: g.name, status: g.status, build: g.installed_build })
+            .map(|g| LibraryEntry {
+                launcher: g.launcher.into(),
+                id: g.id,
+                name: g.name,
+                status: g.status,
+                build: g.installed_build,
+            })
             .collect()
     }
 
@@ -205,7 +226,10 @@ impl App {
                 ui.close();
             }
             if ui.button("Compare libraries…").clicked() {
-                self.dialog = Some(Dialog::Compare { text: String::new(), result: None });
+                self.dialog = Some(Dialog::Compare {
+                    text: String::new(),
+                    result: None,
+                });
                 ui.close();
             }
         });

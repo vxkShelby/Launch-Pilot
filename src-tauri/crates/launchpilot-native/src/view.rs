@@ -38,7 +38,11 @@ impl StatusFilter {
 
 /// Ignored rows match only the "All" chip: they are out of the counts on purpose.
 pub fn matches(g: &Game, launcher_name: &str, ignored: bool, query: &str, filter: StatusFilter) -> bool {
-    if !query.is_empty() && !format!("{} {}", g.name, launcher_name).to_lowercase().contains(&query.to_lowercase()) {
+    if !query.is_empty()
+        && !format!("{} {}", g.name, launcher_name)
+            .to_lowercase()
+            .contains(&query.to_lowercase())
+    {
         return false;
     }
     match filter {
@@ -90,7 +94,10 @@ pub fn local_parts(unix_secs: u64) -> Option<(u16, u16, u16, u16, u16)> {
     use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
     // FILETIME = 100 ns ticks since 1601-01-01.
     let ticks = unix_secs.checked_add(11_644_473_600)?.checked_mul(10_000_000)?;
-    let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let ft = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
     // SAFETY: plain out-structs on the stack; a null time zone means the current one.
     unsafe {
         let mut utc: SYSTEMTIME = std::mem::zeroed();
@@ -168,7 +175,8 @@ pub fn rel_time(ms: u64, now_ms: u64) -> String {
 /// shown as-is (date part), never converted.
 pub fn format_install_date(s: &str) -> &str {
     let b = s.as_bytes();
-    let looks_dated = b.len() >= 10 && b[4] == b'-' && b[7] == b'-' && b[..10].iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit());
+    let looks_dated =
+        b.len() >= 10 && b[4] == b'-' && b[7] == b'-' && b[..10].iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit());
     if looks_dated {
         &s[..10]
     } else {
@@ -193,8 +201,16 @@ pub fn sub_line(g: &Game, can_update: bool, now_secs: u64) -> Vec<Part> {
     if pending {
         match (g.status, g.update_bytes_total, g.update_bytes_done) {
             (UpdateStatus::Updating, Some(total), Some(done)) => {
-                let pct = if total > 0 { ((done as f64 / total as f64) * 100.0).floor().min(100.0) as u64 } else { 0 };
-                parts.push(part(format!("{} of {} ({pct}%)", format_size(Some(done)), format_size(Some(total)))));
+                let pct = if total > 0 {
+                    ((done as f64 / total as f64) * 100.0).floor().min(100.0) as u64
+                } else {
+                    0
+                };
+                parts.push(part(format!(
+                    "{} of {} ({pct}%)",
+                    format_size(Some(done)),
+                    format_size(Some(total))
+                )));
             }
             (_, Some(total), _) => parts.push(part(format!("{} to download", format_size(Some(total))))),
             _ => {}
@@ -203,7 +219,11 @@ pub fn sub_line(g: &Game, can_update: bool, now_secs: u64) -> Vec<Part> {
             let past = when.0 < now_secs;
             parts.push(Part {
                 text: format!("{} {}", if past { "Was scheduled for" } else { "Scheduled" }, when.1),
-                tip: Some(if past { "The time the launcher had planned for this update has passed" } else { "When the launcher plans to start this update" }),
+                tip: Some(if past {
+                    "The time the launcher had planned for this update has passed"
+                } else {
+                    "When the launcher plans to start this update"
+                }),
             });
         }
         if g.status == UpdateStatus::UpdateAvailable && !can_update {
@@ -223,7 +243,10 @@ pub fn sub_line(g: &Game, can_update: bool, now_secs: u64) -> Vec<Part> {
         parts.push(part(format!("Installed {}", format_install_date(d))));
     }
     if let Some(m) = g.play_time_minutes {
-        parts.push(Part { text: play_time_text(m), tip: Some(PLAY_TIME_TIP) });
+        parts.push(Part {
+            text: play_time_text(m),
+            tip: Some(PLAY_TIME_TIP),
+        });
     }
     if let Some(n) = g.workshop_pending.filter(|n| *n > 0) {
         parts.push(Part {
@@ -237,12 +260,17 @@ pub fn sub_line(g: &Game, can_update: bool, now_secs: u64) -> Vec<Part> {
 /// `Why unknown: …` / `Note: …` line under a row.
 pub fn reason_line(g: &Game) -> Option<String> {
     let r = g.status_reason.as_deref()?;
-    Some(if g.status == UpdateStatus::Unknown { format!("Why unknown: {r}") } else { format!("Note: {r}") })
+    Some(if g.status == UpdateStatus::Unknown {
+        format!("Why unknown: {r}")
+    } else {
+        format!("Note: {r}")
+    })
 }
 
 pub fn size_text(g: &Game) -> Option<String> {
     let approx = APPROX_SIZE_LAUNCHERS.contains(&g.launcher);
-    g.size_bytes.map(|b| format!("{}{}", if approx { "approx. " } else { "" }, format_size(Some(b))))
+    g.size_bytes
+        .map(|b| format!("{}{}", if approx { "approx. " } else { "" }, format_size(Some(b))))
 }
 
 /// Only Steam takes a per-game request; GOG opens the game's page; the rest
@@ -254,7 +282,10 @@ pub fn update_is_request(launcher: &str) -> bool {
 /// Message after a successful trigger_update: says only what was really done.
 pub fn update_sent_text(g: &Game, launcher_name: &str) -> String {
     match g.launcher {
-        "steam" => format!("Asked {launcher_name} to verify \"{}\". What it downloads is up to {launcher_name}.", g.name),
+        "steam" => format!(
+            "Asked {launcher_name} to verify \"{}\". What it downloads is up to {launcher_name}.",
+            g.name
+        ),
         "gog" => format!("Opened \"{}\" in {launcher_name}. Start the update there.", g.name),
         _ => format!("Opened {launcher_name}. Update \"{}\" there.", g.name),
     }
@@ -275,7 +306,13 @@ fn md_cell(s: &str) -> String {
 
 /// "Copy report": Markdown table of every game of the lanes read OK (web `buildReport`).
 /// `lanes` = (launcher name, games) of good reads; `failed` = names of lanes whose check failed.
-pub fn build_report(lanes: &[(String, Vec<Game>)], failed: &[String], is_ignored: impl Fn(&Game) -> bool, sort: SortMode, generated: &str) -> String {
+pub fn build_report(
+    lanes: &[(String, Vec<Game>)],
+    failed: &[String],
+    is_ignored: impl Fn(&Game) -> bool,
+    sort: SortMode,
+    generated: &str,
+) -> String {
     let dash = "—";
     let total: usize = lanes.iter().map(|(_, g)| g.len()).sum();
     let mut lines = vec![
@@ -308,7 +345,10 @@ pub fn build_report(lanes: &[(String, Vec<Game>)], failed: &[String], is_ignored
         }
     }
     if any_play_time {
-        lines.extend([String::new(), "Play time is read from Steam's localconfig.vdf; its unit (minutes) is inferred, so it is rounded.".into()]);
+        lines.extend([
+            String::new(),
+            "Play time is read from Steam's localconfig.vdf; its unit (minutes) is inferred, so it is rounded.".into(),
+        ]);
     }
     if !failed.is_empty() {
         lines.extend([String::new(), format!("Not included (latest check failed): {}.", failed.join(", "))]);
@@ -322,7 +362,13 @@ mod tests {
     fn report_cells_cannot_break_the_markdown_table() {
         let mut g = game("A|B\n*C*", UpdateStatus::UpToDate);
         g.status_reason = Some("x_y".into());
-        let r = build_report(&[("Steam".into(), vec![g])], &["GOG Galaxy".into()], |_| false, SortMode::Name, "now");
+        let r = build_report(
+            &[("Steam".into(), vec![g])],
+            &["GOG Galaxy".into()],
+            |_| false,
+            SortMode::Name,
+            "now",
+        );
         assert!(r.contains("| Steam | A\\|B \\*C\\* | Up to date | — | — |"), "{r}");
         assert!(r.contains("x\\_y"));
         assert!(r.ends_with("Not included (latest check failed): GOG Galaxy.\n"));
@@ -331,14 +377,23 @@ mod tests {
     use super::*;
 
     fn game(name: &str, status: UpdateStatus) -> Game {
-        Game { launcher: "steam", id: "1".into(), name: name.into(), status, ..Default::default() }
+        Game {
+            launcher: "steam",
+            id: "1".into(),
+            name: name.into(),
+            status,
+            ..Default::default()
+        }
     }
 
     #[test]
     fn filters_follow_the_web_chips_and_ignored_rows_match_only_all() {
         let g = game("Counter-Strike 2", UpdateStatus::UpdateAvailable);
         assert!(matches(&g, "Steam", false, "counter", StatusFilter::Pending));
-        assert!(matches(&g, "Steam", false, "steam", StatusFilter::All), "launcher name is searchable");
+        assert!(
+            matches(&g, "Steam", false, "steam", StatusFilter::All),
+            "launcher name is searchable"
+        );
         assert!(!matches(&g, "Steam", false, "", StatusFilter::UpToDate));
         assert!(!matches(&g, "Steam", true, "", StatusFilter::Pending));
         assert!(matches(&g, "Steam", true, "", StatusFilter::All));
@@ -351,7 +406,7 @@ mod tests {
         let b = game("a", UpdateStatus::UpdateAvailable);
         let mut c = game("c", UpdateStatus::Unknown);
         c.size_bytes = Some(9);
-        let mut v = vec![a, b, c];
+        let mut v = [a, b, c];
         v.sort_by(|x, y| compare_games(x, y, SortMode::Size));
         assert_eq!(v.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["c", "b", "a"]);
         v.sort_by(|x, y| compare_games(x, y, SortMode::Status));

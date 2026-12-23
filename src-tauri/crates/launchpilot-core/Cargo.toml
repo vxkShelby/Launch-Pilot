@@ -1,6 +1,7 @@
 [package]
 name = "launchpilot-core"
-version = "0.9.4"
+# Not published and not shown anywhere; the app version is in ../../Cargo.toml.
+version = "0.0.0"
 description = "LaunchPilot launcher providers and command logic, no UI toolkit dependency"
 authors = ["mmedv"]
 license = "MIT"

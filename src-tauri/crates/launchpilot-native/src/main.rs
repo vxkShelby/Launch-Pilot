@@ -31,8 +31,24 @@ fn flag(name: &str) -> bool {
 fn demo_backend(n: usize) -> app::Backend {
     use launchpilot_core::commands::ProviderResult;
     use launchpilot_core::providers::{Game, UpdateStatus};
-    const IDS: [&str; 10] = ["steam", "epic", "gog", "ea", "ubisoft", "battlenet", "prismlauncher", "wargaming", "ageofthering", "riot"];
-    let statuses = [UpdateStatus::UpToDate, UpdateStatus::UpdateAvailable, UpdateStatus::Unknown, UpdateStatus::Updating];
+    const IDS: [&str; 10] = [
+        "steam",
+        "epic",
+        "gog",
+        "ea",
+        "ubisoft",
+        "battlenet",
+        "prismlauncher",
+        "wargaming",
+        "ageofthering",
+        "riot",
+    ];
+    let statuses = [
+        UpdateStatus::UpToDate,
+        UpdateStatus::UpdateAvailable,
+        UpdateStatus::Unknown,
+        UpdateStatus::Updating,
+    ];
     app::Backend {
         ids: Arc::new(|| IDS.iter().map(|s| s.to_string()).collect()),
         fetch: Arc::new(move |id: &str| {
@@ -50,7 +66,15 @@ fn demo_backend(n: usize) -> app::Backend {
                     ..Default::default()
                 })
                 .collect();
-            Some(ProviderResult { id: lid, name: lid, games, running: false, can_launch: true, can_update: true, error: None })
+            Some(ProviderResult {
+                id: lid,
+                name: lid,
+                games,
+                running: false,
+                can_launch: true,
+                can_update: true,
+                error: None,
+            })
         }),
         action: Arc::new(|_, _, _| Ok(())),
         persist: false,
@@ -75,7 +99,8 @@ impl eframe::App for NativeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.ui(ui);
         if let Some(t) = self.exit_at {
-            ui.ctx().request_repaint_after(t.saturating_duration_since(std::time::Instant::now()));
+            ui.ctx()
+                .request_repaint_after(t.saturating_duration_since(std::time::Instant::now()));
         }
     }
 
@@ -87,7 +112,11 @@ impl eframe::App for NativeApp {
                 m.first_frame_ms,
                 m.first_pass_ms,
                 m.frames,
-                if m.frames > 0 { m.ui_time.as_secs_f64() * 1000.0 / m.frames as f64 } else { 0.0 },
+                if m.frames > 0 {
+                    m.ui_time.as_secs_f64() * 1000.0 / m.frames as f64
+                } else {
+                    0.0
+                },
                 m.rows_last_frame
             );
             use std::io::Write;
@@ -141,7 +170,10 @@ fn main() -> eframe::Result {
     if flag("--offscreen") {
         vp = vp.with_position([-20000.0, -20000.0]).with_active(false);
     }
-    let options = eframe::NativeOptions { viewport: vp, ..Default::default() };
+    let options = eframe::NativeOptions {
+        viewport: vp,
+        ..Default::default()
+    };
     let metrics_file = arg("--metrics");
     eframe::run_native(
         "LaunchPilot",

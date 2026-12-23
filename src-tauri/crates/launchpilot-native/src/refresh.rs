@@ -35,9 +35,18 @@ pub enum Lane {
     Loading,
     /// Launcher not installed: the lane is not shown.
     Absent,
-    Ok { result: ProviderResult, checked_at: u64 },
+    Ok {
+        result: ProviderResult,
+        checked_at: u64,
+    },
     /// `last` = the last good read, kept on screen marked as old.
-    Error { name: String, message: String, failed_at: u64, retrying: bool, last: Option<LastGood> },
+    Error {
+        name: String,
+        message: String,
+        failed_at: u64,
+        retrying: bool,
+        last: Option<LastGood>,
+    },
 }
 
 impl Lane {
@@ -45,13 +54,28 @@ impl Lane {
     /// it: a new error inherits `prev`'s good data (main.ts `setLane`).
     pub fn inherit_last(self, prev: Option<&Lane>) -> Lane {
         match self {
-            Lane::Error { name, message, failed_at, retrying, last: None } => {
+            Lane::Error {
+                name,
+                message,
+                failed_at,
+                retrying,
+                last: None,
+            } => {
                 let last = match prev {
-                    Some(Lane::Ok { result, checked_at }) => Some(LastGood { result: result.clone(), checked_at: *checked_at }),
+                    Some(Lane::Ok { result, checked_at }) => Some(LastGood {
+                        result: result.clone(),
+                        checked_at: *checked_at,
+                    }),
                     Some(Lane::Error { last, .. }) => last.clone(),
                     _ => None,
                 };
-                Lane::Error { name, message, failed_at, retrying, last }
+                Lane::Error {
+                    name,
+                    message,
+                    failed_at,
+                    retrying,
+                    last,
+                }
             }
             other => other,
         }
@@ -96,7 +120,20 @@ impl Refresher {
     /// `wake` is called from a worker thread after each answer (repaint request).
     pub fn new(fetch: Fetch, timeout: Duration, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (tx, rx) = channel();
-        Refresher { gen: 0, running: false, retrying: false, queued: false, waiting: HashMap::new(), settled: 0, total: 0, tx, rx, fetch, timeout, wake }
+        Refresher {
+            gen: 0,
+            running: false,
+            retrying: false,
+            queued: false,
+            waiting: HashMap::new(),
+            settled: 0,
+            total: 0,
+            tx,
+            rx,
+            fetch,
+            timeout,
+            wake,
+        }
     }
 
     pub fn running(&self) -> bool {
@@ -104,16 +141,31 @@ impl Refresher {
     }
 
     fn spawn(&self, id: &str) {
-        let (tx, fetch, wake, gen, id, failed_id) = (self.tx.clone(), self.fetch.clone(), self.wake.clone(), self.gen, id.to_string(), id.to_string());
+        let (tx, fetch, wake, gen, id, failed_id) = (
+            self.tx.clone(),
+            self.fetch.clone(),
+            self.wake.clone(),
+            self.gen,
+            id.to_string(),
+            id.to_string(),
+        );
         let spawned = std::thread::Builder::new().name(format!("provider-{id}")).spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fetch(&id)))
-                .map_err(|p| p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "provider check failed".into()));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fetch(&id))).map_err(|p| {
+                p.downcast_ref::<&str>()
+                    .map(|s| s.to_string())
+                    .or_else(|| p.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "provider check failed".into())
+            });
             let _ = tx.send(Answer { gen, id, result });
             wake();
         });
         if let Err(e) = spawned {
             // Reported through the normal path so the lane does not stay "Checking…".
-            let _ = self.tx.send(Answer { gen: self.gen, id: failed_id, result: Err(format!("could not start a worker thread: {e}")) });
+            let _ = self.tx.send(Answer {
+                gen: self.gen,
+                id: failed_id,
+                result: Err(format!("could not start a worker thread: {e}")),
+            });
         }
     }
 
@@ -166,19 +218,48 @@ impl Refresher {
                 Ok(None) => Lane::Absent,
                 Ok(Some(r)) => match r.error.clone() {
                     // A failed read is not "no games": say so.
-                    Some(message) => Lane::Error { name: r.name.to_string(), message, failed_at: now_ms(), retrying: false, last: None },
-                    None => Lane::Ok { result: r, checked_at: now_ms() },
+                    Some(message) => Lane::Error {
+                        name: r.name.to_string(),
+                        message,
+                        failed_at: now_ms(),
+                        retrying: false,
+                        last: None,
+                    },
+                    None => Lane::Ok {
+                        result: r,
+                        checked_at: now_ms(),
+                    },
                 },
-                Err(message) => Lane::Error { name: a.id.clone(), message, failed_at: now_ms(), retrying: false, last: None },
+                Err(message) => Lane::Error {
+                    name: a.id.clone(),
+                    message,
+                    failed_at: now_ms(),
+                    retrying: false,
+                    last: None,
+                },
             };
             out.lanes.push((a.id, lane));
         }
-        let expired: Vec<String> = self.waiting.iter().filter(|(_, t)| t.elapsed() >= self.timeout).map(|(id, _)| id.clone()).collect();
+        let expired: Vec<String> = self
+            .waiting
+            .iter()
+            .filter(|(_, t)| t.elapsed() >= self.timeout)
+            .map(|(id, _)| id.clone())
+            .collect();
         for id in expired {
             self.waiting.remove(&id);
             self.settled += 1;
             let message = format!("timed out after {} s", self.timeout.as_secs());
-            out.lanes.push((id.clone(), Lane::Error { name: id, message, failed_at: now_ms(), retrying: false, last: None }));
+            out.lanes.push((
+                id.clone(),
+                Lane::Error {
+                    name: id,
+                    message,
+                    failed_at: now_ms(),
+                    retrying: false,
+                    last: None,
+                },
+            ));
         }
         if self.waiting.is_empty() {
             if self.running {
@@ -205,7 +286,15 @@ mod tests {
     use launchpilot_core::commands::ProviderResult;
 
     fn result(id: &'static str, error: Option<&str>) -> ProviderResult {
-        ProviderResult { id, name: id, games: vec![], running: false, can_launch: false, can_update: true, error: error.map(Into::into) }
+        ProviderResult {
+            id,
+            name: id,
+            games: vec![],
+            running: false,
+            can_launch: false,
+            can_update: true,
+            error: error.map(Into::into),
+        }
     }
 
     fn wait_for(r: &mut Refresher, mut done: impl FnMut(&Polled) -> bool) -> Vec<(String, Lane)> {
@@ -280,7 +369,12 @@ mod tests {
         let fetch: Fetch = Arc::new(|_: &str| Some(result("a", None)));
         let mut r = Refresher::new(fetch, Duration::from_secs(5), Arc::new(|| {}));
         // Simulate an answer from generation 0 arriving during generation 1.
-        r.tx.send(Answer { gen: 0, id: "a".into(), result: Ok(None) }).unwrap();
+        r.tx.send(Answer {
+            gen: 0,
+            id: "a".into(),
+            result: Ok(None),
+        })
+        .unwrap();
         r.start_pass(&["a".into()]);
         let lanes = wait_for(&mut r, |p| p.pass_done);
         assert_eq!(lanes.len(), 1);
@@ -289,8 +383,17 @@ mod tests {
 
     #[test]
     fn a_failed_check_keeps_the_last_good_list() {
-        let ok = Lane::Ok { result: result("a", None), checked_at: 5 };
-        let err = Lane::Error { name: "a".into(), message: "x".into(), failed_at: 9, retrying: false, last: None };
+        let ok = Lane::Ok {
+            result: result("a", None),
+            checked_at: 5,
+        };
+        let err = Lane::Error {
+            name: "a".into(),
+            message: "x".into(),
+            failed_at: 9,
+            retrying: false,
+            last: None,
+        };
         let kept = err.clone().inherit_last(Some(&ok));
         assert!(matches!(&kept, Lane::Error { last: Some(l), .. } if l.checked_at == 5));
         // A second failure still carries the same last good read.

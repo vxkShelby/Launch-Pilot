@@ -1,6 +1,7 @@
-//! Pure UI rules ported from `src/logic.ts` (v0.9.4) so the native front end
-//! shares one tested definition. Same semantics; the 17 Node tests of
-//! `src/logic.test.mjs` are ported one-to-one at the bottom. Differences
+//! Pure UI rules ported from `src/logic.ts` (v0.9.6) so the native front end
+//! shares one tested definition. Same semantics; the Node tests of
+//! `src/logic.test.mjs` are ported at the bottom (`listKeyApplies` lives in the
+//! native app's `handle_keys`, with a UI test there). Differences
 //! from the TS version are marked `PORT:`.
 
 use crate::providers::UpdateStatus;
@@ -44,7 +45,11 @@ pub enum IgnoreVerdict {
 /// reads in a row. Unknown and failed reads keep it.
 pub fn ignore_verdict(entry: &IgnoredEntry, game: Option<(UpdateStatus, Option<&str>)>, missed_before: u32) -> IgnoreVerdict {
     let Some((status, installed_build)) = game else {
-        return if missed_before >= 1 { IgnoreVerdict::Drop } else { IgnoreVerdict::Missing };
+        return if missed_before >= 1 {
+            IgnoreVerdict::Drop
+        } else {
+            IgnoreVerdict::Missing
+        };
     };
     if let (Some(e), Some(g)) = (entry.build.as_deref(), installed_build) {
         if e != g {
@@ -115,12 +120,7 @@ fn launcher_of(key: &str) -> &str {
 /// as "new". Unknown on either side is not a change.
 /// PORT: iterates in key order (the TS object kept insertion order), so names
 /// inside one category may be listed in a different order.
-pub fn diff_snapshots(
-    prev: &Snapshot,
-    next: &Snapshot,
-    comparable: impl Fn(&str) -> bool,
-    is_ignored: impl Fn(&str) -> bool,
-) -> Changes {
+pub fn diff_snapshots(prev: &Snapshot, next: &Snapshot, comparable: impl Fn(&str) -> bool, is_ignored: impl Fn(&str) -> bool) -> Changes {
     let mut out = Changes::default();
     for (key, g) in next {
         if !comparable(launcher_of(key)) {
@@ -180,13 +180,25 @@ pub fn changes_text(c: &Changes) -> String {
     let n = |k: usize, one: &str, many: &str| format!("{k} {}", if k == 1 { one } else { many });
     let mut parts = Vec::new();
     if !c.new_updates.is_empty() {
-        parts.push(format!("{} ({})", n(c.new_updates.len(), "new update", "new updates"), names(&c.new_updates, 3)));
+        parts.push(format!(
+            "{} ({})",
+            n(c.new_updates.len(), "new update", "new updates"),
+            names(&c.new_updates, 3)
+        ));
     }
     if !c.finished.is_empty() {
-        parts.push(format!("{} ({})", n(c.finished.len(), "update finished", "updates finished"), names(&c.finished, 3)));
+        parts.push(format!(
+            "{} ({})",
+            n(c.finished.len(), "update finished", "updates finished"),
+            names(&c.finished, 3)
+        ));
     }
     if !c.new_games.is_empty() {
-        parts.push(format!("{} ({})", n(c.new_games.len(), "new game", "new games"), names(&c.new_games, 3)));
+        parts.push(format!(
+            "{} ({})",
+            n(c.new_games.len(), "new game", "new games"),
+            names(&c.new_games, 3)
+        ));
     }
     parts.join(" · ")
 }
@@ -203,7 +215,11 @@ pub fn order_lanes(ids: &[String], rank: impl Fn(&str) -> u8, user_order: &[Stri
     };
     let mut out = ids.to_vec();
     out.sort_by(|a, b| {
-        let r = if urgent_first { rank(a).cmp(&rank(b)) } else { std::cmp::Ordering::Equal };
+        let r = if urgent_first {
+            rank(a).cmp(&rank(b))
+        } else {
+            std::cmp::Ordering::Equal
+        };
         r.then_with(|| pos(a).cmp(&pos(b)))
     });
     out
@@ -254,12 +270,25 @@ pub fn group_leftovers(list: &[crate::leftovers::Leftover]) -> Vec<LeftoverGroup
         }
         match groups.iter_mut().find(|g| g.launcher == l.launcher && g.kind == l.kind) {
             Some(g) => g.items.push(l),
-            None => groups.push(LeftoverGroup { launcher: l.launcher, kind: l.kind, items: vec![l] }),
+            None => groups.push(LeftoverGroup {
+                launcher: l.launcher,
+                kind: l.kind,
+                items: vec![l],
+            }),
         }
     }
-    let kind_pos = |k: &str| LEFTOVER_KIND_ORDER.iter().position(|x| *x == k).unwrap_or(LEFTOVER_KIND_ORDER.len());
+    let kind_pos = |k: &str| {
+        LEFTOVER_KIND_ORDER
+            .iter()
+            .position(|x| *x == k)
+            .unwrap_or(LEFTOVER_KIND_ORDER.len())
+    };
     let lpos = |l: &str| launchers.iter().position(|x| *x == l).unwrap_or(0);
-    groups.sort_by(|a, b| lpos(a.launcher).cmp(&lpos(b.launcher)).then(kind_pos(a.kind).cmp(&kind_pos(b.kind))));
+    groups.sort_by(|a, b| {
+        lpos(a.launcher)
+            .cmp(&lpos(b.launcher))
+            .then(kind_pos(a.kind).cmp(&kind_pos(b.kind)))
+    });
     for g in &mut groups {
         g.items.sort_by(|a, b| a.path_display.cmp(&b.path_display));
     }
@@ -308,7 +337,12 @@ pub fn size_by_launcher<'a>(games: impl IntoIterator<Item = (&'a str, Option<u64
         let i = match m.iter().position(|e| e.launcher == launcher) {
             Some(i) => i,
             None => {
-                m.push(LauncherSize { launcher: launcher.to_string(), bytes: 0, sized: 0, no_size: 0 });
+                m.push(LauncherSize {
+                    launcher: launcher.to_string(),
+                    bytes: 0,
+                    sized: 0,
+                    no_size: 0,
+                });
                 m.len() - 1
             }
         };
@@ -351,7 +385,11 @@ pub fn library_json(games: &[LibraryEntry]) -> String {
     let mut out = Vec::new();
     let fmt = serde_json::ser::PrettyFormatter::with_indent(b" ");
     let mut ser = serde_json::Serializer::with_formatter(&mut out, fmt);
-    let doc = Doc { format: LIBRARY_FORMAT, version: 1, games };
+    let doc = Doc {
+        format: LIBRARY_FORMAT,
+        version: 1,
+        games,
+    };
     // Serialising plain strings/enums into a Vec cannot fail.
     doc.serialize(&mut ser).expect("library json");
     String::from_utf8(out).unwrap_or_default()
@@ -373,7 +411,10 @@ pub fn parse_library(text: &str) -> Result<Vec<LibraryEntry>, String> {
     }
     let data: serde_json::Value = serde_json::from_str(text)
         .map_err(|_| "That is not valid JSON. Paste the whole text from Copy library as JSON on the other PC.".to_string())?;
-    let games = match (data.get("format").and_then(|f| f.as_str()), data.get("games").and_then(|g| g.as_array())) {
+    let games = match (
+        data.get("format").and_then(|f| f.as_str()),
+        data.get("games").and_then(|g| g.as_array()),
+    ) {
         (Some(LIBRARY_FORMAT), Some(g)) if data.is_object() => g,
         _ => return Err("That JSON is not a LaunchPilot library.".into()),
     };
@@ -389,6 +430,12 @@ pub fn parse_library(text: &str) -> Result<Vec<LibraryEntry>, String> {
     let mut out = Vec::with_capacity(games.len());
     for e in games {
         let n = out.len() + 1;
+        if ["launcher", "id", "name"]
+            .iter()
+            .any(|k| e.get(k).and_then(|v| v.as_str()).is_some_and(|s| js_len(s) > MAX_FIELD_CHARS))
+        {
+            return Err(format!("Entry {n} has a launcher, id or name that is too long."));
+        }
         let (Some(launcher), Some(id), Some(name)) = (field(e, "launcher"), field(e, "id"), field(e, "name")) else {
             return Err(format!("Entry {n} is missing its launcher, id or name."));
         };
@@ -401,7 +448,13 @@ pub fn parse_library(text: &str) -> Result<Vec<LibraryEntry>, String> {
             .cloned()
             .and_then(|s| serde_json::from_value::<UpdateStatus>(s).ok())
             .unwrap_or(UpdateStatus::Unknown);
-        out.push(LibraryEntry { launcher, id, name, status, build });
+        out.push(LibraryEntry {
+            launcher,
+            id,
+            name,
+            status,
+            build,
+        });
     }
     Ok(out)
 }
@@ -441,6 +494,19 @@ pub fn compare_libraries(here: &[LibraryEntry], there: &[LibraryEntry]) -> Libra
     d.only_there.sort_by(|a, b| cmp_names(&a.name, &b.name));
     d.builds.sort_by(|a, b| cmp_names(&a.0.name, &b.0.name));
     d
+}
+
+// ----------------------------------------------------------------- filter
+/// Spoken after the user changes the filter. `empty_text` is the visible
+/// empty-state sentence, if any.
+pub fn filter_announcement(shown: usize, filtering: bool, empty_text: &str) -> String {
+    if !empty_text.is_empty() {
+        empty_text.into()
+    } else if !filtering {
+        "Filter cleared, all games shown.".into()
+    } else {
+        format!("{} shown.", plural(shown, "game"))
+    }
 }
 
 // ------------------------------------------------------------ formatting
@@ -534,13 +600,30 @@ mod tests {
 
     #[test]
     fn disk_usage_known_sizes_summed_unknown_only_counted() {
-        let r = size_by_launcher([("steam", Some(10)), ("battlenet", None), ("steam", Some(5)), ("steam", None), ("ea", Some(20))]);
-        let e = |l: &str, bytes, sized, no_size| LauncherSize { launcher: l.into(), bytes, sized, no_size };
+        let r = size_by_launcher([
+            ("steam", Some(10)),
+            ("battlenet", None),
+            ("steam", Some(5)),
+            ("steam", None),
+            ("ea", Some(20)),
+        ]);
+        let e = |l: &str, bytes, sized, no_size| LauncherSize {
+            launcher: l.into(),
+            bytes,
+            sized,
+            no_size,
+        };
         assert_eq!(r, vec![e("ea", 20, 1, 0), e("steam", 15, 2, 1), e("battlenet", 0, 0, 1)]);
     }
 
     fn le(launcher: &str, id: &str, name: &str, build: Option<&str>) -> LibraryEntry {
-        LibraryEntry { launcher: launcher.into(), id: id.into(), name: name.into(), status: UpToDate, build: build.map(Into::into) }
+        LibraryEntry {
+            launcher: launcher.into(),
+            id: id.into(),
+            name: name.into(),
+            status: UpToDate,
+            build: build.map(Into::into),
+        }
     }
 
     #[test]
@@ -569,20 +652,56 @@ mod tests {
             assert!(parse_library(bad).is_err(), "{bad}");
         }
         assert!(parse_library(&" ".repeat(MAX_LIBRARY_CHARS + 1)).is_err());
-        let long = format!(r#"{{"format":"launchpilot-library","games":[{{"launcher":"s","id":"1","name":"{}"}}]}}"#, "x".repeat(600));
-        assert!(parse_library(&long).is_err());
-        let ok = parse_library(r#"{"format":"launchpilot-library","games":[{"launcher":"s","id":"1","name":"<img src=x>","status":"pwned"}]}"#).unwrap();
-        assert_eq!(ok, vec![LibraryEntry { launcher: "s".into(), id: "1".into(), name: "<img src=x>".into(), status: Unknown, build: None }]);
+        let long = format!(
+            r#"{{"format":"launchpilot-library","games":[{{"launcher":"s","id":"1","name":"{}"}}]}}"#,
+            "x".repeat(600)
+        );
+        assert!(parse_library(&long).unwrap_err().contains("too long"));
+        let ok =
+            parse_library(r#"{"format":"launchpilot-library","games":[{"launcher":"s","id":"1","name":"<img src=x>","status":"pwned"}]}"#)
+                .unwrap();
+        assert_eq!(
+            ok,
+            vec![LibraryEntry {
+                launcher: "s".into(),
+                id: "1".into(),
+                name: "<img src=x>".into(),
+                status: Unknown,
+                build: None
+            }]
+        );
+    }
+
+    #[test]
+    fn filter_announcement_empty_text_wins_then_count_then_cleared() {
+        assert_eq!(filter_announcement(0, true, "No games match \"zz\"."), "No games match \"zz\".");
+        assert_eq!(filter_announcement(1, true, ""), "1 game shown.");
+        assert_eq!(filter_announcement(12, true, ""), "12 games shown.");
+        assert_eq!(filter_announcement(40, false, ""), "Filter cleared, all games shown.");
     }
 
     #[test]
     fn library_compare_only_here_only_there_builds() {
-        let here = [le("steam", "1", "B", Some("10")), le("steam", "2", "A", Some("5")), le("epic", "x", "C", None), le("gog", "g", "D", Some("1"))];
-        let there = [le("steam", "1", "B", Some("11")), le("steam", "3", "Z", None), le("epic", "x", "C", Some("9")), le("gog", "g", "D", Some("1"))];
+        let here = [
+            le("steam", "1", "B", Some("10")),
+            le("steam", "2", "A", Some("5")),
+            le("epic", "x", "C", None),
+            le("gog", "g", "D", Some("1")),
+        ];
+        let there = [
+            le("steam", "1", "B", Some("11")),
+            le("steam", "3", "Z", None),
+            le("epic", "x", "C", Some("9")),
+            le("gog", "g", "D", Some("1")),
+        ];
         let c = compare_libraries(&here, &there);
         assert_eq!(c.only_here.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["A"]);
         assert_eq!(c.only_there.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Z"]);
-        let b: Vec<String> = c.builds.iter().map(|(h, t)| format!("{}:{}>{}", h.name, h.build.as_deref().unwrap(), t.build.as_deref().unwrap())).collect();
+        let b: Vec<String> = c
+            .builds
+            .iter()
+            .map(|(h, t)| format!("{}:{}>{}", h.name, h.build.as_deref().unwrap(), t.build.as_deref().unwrap()))
+            .collect();
         assert_eq!(b, ["B:10>11"]);
     }
 
@@ -597,7 +716,12 @@ mod tests {
     #[test]
     fn leftovers_grouped_per_launcher_fixed_kind_order_unknown_last() {
         use crate::leftovers::Leftover;
-        let l = |kind: &'static str, path: &str, launcher: &'static str| Leftover { kind, launcher, path_display: path.into(), size_bytes: None };
+        let l = |kind: &'static str, path: &str, launcher: &'static str| Leftover {
+            kind,
+            launcher,
+            path_display: path.into(),
+            size_bytes: None,
+        };
         let list = [
             l("stuck_download", "D:\\b", "steam"),
             l("weird", "X", "steam"),
@@ -607,28 +731,46 @@ mod tests {
         ];
         let groups = group_leftovers(&list);
         let order: Vec<String> = groups.iter().map(|g| format!("{}/{}", g.launcher, g.kind)).collect();
-        assert_eq!(order, ["steam/orphan_folder", "steam/stuck_download", "steam/weird", "other/orphan_folder"]);
-        assert_eq!(groups[0].items.iter().map(|i| i.path_display.as_str()).collect::<Vec<_>>(), ["C:\\a", "D:\\z"]);
+        assert_eq!(
+            order,
+            ["steam/orphan_folder", "steam/stuck_download", "steam/weird", "other/orphan_folder"]
+        );
+        assert_eq!(
+            groups[0].items.iter().map(|i| i.path_display.as_str()).collect::<Vec<_>>(),
+            ["C:\\a", "D:\\z"]
+        );
         assert!(group_leftovers(&[]).is_empty());
     }
 
     fn entry() -> IgnoredEntry {
-        IgnoredEntry { label: "A (Steam)".into(), build: Some("1".into()) }
+        IgnoredEntry {
+            label: "A (Steam)".into(),
+            build: Some("1".into()),
+        }
     }
 
     #[test]
     fn ignore_kept_while_same_update_pending_or_unknown() {
         assert_eq!(ignore_verdict(&entry(), Some((UpdateAvailable, Some("1"))), 0), IgnoreVerdict::Keep);
         assert_eq!(ignore_verdict(&entry(), Some((Unknown, Some("1"))), 0), IgnoreVerdict::Keep);
-        let no_build = IgnoredEntry { label: "x".into(), build: None };
-        assert_eq!(ignore_verdict(&no_build, Some((UpdateAvailable, Some("9"))), 0), IgnoreVerdict::Keep);
+        let no_build = IgnoredEntry {
+            label: "x".into(),
+            build: None,
+        };
+        assert_eq!(
+            ignore_verdict(&no_build, Some((UpdateAvailable, Some("9"))), 0),
+            IgnoreVerdict::Keep
+        );
     }
 
     #[test]
     fn ignore_ends_on_up_to_date_updating_new_build() {
         assert_eq!(ignore_verdict(&entry(), Some((UpToDate, Some("1"))), 0), IgnoreVerdict::Drop);
         assert_eq!(ignore_verdict(&entry(), Some((Updating, Some("1"))), 0), IgnoreVerdict::Drop);
-        assert_eq!(ignore_verdict(&entry(), Some((UpdateAvailable, Some("2"))), 0), IgnoreVerdict::DropNewBuild);
+        assert_eq!(
+            ignore_verdict(&entry(), Some((UpdateAvailable, Some("2"))), 0),
+            IgnoreVerdict::DropNewBuild
+        );
     }
 
     #[test]
@@ -638,7 +780,11 @@ mod tests {
     }
 
     fn pg(status: UpdateStatus) -> [PendingGame<'static>; 1] {
-        [PendingGame { key: "s:1", name: "A", status }]
+        [PendingGame {
+            key: "s:1",
+            name: "A",
+            status,
+        }]
     }
 
     #[test]
@@ -667,12 +813,28 @@ mod tests {
     }
 
     fn snap(v: &[(&str, &str, UpdateStatus)]) -> Snapshot {
-        v.iter().map(|(k, n, st)| (k.to_string(), SnapEntry { name: n.to_string(), status: *st })).collect()
+        v.iter()
+            .map(|(k, n, st)| {
+                (
+                    k.to_string(),
+                    SnapEntry {
+                        name: n.to_string(),
+                        status: *st,
+                    },
+                )
+            })
+            .collect()
     }
 
     #[test]
     fn changes_new_update_finished_new_game_unknown_and_failed_ignored() {
-        let prev = snap(&[("s:1", "A", UpToDate), ("s:2", "B", UpdateAvailable), ("s:3", "C", Unknown), ("s:5", "E", Updating), ("g:1", "G", UpToDate)]);
+        let prev = snap(&[
+            ("s:1", "A", UpToDate),
+            ("s:2", "B", UpdateAvailable),
+            ("s:3", "C", Unknown),
+            ("s:5", "E", Updating),
+            ("g:1", "G", UpToDate),
+        ]);
         let next = snap(&[
             ("s:1", "A", UpdateAvailable),
             ("s:2", "B", UpToDate),
@@ -683,11 +845,21 @@ mod tests {
             ("g:2", "H", UpToDate),
         ]);
         let c = diff_snapshots(&prev, &next, |l| l == "s", |_| false);
-        assert_eq!(c, Changes { new_updates: s(&["A"]), finished: s(&["B"]), new_games: s(&["D"]) });
+        assert_eq!(
+            c,
+            Changes {
+                new_updates: s(&["A"]),
+                finished: s(&["B"]),
+                new_games: s(&["D"])
+            }
+        );
         assert_eq!(changes_text(&c), "1 new update (A) · 1 update finished (B) · 1 new game (D)");
         assert!(diff_snapshots(&prev, &next, |l| l == "s", |k| k == "s:1").new_updates.is_empty());
         assert_eq!(changes_text(&Changes::default()), "");
-        let many = Changes { new_updates: s(&["a", "b", "c", "d", "e"]), ..Default::default() };
+        let many = Changes {
+            new_updates: s(&["a", "b", "c", "d", "e"]),
+            ..Default::default()
+        };
         assert_eq!(changes_text(&many), "5 new updates (a, b, c and 2 more)");
     }
 
@@ -700,8 +872,14 @@ mod tests {
             _ => 2,
         };
         assert_eq!(order_lanes(&ids, rank, &[], true), s(&["gog", "ea", "steam", "epic"]));
-        assert_eq!(order_lanes(&ids, rank, &s(&["epic", "steam"]), true), s(&["gog", "ea", "epic", "steam"]));
-        assert_eq!(order_lanes(&ids, rank, &s(&["epic", "steam"]), false), s(&["epic", "steam", "gog", "ea"]));
+        assert_eq!(
+            order_lanes(&ids, rank, &s(&["epic", "steam"]), true),
+            s(&["gog", "ea", "epic", "steam"])
+        );
+        assert_eq!(
+            order_lanes(&ids, rank, &s(&["epic", "steam"]), false),
+            s(&["epic", "steam", "gog", "ea"])
+        );
     }
 
     #[test]
@@ -713,17 +891,46 @@ mod tests {
 
     #[test]
     fn failed_check_keeps_last_good_baseline_r4_m3() {
-        let p1 = StoredSnapshot { at: 1, ok: s(&["steam", "gog"]), games: snap(&[("steam:a", "A", UpToDate), ("gog:g", "A", UpToDate)]) };
-        let p2 = keep_failed_lanes(Some(&p1), StoredSnapshot { at: 2, ok: s(&["gog"]), games: snap(&[("gog:g", "A", UpToDate)]) });
+        let p1 = StoredSnapshot {
+            at: 1,
+            ok: s(&["steam", "gog"]),
+            games: snap(&[("steam:a", "A", UpToDate), ("gog:g", "A", UpToDate)]),
+        };
+        let p2 = keep_failed_lanes(
+            Some(&p1),
+            StoredSnapshot {
+                at: 2,
+                ok: s(&["gog"]),
+                games: snap(&[("gog:g", "A", UpToDate)]),
+            },
+        );
         let mut ok = p2.ok.clone();
         ok.sort();
         assert_eq!(ok, s(&["gog", "steam"]));
         assert_eq!(p2.at, 2);
         assert_eq!(p2.games["steam:a"].status, UpToDate);
-        let p3 = StoredSnapshot { at: 3, ok: s(&["steam", "gog"]), games: snap(&[("steam:a", "A", UpdateAvailable), ("gog:g", "A", UpToDate)]) };
-        let c = diff_snapshots(&p2.games, &p3.games, |l| p2.ok.iter().any(|x| x == l) && p3.ok.iter().any(|x| x == l), |_| false);
+        let p3 = StoredSnapshot {
+            at: 3,
+            ok: s(&["steam", "gog"]),
+            games: snap(&[("steam:a", "A", UpdateAvailable), ("gog:g", "A", UpToDate)]),
+        };
+        let c = diff_snapshots(
+            &p2.games,
+            &p3.games,
+            |l| p2.ok.iter().any(|x| x == l) && p3.ok.iter().any(|x| x == l),
+            |_| false,
+        );
         assert_eq!(c.new_updates, s(&["A"]));
-        assert!(keep_failed_lanes(Some(&p2), StoredSnapshot { at: 4, ok: s(&["steam", "gog"]), games: Snapshot::new() }).games.is_empty());
+        assert!(keep_failed_lanes(
+            Some(&p2),
+            StoredSnapshot {
+                at: 4,
+                ok: s(&["steam", "gog"]),
+                games: Snapshot::new()
+            }
+        )
+        .games
+        .is_empty());
         assert_eq!(keep_failed_lanes(None, p3.clone()), p3);
     }
 
