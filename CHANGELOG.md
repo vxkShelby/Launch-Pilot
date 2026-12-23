@@ -5,7 +5,7 @@ LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md
 is updated in the same release. Releases before v0.7.0 have no entries here
 (see the git history).
 
-## Unreleased
+## 0.9.6 - 2026-12-23
 
 ### Fixes
 - Wargaming Game Center: Open and Update now start `wgc.exe` from the
@@ -116,7 +116,7 @@ from the CSS colour values. Visual rendering is UNVERIFIED throughout.
 - Toolbar icons, launcher/game icons and the open/close chevrons now grow with
   the text size (Ctrl+Plus); at 100% they stay 16px / 6px.
 
-### Docs
+### Screenshots
 - `docs/screenshot.png` and every `docs/ph/*.png` still show v0.9.0 and were
   not retaken. `docs/ph/05-first-run-privacy.png` shows the old claim that
   nothing about your library leaves the PC, which is no longer true; it is
