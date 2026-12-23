@@ -201,7 +201,7 @@ impl EpicProvider {
 
 /// First token of a registry shell command: the quoted path, or the text up
 /// to the first space when unquoted.
-fn exe_from_command(command: &str) -> Option<PathBuf> {
+pub(super) fn exe_from_command(command: &str) -> Option<PathBuf> {
     let command = command.trim();
     let exe = if let Some(rest) = command.strip_prefix('"') {
         rest.split('"').next()?

@@ -50,6 +50,14 @@ fn client_exe_in(dir: &std::path::Path) -> Option<PathBuf> {
     Some(dir.join("wgc.exe")).filter(|p| p.is_file())
 }
 
+/// `wgc.exe` from the `wgc://` handler command (`"X:\...\wgc.exe" "%1"`):
+/// named `wgc.exe`, on a local drive, and existing; anything else is None.
+fn client_exe_from_command(command: &str) -> Option<PathBuf> {
+    let exe = super::epic::exe_from_command(command)?;
+    exe.file_name()?.to_str()?.eq_ignore_ascii_case("wgc.exe").then_some(())?;
+    client_exe_in(exe.parent()?)
+}
+
 /// Text of one XML reference (`amp`, `#38`, ...) as a string.
 fn resolve_ref(name: &str) -> String {
     quick_xml::escape::unescape(&format!("&{name};"))
@@ -186,11 +194,14 @@ impl WargamingProvider {
         Some(parse_game_info(&content, working_dir))
     }
 
-    /// `<install>\wgc.exe` from wgc_path.dat; without that file, the old
+    /// The exe Open/Update start: the `wgc://` handler in HKCR, else the old
     /// drive-letter scan for `<drive>:\Wargaming.net\GameCenter\wgc.exe`
-    /// (fixed/removable drives only).
+    /// (fixed/removable drives only). Never from wgc_path.dat, which any
+    /// local account can write (review L3); that file is only read for data.
     fn find_client_exe() -> Option<PathBuf> {
-        if let Some(exe) = Self::install_dir().and_then(|d| client_exe_in(&d)) {
+        let hkcr = winreg::RegKey::predef(winreg::enums::HKEY_CLASSES_ROOT);
+        let command: Option<String> = hkcr.open_subkey("wgc\\shell\\open\\command").and_then(|k| k.get_value("")).ok();
+        if let Some(exe) = command.as_deref().and_then(client_exe_from_command) {
             return Some(exe);
         }
         super::scannable_drive_letters()
@@ -311,6 +322,22 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(found, Some(dir.join("wgc.exe")));
         assert_eq!(client_exe_in(std::path::Path::new("\\\\host\\share\\GameCenter")), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn client_exe_from_handler_command_must_be_an_existing_local_wgc_exe() {
+        let dir = std::env::temp_dir().join(format!("launchpilot_test_wgccmd_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("wgc.exe"), b"").unwrap();
+        std::fs::write(dir.join("other.exe"), b"").unwrap();
+        let quoted = client_exe_from_command(&format!("\"{}\" \"%1\"", dir.join("wgc.exe").display()));
+        let other = client_exe_from_command(&format!("\"{}\" \"%1\"", dir.join("other.exe").display()));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(quoted, Some(dir.join("wgc.exe")));
+        assert_eq!(other, None);
+        assert_eq!(client_exe_from_command("\"\\\\host\\share\\wgc.exe\" \"%1\""), None);
+        assert_eq!(client_exe_from_command(""), None);
     }
 
     #[test]

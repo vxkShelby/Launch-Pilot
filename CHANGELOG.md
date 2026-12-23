@@ -5,6 +5,16 @@ LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md
 is updated in the same release. Releases before v0.7.0 have no entries here
 (see the git history).
 
+## Unreleased
+
+### Fixes
+- Wargaming Game Center: Open and Update now start `wgc.exe` from the
+  `wgc://` link handler Game Center registers in Windows, falling back to the
+  usual `<drive>:\Wargaming.net\GameCenter` folder. The `wgc_path.dat` file,
+  which any account on the PC can edit, is no longer used to pick the program
+  to run. UNVERIFIED: Open/Update were not clicked; the registry value was
+  only read and the path check is unit-tested.
+
 ## 0.9.5 - 2026-12-22
 
 ### Fixes
