@@ -35,13 +35,13 @@ they break one of these boundaries:
 
 - **Local data from other programs is untrusted input.** Launcher manifests,
   registry values and data files (Steam `.acf`/VDF, GOG, EA, Epic, Ubisoft,
-  Battle.net, Riot, Wargaming, PrismLauncher, Age of the Ring) must not make
+  Battle.net, Riot, Rockstar, Wargaming, PrismLauncher, Age of the Ring) must not make
   LaunchPilot crash, hang, read outside what it needs, or start a program the
   user did not choose. Examples: a crafted file that makes the Launch or Update
   button run a different exe, a path that points to a network share, a
   protocol link (`steam://`, `goggalaxy://`, ...) built from an id that escapes
   its expected format.
-- **Network responses are untrusted input.** GOG, Modrinth and GitHub replies
+- **Network responses are untrusted input.** GOG, Blizzard, Modrinth and GitHub replies
   must only affect the version shown, never what is executed.
 - **The interface (web view) must not gain more than it is given.** Anything
   that runs script in the web view, reaches the network from it despite the

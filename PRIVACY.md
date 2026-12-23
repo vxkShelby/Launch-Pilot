@@ -23,15 +23,17 @@ update check and download.
 
 | Host | Why | What the request contains | When |
 |---|---|---|---|
-| `content-system.gog.com` | Latest build of each installed GOG game, to compare with the installed build | The GOG **product id of each installed GOG game**, one request per game (`/products/<id>/os/windows/builds?generation=2`) | Every refresh, only if GOG Galaxy is detected |
-| `<region>.version.battle.net` (e.g. `eu.version.battle.net`) | Latest build of each installed Battle.net game, to compare with the installed build | The Battle.net **product code of each installed game** (e.g. `s2` for StarCraft II), one request per game (`/v2/products/<code>/versions`). The **region** of your install (e.g. `eu`, read from the game's `.build.info`) is part of the host name. No User-Agent is set (the HTTP client's default) | On a refresh, at most once per 10 minutes per game (the answer is kept in memory, never on disk), only if Battle.net games are detected |
-| `api.modrinth.com` | Latest version of each mod / pack file in a PrismLauncher instance that was installed from a Modrinth pack | The **Modrinth project id of each file**, plus that instance's **Minecraft version** and, for mods, its **mod loader** (e.g. Fabric) as query parameters. User-Agent `LaunchPilot` | Every refresh, one request per file, only for Modrinth-pack instances |
-| `api.github.com` | Latest PrismLauncher release, to compare with the installed PrismLauncher | Nothing beyond the fixed URL `/repos/PrismLauncher/PrismLauncher/releases/latest`. User-Agent `LaunchPilot` | At most every 6 hours (the answer is cached; a failed check is retried), only if PrismLauncher is detected |
-| `github.com` (this repository's releases; GitHub answers with redirects to `release-assets.githubusercontent.com`, which serves the file) | Is there a newer LaunchPilot? | Nothing beyond the fixed URL `/vxkShelby/Launch-Pilot/releases/latest/download/latest.json` | At startup and on each auto-refresh tick (default every 30 minutes; Off disables the timer) |
+| `content-system.gog.com` | Latest build of each installed GOG game, to compare with the installed build | The GOG **product id of each installed GOG game**, one request per game (`/products/<id>/os/windows/builds?generation=2`) | Every refresh, only if GOG games are registered on this PC (GOG Galaxy itself need not be installed); nothing is sent for DLC entries or games whose folder is gone |
+| `<region>.version.battle.net` (e.g. `eu.version.battle.net`) | Latest build of each installed Battle.net game, to compare with the installed build | The Battle.net **product code of each installed game** (e.g. `s2` for StarCraft II), one request per game (`/v2/products/<code>/versions`). The **region** of your install (e.g. `eu`, read from the game's `.build.info`) is part of the host name. No User-Agent is set (the HTTP client's default) | On a refresh. A good answer is reused for 10 minutes per game (kept in memory, never on disk, so a restart asks again); while Blizzard cannot be reached, every refresh tries again. Only if Battle.net games are detected |
+| `api.modrinth.com` | Latest version of each mod / pack file listed in a PrismLauncher instance's Modrinth pack index | The **Modrinth project id of each file**, plus that instance's **Minecraft version** and, for mods, its **mod loader** (e.g. Fabric) as query parameters. User-Agent `LaunchPilot` | Every refresh, one request per file, only for instances that have a `modrinth.index.json` at the instance root, `minecraft\` or `.minecraft\` (the copy Prism keeps under `mrpack\` is not read) |
+| `api.github.com` | Latest PrismLauncher release, to compare with the installed PrismLauncher | Nothing beyond the fixed URL `/repos/PrismLauncher/PrismLauncher/releases/latest`. User-Agent `LaunchPilot` | On a refresh. A good answer is reused for 6 hours (kept in memory, so a restart asks again); a failed check is repeated once after half a second and then on every refresh until it works. Only if PrismLauncher is detected |
+| `github.com` (this repository's releases; GitHub answers with redirects to `release-assets.githubusercontent.com`, which serves the file) | Is there a newer LaunchPilot? | Nothing beyond the fixed URL `/vxkShelby/Launch-Pilot/releases/latest/download/latest.json` | At startup and on each auto-refresh tick (default every 30 minutes; Off disables the timer) and on that timer's catch-up; never on a manual refresh; no further checks once an update has been found |
 | `api.github.com` (this repository's release assets; the download is redirected to `release-assets.githubusercontent.com`) | Download the LaunchPilot update installer | The asset URL listed in `latest.json` (`/repos/vxkShelby/Launch-Pilot/releases/assets/<id>`) | Only when you click **Install & restart**. The download is verified against the minisign public key built into the app before it is run |
 
-"Refresh" means app start, the Refresh button / F5, the auto-refresh timer,
-and the tray menu's **Refresh now**. With the tray option on, these timer
+"Refresh" means app start, the Refresh button / F5 / Ctrl+R, a Retry button,
+the auto-refresh timer (and its catch-up when the window is shown again after
+sleep), the tray menu's **Refresh now**, and the re-read a few seconds after
+you click Update or Update all. With the tray option on, these timer
 requests also run while the window is hidden.
 
 **What GOG, Blizzard and Modrinth can learn:** GOG receives the list of GOG
@@ -49,11 +51,14 @@ crash log.
 
 **Hand-offs to launchers.** The Update, Launch and Open buttons pass a link
 (`steam://`, `goggalaxy://`, `origin2://`, `uplay://`, `battlenet://`) or
-start the launcher's own exe. What that launcher then does online is
+start the launcher's own exe (Launch on GOG, EA and native Ubisoft games
+starts the game's exe). What that launcher then does online is
 governed by that launcher's own privacy policy, not this one.
 
-The app's web view is locked down by a Content Security Policy that blocks
-any network access from the interface itself; fonts and icons are local.
+The app's web view is locked down by a Content Security Policy that allows
+the interface to load scripts, styles, fonts and images only from the app
+itself (images also as inline data) and to connect only to the app's own backend (not yet checked on a
+release build); fonts and icons are local.
 Separately, the Microsoft Edge WebView2 Runtime that draws the window may
 contact Microsoft (e.g. `edge.microsoft.com`) on its own. That traffic comes
 from the runtime, not from LaunchPilot, and is governed by Microsoft's
@@ -65,8 +70,8 @@ privacy terms.
 |---|---|---|
 | Crash / error log (one line per entry, with a timestamp) | `%APPDATA%\LaunchPilot\crash.log` | When the app crashes, fails to start, or the tray icon cannot be created |
 | Background settings (`tray`, `notify` flags) | `%APPDATA%\LaunchPilot\settings.json` (written via `settings.json.tmp`) | When you change a background option in Settings |
-| Start with Windows | Registry value `LaunchPilot` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (the app path plus `--minimized`); Windows may also keep its own `StartupApproved` flag for it | Only while start-with-Windows is on; turning it off removes the value |
-| Interface preferences: `lp.refreshIntervalMinutes`, `lp.zoom`, `lp.onboardingSeen`, `lp.theme`, `lp.sort`, `lp.density`, `lp.laneOrder` (the order of launchers), `lp.urgentFirst`, `lp.quietHours` (quiet hours on/off and their start and end time), `lp.lastSeen` (a snapshot of the last-seen game statuses, used for the "what changed" line), `lp.ignored` (the **name, launcher and id of each game you chose to ignore**, and the build it was ignored at where known) | The app's WebView2 local storage, in its profile folder under `%LOCALAPPDATA%` | When you change them |
+| Start with Windows | Registry value `LaunchPilot` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (the app path in quotes plus `--minimized`). If Task Manager had switched the entry off, turning the option on also resets LaunchPilot's value under `...\Explorer\StartupApproved\Run`; an old all-users (HKLM) `Run` value pointing at this exe is deleted if the process may. Windows keeps the `StartupApproved` value after uninstall | Only while start-with-Windows is on; turning it off removes the value |
+| Interface preferences: `lp.refreshIntervalMinutes`, `lp.zoom`, `lp.onboardingSeen`, `lp.theme`, `lp.sort`, `lp.density`, `lp.laneOrder` (the order of launchers), `lp.urgentFirst`, `lp.quietHours` (quiet hours on/off and their start and end time), `lp.lastSeen` (the **launcher, id, name and status of every game** from the last check, with its time; used for the "what changed" line), `lp.ignored` (the **name, launcher and id of each game you chose to ignore**, and the build it was ignored at where known) | The app's WebView2 local storage, in its profile folder under `%LOCALAPPDATA%` | When you change them; `lp.lastSeen` after every check; `lp.onboardingSeen` when the welcome dialog is closed; `lp.ignored` also when an ignore ends by itself |
 | Library report | Your clipboard | Only when you click **Copy report** |
 | Library JSON (launcher, game id, name, status and build of each game; no folder paths, sizes, play times or user name) | Your clipboard | Only when you click **Copy library as JSON**. Where it goes from there is up to you; LaunchPilot sends it nowhere |
 | Leftover folder paths | Your clipboard | Only when you click **Copy path** or **Copy all paths** |
@@ -78,9 +83,11 @@ you attach it to a bug report yourself.
 **Removing it all.** The uninstaller (Settings > Apps) always removes the
 start-with-Windows `Run` value. With **Delete the application data** ticked it
 also removes `%LOCALAPPDATA%\dev.mmedv.launchpilot`, which holds the web view
-storage above. Up to and including v0.9.2 it does **not** remove
-`%APPDATA%\LaunchPilot` (`settings.json`, `crash.log`); delete that folder by
-hand.
+storage above. From v0.9.3 the uninstaller is written to remove
+`%APPDATA%\LaunchPilot` (`settings.json`, `crash.log`) too when that box is
+ticked, but this is UNVERIFIED: it has not been tested on a built installer
+yet. Check after uninstalling and delete the folder by hand if it is still
+there. Up to v0.9.2 it is never removed.
 
 ## Optional background features (all off by default)
 

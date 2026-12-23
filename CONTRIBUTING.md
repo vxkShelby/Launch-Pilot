@@ -98,14 +98,15 @@ script checks them.
    `LauncherProvider` (`src-tauri/src/providers/mod.rs`). Required:
    `id`, `display_name`, `detect`, `list_games`, `trigger_update`. Override the
    optional methods (`launch`, `supports_launch`, `supports_update`,
-   `process_names`, icons, `install_root`) only where the launcher really
+   `process_names`, `is_running`, icons, `install_root`) only where the launcher really
    supports them; the defaults mean "not available".
 2. Add `pub mod <id>;` and register it in `all_providers()` in the same file.
 3. Add the display name for the id in `src/main.ts`.
 4. Treat everything read from the launcher's files and registry as untrusted:
    no panics on malformed data, bounded parsing, ids checked before they go
    into a protocol link (`uri_safe_id`), exes started only from paths the
-   launcher registered.
+   launcher registered (the one exception is Ubisoft's disclosed best-match
+   exe, started without elevation).
 5. Add unit tests for the parser with a trimmed real sample (no personal
    paths or user names in fixtures).
 6. Update the README's per-launcher table with what is real for this launcher,
@@ -114,7 +115,8 @@ script checks them.
 ## Pull requests
 
 - One topic per pull request; keep unrelated formatting out.
-- Add a CHANGELOG.md line under the `Unreleased` section.
+- Add a CHANGELOG.md line under `## Unreleased` (or `## Unreleased (x.y.z)`);
+  create that section at the top if it is missing.
 - Never commit the updater private key (`src-tauri/*.key`), `.env` files or
   anything from `.research/`.
 - Fill in the pull request checklist.
