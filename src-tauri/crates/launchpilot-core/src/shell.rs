@@ -22,9 +22,13 @@ fn settings_path() -> PathBuf {
     crate::data_dir().join("settings.json")
 }
 
-/// A missing or corrupt file means defaults (everything off).
 pub fn load() -> Settings {
-    std::fs::read_to_string(settings_path())
+    load_from(&settings_path())
+}
+
+/// A missing or corrupt file means defaults (everything off).
+pub fn load_from(path: &std::path::Path) -> Settings {
+    std::fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()

@@ -125,7 +125,7 @@ pub struct App {
     snapshot_from_earlier_session: bool,
     shell: Box<dyn Shell>,
     shell_rx: Receiver<ShellEvent>,
-    /// The tray/notify opt-ins (settings.json, shared with the Tauri app).
+    /// The tray/notify opt-ins.
     settings: Settings,
     /// Read when Settings opens; the registry is the source of truth.
     autostart: bool,
@@ -168,6 +168,8 @@ pub struct App {
     load_tx: Sender<Loaded>,
     load_rx: Receiver<Loaded>,
     pub metrics: Metrics,
+    /// `--exit-after-ms`: quit then, like Quit in the tray menu.
+    pub exit_at: Option<Instant>,
     /// Called from worker threads when there is something for `tick`.
     wake: Arc<dyn Fn() + Send + Sync>,
 }
@@ -230,12 +232,14 @@ impl App {
                 start: Some(Instant::now()),
                 ..Default::default()
             },
+            exit_at: None,
             wake,
         };
         if app.settings.tray {
             if let Err(e) = app.shell.show_tray(true, &tooltip(None)) {
                 launchpilot_core::log_crash(&format!("native: tray: {e}"));
-                app.shell_error = format!("The tray icon could not be created: {e}");
+                app.shell_error =
+                    format!("The tray icon could not be created: {e}. Closing the window closes LaunchPilot until it is there.");
             }
         }
         app.refresh(false);
@@ -388,6 +392,10 @@ impl App {
             self.tray_count = Some(pending);
             self.shell.set_tooltip(&tooltip(Some(pending as u32)));
         }
+        if self.exit_at.is_some_and(|t| Instant::now() >= t) {
+            self.exit_at = None;
+            self.window_request = Some(WindowRequest::Quit);
+        }
     }
 
     // ------------------------------------------------- window, tray, toasts
@@ -415,6 +423,12 @@ impl App {
         if close_requested && !self.quitting && self.settings.tray && self.shell.tray_exists() {
             out.push(C::CancelClose);
             self.window_request = Some(WindowRequest::Hide);
+        }
+        // eframe shows the window after its first painted frame and would undo an
+        // earlier hide.
+        if self.window_request == Some(WindowRequest::Hide) && self.metrics.frames == 0 {
+            (self.wake)();
+            return out;
         }
         match self.take_window_request() {
             Some(WindowRequest::Show) => {
@@ -470,7 +484,13 @@ impl App {
                 .filter(|g| g.status == UpdateStatus::UpdateAvailable && !self.is_ignored(&view::game_key(g)))
                 .map(|g| g.name.as_str())
                 .collect();
-            names.retain(|n| still.contains(n.as_str()));
+            let (now, later): (Vec<_>, Vec<_>) = names.into_iter().partition(|n| still.contains(n.as_str()));
+            names = now;
+            // A missing name is only known to be done when every launcher was read;
+            // its own check may be the one that failed.
+            if !self.lanes.values().all(|l| matches!(l, Lane::Ok { .. } | Lane::Absent)) {
+                self.held_toasts = later;
+            }
         }
         for n in fresh {
             if !names.contains(&n) {
@@ -502,9 +522,10 @@ impl App {
         let created = on && !self.shell.tray_exists();
         if on {
             let tip = tooltip(self.tray_count.map(|n| n as u32));
-            self.shell
-                .show_tray(true, &tip)
-                .map_err(|e| format!("could not create the tray icon: {e}"))?;
+            if let Err(e) = self.shell.show_tray(true, &tip) {
+                self.remove_tray();
+                return Err(format!("could not create the tray icon: {e}"));
+            }
         }
         let next = Settings {
             tray: on,
@@ -539,7 +560,7 @@ impl App {
         if let Some(t) = self.refresher.next_deadline() {
             d = d.min(t);
         }
-        for t in [self.refresh_at, self.say_filter_at].into_iter().flatten() {
+        for t in [self.refresh_at, self.say_filter_at, self.exit_at].into_iter().flatten() {
             d = d.min(t.saturating_duration_since(Instant::now()));
         }
         if let Some(m) = self
@@ -1559,7 +1580,9 @@ mod ui_tests {
         saved: Vec<Settings>,
         autostart: bool,
         minutes: u32,
+        /// The taskbar refuses the icon; it stays pending until removed.
         fail_tray: bool,
+        pending_icon: bool,
         fail_save: bool,
     }
 
@@ -1568,7 +1591,8 @@ mod ui_tests {
     impl Shell for FakeShell {
         fn show_tray(&mut self, on: bool, tooltip: &str) -> Result<(), String> {
             let mut d = self.0.lock().unwrap();
-            if on && d.fail_tray {
+            d.pending_icon = on && d.fail_tray;
+            if d.pending_icon {
                 return Err("no taskbar".into());
             }
             d.tray = on;
@@ -1608,7 +1632,16 @@ mod ui_tests {
     type DeskRef = Arc<Mutex<Desk>>;
 
     fn harness_shell(backend: Backend, prefs: Prefs, settings: Settings) -> (Harness<'static, App>, DeskRef, Sender<ShellEvent>) {
-        let desk = DeskRef::default();
+        harness_desk(backend, prefs, settings, Desk::default())
+    }
+
+    fn harness_desk(
+        backend: Backend,
+        prefs: Prefs,
+        settings: Settings,
+        desk: Desk,
+    ) -> (Harness<'static, App>, DeskRef, Sender<ShellEvent>) {
+        let desk = Arc::new(Mutex::new(desk));
         let (tx, events) = channel();
         let shell = ShellParts {
             shell: Box::new(FakeShell(desk.clone())),
@@ -1860,6 +1893,10 @@ mod ui_tests {
         h.run();
         assert!(!h.state().settings.tray);
         assert!(h.state().shell_error.contains("no taskbar"));
+        assert!(
+            !desk.lock().unwrap().pending_icon,
+            "no icon may appear later for a setting that is off"
+        );
         assert_eq!(desk.lock().unwrap().saved.len(), 2);
     }
 
@@ -1921,6 +1958,55 @@ mod ui_tests {
         assert_eq!(app.window_commands(false, false, false), [C::Close]);
         assert!(!desk.lock().unwrap().tray, "no icon left behind");
         assert_eq!(app.window_commands(false, false, true), [], "Quit is not turned into hide");
+    }
+
+    #[test]
+    fn a_refused_tray_icon_at_start_never_hides_the_window() {
+        let desk = Desk {
+            fail_tray: true,
+            ..Default::default()
+        };
+        let (mut h, desk, _tx) = harness_desk(fake(Arc::default()), Prefs::default(), NOTIFY, desk);
+        let app = h.state_mut();
+        assert!(!app.tray_exists(), "main.rs opens the window for --minimized");
+        app.window_opened();
+        assert_eq!(app.window_commands(false, true, true), [], "closing closes, it does not hide");
+        assert!(app.window.shown && app.shell_error.contains("no taskbar"));
+        // The taskbar came up later and took the pending icon.
+        assert!(desk.lock().unwrap().pending_icon);
+        desk.lock().unwrap().tray = true;
+        assert_eq!(app.window_commands(false, true, true).len(), 2);
+        assert!(!app.window.shown);
+    }
+
+    #[test]
+    fn a_hide_before_the_first_painted_frame_waits_for_it() {
+        let (mut h, _desk, _tx) = harness_shell(fake(Arc::default()), Prefs::default(), NOTIFY);
+        let app = h.state_mut();
+        app.window_opened();
+        app.window_request = Some(WindowRequest::Hide);
+        app.metrics.frames = 0;
+        assert_eq!(app.window_commands(false, true, false), []);
+        assert!(app.window.shown);
+        app.metrics.frames = 1;
+        assert_eq!(app.window_commands(false, true, false), [egui::ViewportCommand::Visible(false)]);
+    }
+
+    #[test]
+    fn exit_after_quits_even_with_the_tray_on() {
+        use egui::ViewportCommand as C;
+        let (mut h, desk, _tx) = harness_shell(fake(Arc::default()), Prefs::default(), NOTIFY);
+        let app = h.state_mut();
+        app.window_opened();
+        app.exit_at = Some(Instant::now() + Duration::from_secs(3600));
+        app.tick();
+        assert_eq!(app.window_commands(false, true, false), []);
+        app.exit_at = Some(Instant::now());
+        assert!(app.next_wake() <= Duration::from_millis(50));
+        app.tick();
+        assert_eq!(app.window_commands(false, true, false), [C::Close]);
+        assert_eq!(app.window_commands(false, true, true), [], "not turned into hide");
+        assert!(!desk.lock().unwrap().tray);
     }
 
     #[test]
@@ -1998,6 +2084,44 @@ mod ui_tests {
         assert_eq!(desk.lock().unwrap().toasts, ["B: update available"]);
         refresh_and_wait(&mut h);
         assert_eq!(desk.lock().unwrap().toasts.len(), 1);
+    }
+
+    #[test]
+    fn a_held_toast_survives_a_failed_check_of_its_launcher() {
+        use UpdateStatus::*;
+        let games: Games = Arc::new(Mutex::new(vec![("A", UpToDate)]));
+        let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (inner, failing) = (changing(games.clone()), fail.clone());
+        let fetch = inner.fetch.clone();
+        let backend = Backend {
+            // Epic is not installed: an absent launcher is no failed check.
+            ids: Arc::new(|| vec!["steam".into(), "epic".into()]),
+            fetch: Arc::new(move |id: &str| {
+                let mut r = (id == "steam").then(|| fetch(id)).flatten()?;
+                if failing.load(std::sync::atomic::Ordering::SeqCst) {
+                    r.error = Some("config locked".into());
+                }
+                Some(r)
+            }),
+            ..inner
+        };
+        let quiet = Prefs {
+            quiet_on: true,
+            ..Default::default()
+        };
+        let (mut h, desk, _tx) = harness_shell(backend, quiet, NOTIFY);
+        desk.lock().unwrap().minutes = 23 * 60;
+        games.lock().unwrap()[0].1 = UpdateAvailable;
+        refresh_and_wait(&mut h);
+        // Quiet hours end, but this check fails.
+        desk.lock().unwrap().minutes = 9 * 60;
+        fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        refresh_and_wait(&mut h);
+        assert!(desk.lock().unwrap().toasts.is_empty());
+        fail.store(false, std::sync::atomic::Ordering::SeqCst);
+        refresh_and_wait(&mut h);
+        assert_eq!(desk.lock().unwrap().toasts, ["A: update available"]);
+        assert!(h.state().held_toasts.is_empty());
     }
 
     #[test]

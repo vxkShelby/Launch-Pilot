@@ -7,12 +7,12 @@
 //!
 //! Test/measurement flags (none changes what is read or started):
 //!   --offscreen         window placed far off-screen and not activated (UIA checks)
-//!   --exit-after-ms N   close by itself after N ms
+//!   --exit-after-ms N   quit after N ms, also from the tray
 //!   --demo N            N synthetic games instead of the real providers;
 //!                       Update/Launch then do nothing. Without a valid N the
 //!                       app exits with code 2; it never falls back to real data
 //!   --metrics FILE      append timing numbers to FILE on exit
-//!   --no-persist        do not read or write native-ui.json or settings.json, no
+//!   --no-persist        do not read or write native-ui.json or native-settings.json, no
 //!                       tray and no toasts (measurement runs)
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -109,7 +109,6 @@ fn demo_backend(n: usize) -> app::Backend {
 
 struct NativeApp {
     app: app::App,
-    exit_at: Option<std::time::Instant>,
     metrics_file: Option<String>,
 }
 
@@ -128,17 +127,10 @@ impl eframe::App for NativeApp {
             ctx.request_repaint(); // a Close is only acted on in the next frame
         }
         ctx.request_repaint_after(self.app.next_wake());
-        if self.exit_at.is_some_and(|t| std::time::Instant::now() >= t) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.ui(ui);
-        if let Some(t) = self.exit_at {
-            ui.ctx()
-                .request_repaint_after(t.saturating_duration_since(std::time::Instant::now()));
-        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -210,16 +202,13 @@ fn main() {
         } else {
             Box::new(shell::NoShell)
         },
-        settings: if real {
-            launchpilot_core::shell::load()
-        } else {
-            Default::default()
-        },
+        settings: if real { shell::load_settings() } else { Default::default() },
         events,
     };
     let waker = wake.clone();
     let mut app = app::App::new(backend, prefs, parts, Arc::new(move || waker.wake()));
     app.metrics.start = Some(t0);
+    app.exit_at = exit_after.map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms));
     // The Tauri app's rule: stay hidden only behind a tray icon that exists.
     let in_tray = minimized && app.tray_exists();
     if in_tray {
@@ -256,11 +245,7 @@ fn main() {
             let _ = wake.ctx.set(cc.egui_ctx.clone());
             app.window_opened();
             STARTUP_DONE.store(true, Ordering::SeqCst);
-            Ok(Box::new(NativeApp {
-                app,
-                exit_at: exit_after.map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms)),
-                metrics_file,
-            }))
+            Ok(Box::new(NativeApp { app, metrics_file }))
         }),
     );
     // For example no usable OpenGL driver.

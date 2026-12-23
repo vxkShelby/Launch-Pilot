@@ -11,16 +11,23 @@
 use crate::view;
 use launchpilot_core::shell::Settings;
 use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
 
 /// Ids of the unshipped preview. They differ from the installed Tauri app's on
 /// purpose, so trying the preview never takes over the app's "Start with
-/// Windows" entry or its single-instance slot. The bridge release must switch
-/// `RUN_VALUE` to `launchpilot_core::shell::APP_NAME`
-/// (docs/native-updater-migration.md).
+/// Windows" entry, its single-instance slot or its settings.json (both apps keep
+/// a copy in memory, so one would overwrite the other's change). The bridge
+/// release must switch `RUN_VALUE` to `launchpilot_core::shell::APP_NAME` and
+/// `SETTINGS_FILE` to settings.json (docs/native-updater-migration.md).
 pub const RUN_VALUE: &str = "LaunchPilotNativePreview";
-const INSTANCE_EVENT: &str = "Local\\LaunchPilotNativePreview";
+/// Not "LaunchPilotNativePreview": an earlier preview build has a mutex of that
+/// name, and an event cannot be created while it exists.
+const INSTANCE_EVENT: &str = "Local\\LaunchPilotNativePreviewOpen";
+const SETTINGS_FILE: &str = "native-settings.json";
 /// Toasts need an AppUserModelID that a Start menu shortcut carries: this is the
 /// one the Tauri installer registers. Without that install, Windows may drop them.
+/// It is the one id still shared: a preview toast is listed under the installed
+/// app and follows its Windows notification setting.
 const APP_USER_MODEL_ID: &str = "dev.mmedv.launchpilot";
 
 /// Asked for from outside the window: tray, toast click, second launch.
@@ -35,8 +42,11 @@ pub enum ShellEvent {
 
 /// The desktop side effects `App` may ask for.
 pub trait Shell {
-    /// Adds or removes the tray icon; doing so twice is fine.
+    /// Adds or removes the tray icon; doing so twice is fine. `Ok(on)` means the
+    /// taskbar confirmed the icon. After `Err` a pending icon may remain, which
+    /// appears if the taskbar starts later; `show_tray(false, ..)` drops it.
     fn show_tray(&mut self, on: bool, tooltip: &str) -> Result<(), String>;
+    /// Asks the taskbar now. In doubt false: the window then stays visible.
     fn tray_exists(&self) -> bool;
     fn set_tooltip(&mut self, tooltip: &str);
     fn toast(&mut self, body: &str) -> Result<(), String>;
@@ -86,17 +96,56 @@ impl Shell for NoShell {
     }
 }
 
+pub fn load_settings() -> Settings {
+    launchpilot_core::shell::load_from(&settings_path())
+}
+
+fn settings_path() -> std::path::PathBuf {
+    launchpilot_core::data_dir().join(SETTINGS_FILE)
+}
+
+/// Turns the tray icon's left-button messages into toggles. Windows sends a
+/// double-click as down, up, double-click, up; the second up must not undo the
+/// first.
+#[derive(Default)]
+struct ClickFilter {
+    last_toggle: Option<Instant>,
+    /// The next up ends a double-click, however long the button was held.
+    in_double: bool,
+}
+
+impl ClickFilter {
+    fn down(&mut self) {
+        self.in_double = false;
+    }
+    fn double(&mut self) {
+        self.in_double = true;
+    }
+    /// True if this button release is a click to act on.
+    fn up(&mut self, now: Instant, double_click_time: Duration) -> bool {
+        let second = std::mem::take(&mut self.in_double)
+            || self
+                .last_toggle
+                .is_some_and(|t| now.saturating_duration_since(t) <= double_click_time);
+        if !second {
+            self.last_toggle = Some(now);
+        }
+        !second
+    }
+}
+
 const NOT_IN_DEMO: &str = "not available in a test run";
 
 mod win {
     use super::*;
     use eframe::egui;
     use std::sync::mpsc::Sender;
-    use std::sync::{Arc, OnceLock};
+    use std::sync::{Arc, Mutex, OnceLock};
     use tray_icon::menu::{Menu, MenuEvent, MenuItem};
     use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentThreadId, SetEvent, WaitForSingleObject, INFINITE};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AllowSetForegroundWindow, DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, PostThreadMessageW, TranslateMessage,
         ASFW_ANY, MSG, PM_REMOVE, QS_ALLINPUT, WM_NULL, WM_QUIT,
@@ -132,6 +181,7 @@ mod win {
 
     pub struct RealShell {
         tray: Option<TrayIcon>,
+        tooltip: String,
         tx: Sender<ShellEvent>,
         wake: Arc<Waker>,
     }
@@ -140,15 +190,31 @@ mod win {
         /// Create once per process: tray-icon keeps one event handler for good.
         pub fn new(tx: Sender<ShellEvent>, wake: Arc<Waker>) -> Self {
             let (t, w) = (tx.clone(), wake.clone());
+            let clicks = Mutex::new(ClickFilter::default());
             TrayIconEvent::set_event_handler(Some(move |ev| {
-                if let TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } = ev
-                {
-                    let _ = t.send(ShellEvent::Toggle);
-                    w.wake();
+                let Ok(mut clicks) = clicks.lock() else { return };
+                match ev {
+                    TrayIconEvent::DoubleClick {
+                        button: MouseButton::Left, ..
+                    } => clicks.double(),
+                    TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Down,
+                        ..
+                    } => clicks.down(),
+                    TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } => {
+                        // SAFETY: no arguments, cannot fail.
+                        let window = Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }));
+                        if clicks.up(Instant::now(), window) {
+                            let _ = t.send(ShellEvent::Toggle);
+                            w.wake();
+                        }
+                    }
+                    _ => {}
                 }
             }));
             let (t, w) = (tx.clone(), wake.clone());
@@ -162,7 +228,12 @@ mod win {
                 let _ = t.send(event);
                 w.wake();
             })));
-            RealShell { tray: None, tx, wake }
+            RealShell {
+                tray: None,
+                tooltip: String::new(),
+                tx,
+                wake,
+            }
         }
     }
 
@@ -172,9 +243,10 @@ mod win {
                 self.tray = None;
                 return Ok(());
             }
-            if self.tray.is_some() {
+            if self.tray_exists() {
                 return Ok(());
             }
+            self.tray = None;
             // The Tauri app's "Update all…" is missing: this front end has no Update all.
             let item = |id: &str, text: &str| MenuItem::with_id(id, text, true, None);
             let menu = Menu::with_items(&[
@@ -193,12 +265,22 @@ mod win {
                 .build()
                 .map_err(|e| e.to_string())?;
             self.tray = Some(tray);
-            Ok(())
+            self.tooltip = tooltip.into();
+            // tray-icon 0.27 returns Ok even when the taskbar refused the icon.
+            if self.tray_exists() {
+                Ok(())
+            } else {
+                Err("the taskbar did not accept it".into())
+            }
         }
         fn tray_exists(&self) -> bool {
-            self.tray.is_some()
+            // Setting the tooltip again is NIM_MODIFY, which fails for an icon the
+            // taskbar does not have. Not `rect()`: what it returns for icons in the
+            // overflow area is unverified.
+            self.tray.as_ref().is_some_and(|t| t.set_tooltip(Some(&self.tooltip)).is_ok())
         }
         fn set_tooltip(&mut self, tooltip: &str) {
+            self.tooltip = tooltip.into();
             if let Some(t) = &self.tray {
                 let _ = t.set_tooltip(Some(tooltip));
             }
@@ -217,7 +299,7 @@ mod win {
                 .map_err(|e| e.to_string())
         }
         fn save_settings(&mut self, settings: &Settings) -> Result<(), String> {
-            launchpilot_core::shell::save(settings)
+            launchpilot_core::shell::write_json_atomic(&settings_path(), settings)
         }
         fn autostart(&self) -> bool {
             launchpilot_core::shell::autostart::is_enabled(RUN_VALUE)
@@ -352,4 +434,40 @@ pub use win::*;
 /// The app icon, for the window and the tray.
 pub fn app_icon() -> Result<eframe::egui::IconData, String> {
     eframe::icon_data::from_png_bytes(include_bytes!("../../../icons/32x32.png")).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_double_click_toggles_once() {
+        let (t0, window) = (Instant::now(), Duration::from_millis(500));
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let mut c = ClickFilter::default();
+        c.down();
+        assert!(c.up(at(0), window));
+        c.double();
+        assert!(!c.up(at(200), window));
+        // Second press held longer than the double-click time.
+        c.down();
+        assert!(c.up(at(1000), window));
+        c.double();
+        assert!(!c.up(at(3000), window));
+        // The release of a double-click never arrived: the next click still works.
+        c.double();
+        c.down();
+        assert!(c.up(at(5000), window));
+        // Without a double-click message, time alone decides.
+        c.down();
+        assert!(!c.up(at(5400), window));
+        c.down();
+        assert!(c.up(at(5600), window));
+    }
+
+    #[test]
+    fn the_preview_never_uses_the_installed_apps_settings() {
+        assert_ne!(settings_path().file_name().unwrap(), "settings.json");
+        assert_eq!(settings_path().parent().unwrap(), launchpilot_core::data_dir());
+    }
 }

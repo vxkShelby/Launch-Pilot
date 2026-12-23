@@ -52,8 +52,12 @@ not on the owner's machine, **before** a native installer is named in
    native app has no Update all. Add it or name it in the release notes.
 4. **The preview ids are switched** in `crates/launchpilot-native/src/shell.rs`:
    `RUN_VALUE` becomes `launchpilot_core::shell::APP_NAME`, or "Start with
-   Windows" is lost for every updated user. The instance name and the window
-   title drop their "preview" part.
+   Windows" is lost for every updated user. `SETTINGS_FILE` becomes
+   `settings.json`, or users lose their tray and notification choices. The
+   instance name and the window title drop their "preview" part. The toast
+   AppUserModelID already is the installed app's: Windows needs one that a Start
+   menu shortcut carries. Until the bridge, preview toasts are therefore listed
+   under the installed app and follow its Windows notification setting.
 5. **The exe has the Tauri app's file name** in the same directory. The Run
    value, the Start menu shortcut and the installer's running-app check all go
    by that path [U: the last one is from the NSIS template, not re-read here].
@@ -187,10 +191,10 @@ bundler for the first native releases and only swap the binary it packs:
   and its quoted `"<exe>" --minimized`
   form (`launchpilot_core::shell::autostart`), so "Start with Windows" keeps
   working after the switch.
-- `%APPDATA%\LaunchPilot\settings.json` (tray/notify opt-ins) is read by both
-  apps through `launchpilot_core::shell`. That already holds for the preview:
-  changing the tray or notification option there also changes it for an
-  installed Tauri app.
+- `%APPDATA%\LaunchPilot\settings.json` (tray/notify opt-ins): the bridge
+  release reads and writes the same file. Until then the preview uses its own
+  `native-settings.json` next to it. Each app keeps its settings in memory, so
+  with a shared file one would overwrite the other's change with an old copy.
 
 ### What is lost in the switch (tell users in the release notes)
 
