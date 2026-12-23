@@ -188,6 +188,7 @@ fn main() {
             std::process::exit(2);
         }
     };
+    shell::set_dpi_aware();
     let minimized = flag("--minimized");
     let wake = Arc::new(shell::Waker::new());
     let (shell_tx, events) = std::sync::mpsc::channel();

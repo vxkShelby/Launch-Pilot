@@ -232,6 +232,15 @@ mod win {
         }
     }
 
+    /// Call before the tray icon exists. winit sets the same mode, but only when
+    /// its event loop starts; the tray icon's own window would come first, and
+    /// Windows may then refuse the change and scale the app as a blurry bitmap.
+    pub fn set_dpi_aware() {
+        use windows_sys::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+        // SAFETY: a constant argument; failure leaves it to winit.
+        unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    }
+
     /// The hidden `--minimized` start: tray and refreshes run with no window at
     /// all, so nothing can appear or take focus. (eframe cannot start hidden: it
     /// shows its window after the first painted frame, whatever `with_visible`
