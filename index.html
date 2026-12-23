@@ -88,7 +88,8 @@
 
     <dialog id="onboarding-panel" aria-labelledby="onboarding-title">
       <div class="dialog-card">
-        <h2 id="onboarding-title">Welcome to LaunchPilot</h2>
+        <!-- Focus starts on the title so the dialog opens at its top, not scrolled to the button. -->
+        <h2 id="onboarding-title" tabindex="-1" autofocus>Welcome to LaunchPilot</h2>
         <p class="onboarding-intro">
           LaunchPilot reads what your installed launchers already know from files on this PC. No
           accounts, no telemetry, no analytics. It goes online only to check GitHub for its own updates
@@ -123,7 +124,7 @@
           <kbd>Enter</kbd> opens a launcher or moves into a game's buttons. The full list is in Settings.
         </p>
         <form method="dialog" class="dialog-actions">
-          <button id="onboarding-close" autofocus>Got it</button>
+          <button id="onboarding-close">Got it</button>
         </form>
       </div>
     </dialog>
@@ -189,7 +190,8 @@
           </div>
           <p class="muted settings-note">
             Notifications appear only while the window is hidden or unfocused. Quiet hours follow this PC's
-            clock; an update found during them is notified when they end, if it is still pending. With the
+            clock; an update found during them is notified when they end, if it is still pending. They can
+            be set only while "Notify me" is on. With the
             tray icon off, Start with Windows opens the normal window instead.
           </p>
           <p id="opt-error" class="settings-note opt-error" role="alert" hidden></p>

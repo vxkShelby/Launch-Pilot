@@ -290,3 +290,17 @@ export function moveLane(order: readonly string[], id: string, dir: -1 | 1): str
   [out[i], out[j]] = [out[j], out[i]];
   return out;
 }
+
+// Spoken after the user changes the filter. `emptyText` is the visible empty-state sentence, if any.
+export function filterAnnouncement(shown: number, filtering: boolean, emptyText: string): string {
+  if (emptyText) return emptyText;
+  if (!filtering) return "Filter cleared, all games shown.";
+  return shown === 1 ? "1 game shown." : `${shown} games shown.`;
+}
+
+// WCAG 2.1.4: single-letter J/K act only with focus in the list or on nothing (body),
+// never while another control has focus; arrows and Enter only inside the list.
+export function listKeyApplies(key: string, inList: boolean, onBody: boolean): boolean {
+  if (key === "j" || key === "k") return inList || onBody;
+  return inList && (key === "ArrowDown" || key === "ArrowUp" || key === "Enter");
+}
