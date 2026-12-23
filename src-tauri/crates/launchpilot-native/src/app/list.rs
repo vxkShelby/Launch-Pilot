@@ -100,11 +100,13 @@ struct LaneInfo<'a> {
 /// A group with a role and name for screen readers.
 fn group(ui: &mut egui::Ui, salt: (&str, &str), role: egui::accesskit::Role, name: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.scope_builder(egui::UiBuilder::new().scope_id(Id::unique(salt)), |ui| {
+        add(ui);
+        let bounds = node_bounds(ui.min_rect());
         ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
             n.set_role(role);
             n.set_label(name);
+            n.set_bounds(bounds);
         });
-        add(ui);
     });
 }
 
@@ -572,11 +574,8 @@ impl App {
             }
             self.stops.at.extend(buttons.iter().map(|id| (*id, Some(stop))));
         });
-        ui.horizontal_wrapped(|ui| {
-            let parts = view::sub_line(g, r.can_update, now_ms() / 1000);
-            if parts.is_empty() {
-                return;
-            }
+        let parts = view::sub_line(g, r.can_update, now_ms() / 1000);
+        let details = |ui: &mut egui::Ui| {
             ui.add_space(24.0);
             if let (UpdateStatus::Updating, Some(total), Some(done)) = (g.status, g.update_bytes_total, g.update_bytes_done) {
                 let part = if total > 0 { done as f32 / total as f32 } else { 0.0 };
@@ -593,7 +592,10 @@ impl App {
                     l.on_hover_text(t);
                 }
             }
-        });
+        };
+        if !parts.is_empty() {
+            ui.horizontal_wrapped(details);
+        }
         if let Some(why) = view::reason_line(g) {
             ui.horizontal_wrapped(|ui| {
                 ui.add_space(24.0);

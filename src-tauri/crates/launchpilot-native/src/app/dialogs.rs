@@ -111,11 +111,7 @@ impl App {
     fn load_failed(&mut self, e: String) {
         self.load_deadline = None;
         match &mut self.dialog {
-            Some(Dialog::Leftovers(slot @ None)) => {
-                let text = format!("Could not look for leftovers: {e}");
-                *slot = Some(Err(e));
-                self.say(text);
-            }
+            Some(Dialog::Leftovers(slot @ None)) => *slot = Some(Err(e)),
             Some(Dialog::Disk(slot @ None) | Dialog::UpdateAll { space: slot @ None, .. }) => *slot = Some(Err(e)),
             _ => {}
         }
@@ -154,27 +150,12 @@ impl App {
             if seq != self.dialog_seq {
                 continue; // closed, or a newer one is open
             }
-            let text = match (l, &mut self.dialog) {
-                (Loaded::Leftovers(v), Some(Dialog::Leftovers(slot @ None))) => {
-                    let text = leftovers_summary(&v);
-                    *slot = Some(Ok(v));
-                    text
-                }
-                (Loaded::Space(r), Some(Dialog::Disk(slot @ None))) => {
-                    *slot = Some(Ok(r));
-                    "Free space read.".into()
-                }
-                (Loaded::Space(r), Some(Dialog::UpdateAll { space: slot @ None, .. })) => {
-                    let text = short_of_space(&r);
-                    *slot = Some(Ok(r));
-                    text
-                }
+            match (l, &mut self.dialog) {
+                (Loaded::Leftovers(v), Some(Dialog::Leftovers(slot @ None))) => *slot = Some(Ok(v)),
+                (Loaded::Space(r), Some(Dialog::Disk(slot @ None) | Dialog::UpdateAll { space: slot @ None, .. })) => *slot = Some(Ok(r)),
                 _ => continue,
-            };
-            self.load_deadline = None;
-            if !text.is_empty() {
-                self.say(text);
             }
+            self.load_deadline = None;
         }
         if self.load_deadline.is_some_and(|t| Instant::now() >= t) {
             self.load_failed(format!("timed out after {} s", LEFTOVERS_TIMEOUT.as_secs()));
@@ -229,12 +210,11 @@ impl App {
         let mut close = false;
         let mut go = false;
         let modal = egui::Modal::new(Id::unique(("dialog", title))).show(ctx, |ui| {
-            if let Some(area) = ui.stack().iter().find(|s| s.kind() == Some(egui::UiKind::Modal)) {
-                ctx.accesskit_node_builder(area.unique_id, |n| {
-                    n.set_label(title);
-                    n.set_modal();
-                });
-            }
+            let area = ui
+                .stack()
+                .iter()
+                .find(|s| s.kind() == Some(egui::UiKind::Modal))
+                .map(|s| s.unique_id);
             ui.set_width((screen.width() - 48.0).clamp(200.0, 560.0));
             let heading = ui.add(egui::Label::new(RichText::new(title).heading()).sense(egui::Sense::focusable_noninteractive()));
             ctx.accesskit_node_builder(heading.id, |n| n.set_role(egui::accesskit::Role::Heading));
@@ -301,6 +281,14 @@ impl App {
                 }
                 self.dialog_actions = actions;
             });
+            if let Some(area) = area {
+                let bounds = node_bounds(ui.min_rect());
+                ctx.accesskit_node_builder(area, |n| {
+                    n.set_label(title);
+                    n.set_modal();
+                    n.set_bounds(bounds);
+                });
+            }
         });
         close |= modal.should_close();
         if self.dialog.is_some() {
@@ -391,12 +379,13 @@ impl App {
                 return;
             }
             Some(Err(e)) => {
-                ui.colored_label(error_color(ui), format!("Could not look for leftovers: {e}"));
+                let color = error_color(ui);
+                live_label(ui, RichText::new(format!("Could not look for leftovers: {e}")).color(color));
                 return;
             }
             Some(Ok(list)) => list,
         };
-        ui.label(leftovers_summary(list));
+        live_label(ui, leftovers_summary(list));
         for g in group_leftovers(list) {
             let (title, note) = kind_text(g.kind);
             section(ui, &format!("{}: {title} ({})", self.label(g.launcher), g.items.len()));
@@ -468,12 +457,13 @@ impl App {
                     let free = d
                         .free_bytes
                         .map_or("free space unreadable".into(), |f| format!("{} free", format_size(Some(f))));
-                    ui.label(format!(
+                    let line = format!(
                         "{} Steam games {} ({}){extra} · {free}",
                         d.drive,
                         format_size(Some(d.required_bytes)),
                         plural(d.games, "game")
-                    ));
+                    );
+                    live_label(ui, line);
                 }
                 if rep.unplaced > 0 {
                     ui.label(format!("Drive unknown for {}.", plural(rep.unplaced, "Steam game")));
@@ -522,20 +512,16 @@ impl App {
             self.dialog_wants_focus(&run, "first");
         }
         if run.clicked() {
-            let r = self.compare();
-            self.say(match &r {
-                Err(e) => e.clone(),
-                Ok(c) => c.summary.clone(),
-            });
-            *result = Some(r);
+            *result = Some(self.compare());
         }
         match result {
             None => {}
             Some(Err(e)) => {
-                ui.colored_label(error_color(ui), e.as_str());
+                let color = error_color(ui);
+                live_label(ui, RichText::new(e).color(color));
             }
             Some(Ok(c)) => {
-                ui.label(&c.summary);
+                live_label(ui, &c.summary);
                 for (title, lines, none) in &c.lists {
                     section(ui, &format!("{title} ({})", lines.len()));
                     if lines.is_empty() {
@@ -653,7 +639,8 @@ fn confirm_ui(ui: &mut egui::Ui, text: &update_all::Confirm, space: Option<&Resu
         }
         let warning = short_of_space(r);
         if !warning.is_empty() {
-            ui.colored_label(error_color(ui), warning);
+            let color = error_color(ui);
+            live_label(ui, RichText::new(warning).color(color));
         }
     }
     ui.weak("Only Steam takes a request for a specific game; other launchers are opened once and you start the updates there. What happens next is up to each launcher.");

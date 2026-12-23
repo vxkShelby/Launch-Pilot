@@ -48,13 +48,15 @@ not on the owner's machine, **before** a native installer is named in
    (`shell::run_without_window`); it has never been run on a desktop [U].
 3. **Tray parity.** Users with `tray: true` keep a tray icon, close-to-tray, the
    menu, and the pending count in the tooltip. Code is on this branch, not run
-   [U]. Known gap: the native tray menu has no "Update all…", because the
-   native app has no Update all. Add it or name it in the release notes.
+   [U]. The menu has "Update all…" too; it only opens the confirmation. Known
+   gap: no progress on the taskbar button while Update all sends its requests.
 4. **The preview ids are switched** in `crates/launchpilot-native/src/shell.rs`:
    `RUN_VALUE` becomes `launchpilot_core::shell::APP_NAME`, or "Start with
    Windows" is lost for every updated user. `SETTINGS_FILE` becomes
    `settings.json`, or users lose their tray and notification choices. The
-   instance name and the window title drop their "preview" part. The toast
+   instance name, the window title and the version label drop their "preview"
+   part, and the two privacy texts in `app/dialogs.rs` (Settings, introduction)
+   name the app's own update check again. The toast
    AppUserModelID already is the installed app's: Windows needs one that a Start
    menu shortcut carries. Until the bridge, preview toasts are therefore listed
    under the installed app and follow its Windows notification setting.
@@ -202,7 +204,11 @@ bundler for the first native releases and only swap the binary it packs:
   ignored updates, lane order, last check snapshot). The native app keeps
   its own `%APPDATA%\LaunchPilot\native-ui.json` and starts from defaults
   [F] `crates/launchpilot-native/src/prefs.rs`. Reading the old
-  localStorage from the WebView2 profile without WebView2 was not attempted.
+  localStorage from the WebView2 profile without WebView2 was not attempted
+  [U]: it is a LevelDB store with an internal key format. The dependable way is
+  a last web release that writes `lp.*` to a JSON file next to
+  `settings.json`, which the native app imports on its first start. That
+  release has to reach users before the bridge. Not designed further here.
 - The WebView2 profile folder `%LOCALAPPDATA%\dev.mmedv.launchpilot\EBWebView`
   stays behind until uninstall (the template removes bundle-id folders on an
   uninstall with the box ticked [F] `hooks.nsh` comment).

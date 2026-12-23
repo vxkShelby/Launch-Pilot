@@ -386,10 +386,7 @@ impl App {
     fn said_ui(&self, ui: &mut egui::Ui) {
         for m in &self.said {
             let scope = egui::UiBuilder::new().scope_id(Id::unique(("said", m.n)));
-            ui.scope_builder(scope, |ui| {
-                let l = ui.label(&m.text);
-                ui.ctx().accesskit_node_builder(l.id, |n| n.set_live(egui::accesskit::Live::Polite));
-            });
+            ui.scope_builder(scope, |ui| live_label(ui, &m.text));
         }
     }
 
@@ -1677,6 +1674,17 @@ fn line(ui: &egui::Ui, id: Id) -> egui::UiBuilder {
         .layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true))
 }
 
+/// A label that a screen reader speaks when it appears or changes.
+fn live_label(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) {
+    let l = ui.label(text);
+    ui.ctx().accesskit_node_builder(l.id, |n| n.set_live(egui::accesskit::Live::Polite));
+}
+
+/// egui gives only widgets a position in the accessibility tree, not groups.
+fn node_bounds(r: egui::Rect) -> egui::accesskit::Rect {
+    egui::accesskit::Rect::new(r.left().into(), r.top().into(), r.right().into(), r.bottom().into())
+}
+
 /// Section heading of the Settings dialog.
 fn section(ui: &mut egui::Ui, text: &str) {
     ui.add_space(12.0);
@@ -2002,6 +2010,7 @@ mod ui_tests {
             for bg in [v.panel_fill, v.window_fill, v.extreme_bg_color] {
                 assert!(contrast(weak, bg) >= 4.5, "weak text {theme:?} on {bg:?}: {}", contrast(weak, bg));
                 assert!(contrast(error_text(v.dark_mode), bg) >= 4.5, "error text {theme:?} on {bg:?}");
+                assert!(contrast(pending_text(v.dark_mode), bg) >= 4.5, "pending text {theme:?} on {bg:?}");
             }
             for s in [
                 UpdateStatus::UpdateAvailable,
@@ -2220,14 +2229,14 @@ mod ui_tests {
         h.get_all_by_label(field).last().unwrap().type_text("nope");
         h.run();
         click(&mut h, "Compare");
-        assert!(last_said(&h).contains("not valid JSON"), "{}", last_said(&h));
+        h.get_by_label_contains("not valid JSON");
         h.event(egui::Event::Paste("x".repeat(logic::MAX_LIBRARY_CHARS + 1)));
         h.run();
         assert!(h.query_by_label(field).is_none());
         assert!(h.get_by_label("Compare").is_focused());
         h.key_press(Key::Enter);
         h.run();
-        assert!(last_said(&h).contains("more than 2 MB"), "{}", last_said(&h));
+        h.get_by_label_contains("more than 2 MB");
         h.state_mut().compare_text = r#"{"format":"launchpilot-library","version":1,"games":[{"launcher":"steam","id":"730","name":"Counter-Strike 2","status":"up_to_date","build":"2"},{"launcher":"epic","id":"x","name":"Fortnite"}]}"#.into();
         h.run();
         click(&mut h, "Compare");
@@ -2250,15 +2259,13 @@ mod ui_tests {
         h.run_steps(2);
         h.state_mut().load_deadline = Some(Instant::now());
         h.run();
-        h.get_all_by_label("Could not look for leftovers: timed out after 30 s")
-            .next()
-            .unwrap();
+        h.get_by_label("Could not look for leftovers: timed out after 30 s");
         std::thread::sleep(Duration::from_millis(300));
         h.run();
         assert!(matches!(h.state().dialog, Some(Dialog::Leftovers(Some(Err(_))))));
         h.state_mut().open_leftovers();
         until(&mut h, "the search", |a| matches!(a.dialog, Some(Dialog::Leftovers(Some(Ok(_))))));
-        assert!(last_said(&h).starts_with("Nothing found."));
+        h.get_by_label_contains("Nothing found.");
     }
 
     #[test]
@@ -2379,11 +2386,7 @@ mod ui_tests {
         h.get_by_label_contains("Steam: 1 game. LaunchPilot asks Steam to verify each one");
         h.get_by_label_contains("EA app: 2 games. LaunchPilot only opens EA app; you start the updates there.");
         h.get_by_label("Known download size: 1 KB (1 of 5 games); size unknown for 4 games.");
-        assert!(
-            h.get_all_by_label_contains("Not enough free space: D: needs at least 2 KB but has 1 KB free")
-                .count()
-                >= 1
-        );
+        h.get_by_label_contains("Not enough free space: D: needs at least 2 KB but has 1 KB free");
         assert!(h.get_by_label("Cancel").is_focused(), "the safe button has focus");
         h.key_press(Key::Enter);
         h.run();
