@@ -8,8 +8,9 @@ is updated in the same release. Releases before v0.7.0 have no entries here
 ## Unreleased
 
 UNVERIFIED: nothing in this section was seen in the running app. The sort and
-shortcut rules have automated tests; the look, focus and screen-reader or
-voice-control behaviour do not.
+shortcut rules have automated tests. The look, focus and keyboard behaviour
+were checked in headless Microsoft Edge with made-up launcher data; no real
+screen reader or voice control was used.
 
 ### Added
 - Sort by "Recently updated (Steam)": inside each launcher, the games Steam
@@ -36,14 +37,19 @@ voice-control behaviour do not.
   follows its "Working 1/3…" text, so voice control can match them.
 - Enter closes the welcome dialog again right after it opens (since 0.9.6 it
   needed Tab first).
-- Tabbing through a long dialog should no longer leave the focused control
-  behind the button bar at the bottom.
+- Tabbing through a long dialog no longer leaves the focused control behind
+  the button bar at the bottom.
+- Holding Enter presses a button only once. Before, closing a dialog with a
+  held Enter could open another one straight away.
+- Screen readers: messages that appear while a dialog is open (for example
+  "Steam moved down" or "Text size 110%" in Settings) are now announced from
+  inside the dialog; before, they were hidden from screen readers.
 - Screen readers: the same filter result twice in a row is announced again,
   and a filter result no longer replaces another message announced just before.
 - The shortcut list and the introduction now say when J/K and the arrow keys
   work (focus in the list; J/K also when nothing has focus).
 - A Steam game whose manifest has 0 as its update date no longer shows
-  "Updated" with a 1970 date.
+  "Updated" with a 1970 date, in the list or in Copy report.
 - A launcher with an empty list now says "no installed games found" instead of
   "game list read: no installed games": for Epic, an unreadable folder also
   gives an empty list.

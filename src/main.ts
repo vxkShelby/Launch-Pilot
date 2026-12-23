@@ -569,7 +569,8 @@ function setAction(text: string, autoClearMs = 0) {
 function announce(text: string) {
   const line = document.createElement("div");
   line.textContent = text;
-  $("#sr-status")?.append(line);
+  // An open modal dialog makes everything outside it inert, so its own region speaks (added in setupDialog).
+  $("dialog[open] > .sr-status, body:not(:has(dialog[open])) > #sr-status")?.append(line);
   window.setTimeout(() => line.remove(), 10_000);
 }
 
@@ -2055,7 +2056,7 @@ function buildReport(): string {
     for (const g of [...state.result.games].sort(bySort)) {
       const size = g.size_bytes == null ? dash : `${APPROX_SIZE_LAUNCHERS.has(g.launcher) ? "approx. " : ""}${formatSize(g.size_bytes)}`;
       lines.push(
-        `| ${esc(launcherLabel(g.launcher, state.result.name))} | ${esc(g.name)} | ${STATUS_LABEL[g.status]}${ignored.has(gameKey(g)) ? " (ignored)" : ""} | ${size} | ${esc(g.installed_build ?? dash)} | ${(g.last_played != null && formatDate(g.last_played)) || dash} | ${(g.last_updated != null && formatDate(g.last_updated)) || dash} | ${g.play_time_minutes != null ? playTimeText(g.play_time_minutes) : dash} | ${g.status_reason ? esc(g.status_reason) : dash} |`,
+        `| ${esc(launcherLabel(g.launcher, state.result.name))} | ${esc(g.name)} | ${STATUS_LABEL[g.status]}${ignored.has(gameKey(g)) ? " (ignored)" : ""} | ${size} | ${esc(g.installed_build ?? dash)} | ${(g.last_played != null && formatDate(g.last_played)) || dash} | ${(g.last_updated && formatDate(g.last_updated)) || dash} | ${g.play_time_minutes != null ? playTimeText(g.play_time_minutes) : dash} | ${g.status_reason ? esc(g.status_reason) : dash} |`,
       );
     }
   }
@@ -2360,6 +2361,11 @@ function renderIgnoredList() {
 }
 
 function setupDialog(dlg: HTMLDialogElement | null) {
+  const region = document.createElement("div");
+  region.className = "visually-hidden sr-status";
+  region.setAttribute("role", "status");
+  region.setAttribute("aria-atomic", "false");
+  dlg?.prepend(region); // for announce()
   // The dialog has no padding, so a click whose target is the dialog itself hit
   // the backdrop. Both press and release must be there: selecting text inside and
   // releasing over the backdrop must not close it.
@@ -2692,6 +2698,8 @@ function setupControls() {
     const modalOpen = document.querySelector("dialog[open]") !== null;
     const mod = e.ctrlKey || e.metaKey;
     const key = e.key.toLowerCase();
+    // Held Enter presses a button once: opening or closing a dialog moves focus to another button.
+    if (e.key === "Enter" && e.repeat && (e.target as HTMLElement).closest?.("button")) e.preventDefault();
     if (mod && key === "f") {
       e.preventDefault();
       if (!modalOpen && search) {
@@ -2736,7 +2744,8 @@ function setupOnboarding() {
   setupDialog(dlg);
   dlg.addEventListener("close", () => store.set(ONBOARDING_SEEN_KEY, "1"));
   // Focus starts on the title, not on "Got it": Enter there closes too. Not on auto-repeat (Enter held on
-  // "Show the introduction again"), and without passing the key on to the button that gets focus back.
+  // "Show the introduction again"), and without passing the key on to the button that gets focus back
+  // (repeats that reach that button are ignored in setupControls).
   $("#onboarding-title")?.addEventListener("keydown", (e) => {
     if (e.key !== "Enter") return;
     e.preventDefault();
