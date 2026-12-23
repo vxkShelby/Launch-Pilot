@@ -247,7 +247,7 @@ impl LauncherProvider for SteamProvider {
     fn list_games(&self) -> Result<Vec<Game>, String> {
         let steam_path = self.steam_path().ok_or("Steam not installed")?;
         let playtimes = play_time_user(&steam_path)
-            .and_then(|id| std::fs::read_to_string(steam_path.join(format!("userdata\\{id}\\config\\localconfig.vdf"))).ok())
+            .and_then(|id| super::read_text_capped(steam_path.join(format!("userdata\\{id}\\config\\localconfig.vdf"))).ok())
             .map(|c| playtimes_from_localconfig(&c))
             .unwrap_or_default();
         Ok(steam_common::manifests()
@@ -257,7 +257,7 @@ impl LauncherProvider for SteamProvider {
                 g.play_time_minutes = playtimes.get(&g.id).copied();
                 // Same library as the manifest; file_appid comes from a file name, so it holds no path separator.
                 g.workshop_pending =
-                    std::fs::read_to_string(m.steamapps.join("workshop").join(format!("appworkshop_{}.acf", m.file_appid)))
+                    super::read_text_capped(m.steamapps.join("workshop").join(format!("appworkshop_{}.acf", m.file_appid)))
                         .ok()
                         .and_then(|c| workshop_pending(&c));
                 g
@@ -281,7 +281,7 @@ impl LauncherProvider for SteamProvider {
         let steam_path = self.steam_path()?;
         for library in self.library_paths(&steam_path) {
             let manifest = library.join("steamapps").join(format!("appmanifest_{game_id}.acf"));
-            let Ok(content) = std::fs::read_to_string(&manifest) else {
+            let Ok(content) = super::read_text_capped(&manifest) else {
                 continue;
             };
             let Some(root) = crate::vdf::parse(&content) else {
@@ -295,7 +295,9 @@ impl LauncherProvider for SteamProvider {
             else {
                 continue;
             };
-            let game_dir = library.join("steamapps").join("common").join(installdir);
+            let Some(game_dir) = steam_common::game_dir(&library.join("steamapps"), installdir) else {
+                continue;
+            };
             if let Some(exe) = super::find_main_exe(&game_dir) {
                 return Some(exe);
             }

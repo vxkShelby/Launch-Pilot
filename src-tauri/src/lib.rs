@@ -142,4 +142,13 @@ mod tests {
         assert!(!super::suppress_fatal_box(false, false));
         assert!(!super::suppress_fatal_box(true, false));
     }
+
+    /// Review R11 H1: without this flag an old signed installer can be served
+    /// under a new version number. Pins the config key the updater plugin reads.
+    #[test]
+    fn updater_requires_the_signed_version() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["plugins"]["updater"]["requireSignedVersion"], serde_json::Value::Bool(true));
+        assert!(conf["plugins"]["updater"].get("allowDowngrades").is_none());
+    }
 }

@@ -26,6 +26,8 @@ import {
   parseLibrary,
   compareLibraries,
   type LibraryEntry,
+  filterAnnouncement,
+  listKeyApplies,
 } from "./logic";
 
 // Every field below mirrors the backend JSON (snake_case). `null` always means
@@ -743,7 +745,11 @@ function buildGameRow(game: Game, result: ProviderResult, isIgnored = false, sta
     // Only Steam takes a per-game request; elsewhere the button only opens the launcher, and says so.
     btn.textContent = request ? "Update" : "Open launcher";
     btn.dataset.focusId = `update:${key}`;
-    btn.setAttribute("aria-label", request ? `Update ${game.name}` : `Open ${launcherName} to update ${game.name}`);
+    // The title is not spoken when aria-label is set, so the name says what the click really does.
+    btn.setAttribute(
+      "aria-label",
+      request ? `Update ${game.name}: asks ${launcherName} to verify it` : `Open ${launcherName} to update ${game.name}`,
+    );
     btn.title = request ? `Ask ${launcherName} to verify this game` : `Open ${launcherName} to update it there`;
     btn.onclick = () => {
       btn.disabled = true;
@@ -1611,7 +1617,8 @@ let heldToasts: string[] = [];
 
 async function sendToasts(fresh: string[]) {
   // A toast over the window you are looking at is noise: only when it is hidden/unfocused.
-  if (!shellSettings.notify || document.hasFocus()) {
+  // Only skip when the window is both visible and focused: a hidden tray window can still report hasFocus().
+  if (!shellSettings.notify || (document.visibilityState === "visible" && document.hasFocus())) {
     heldToasts = [];
     return;
   }
@@ -1626,22 +1633,37 @@ async function sendToasts(fresh: string[]) {
 }
 
 // -------------------------------------------------------------- filtering
+// User-driven filter changes only (not refreshes): speak the result once typing pauses.
+let filterSayTimer = 0;
+function sayFilter() {
+  const text = applyFilters();
+  window.clearTimeout(filterSayTimer);
+  filterSayTimer = window.setTimeout(() => announce(text), 500);
+}
+
 function isFiltering(): boolean {
   return ($<HTMLInputElement>("#search")?.value.trim() ?? "") !== "" || statusFilter !== "all";
 }
 
-function applyFilters() {
+// Returns the sentence to speak if the user just changed the filter (see sayFilter).
+function applyFilters(): string {
   const search = $<HTMLInputElement>("#search");
   const query = search?.value.trim().toLowerCase() ?? "";
   const filtering = isFiltering();
   let anyMatch = false;
+  let shown = 0;
 
-  const matches = (row: HTMLElement): boolean => {
+  const match = (row: HTMLElement): boolean => {
     if (query !== "" && !(row.dataset.name ?? "").includes(query)) return false;
     const st = row.dataset.status;
     if (statusFilter === "all") return true;
     if (statusFilter === "pending") return st === "update_available" || st === "updating";
     return st === statusFilter;
+  };
+  const matches = (row: HTMLElement): boolean => {
+    const m = match(row);
+    if (m) shown++;
+    return m;
   };
 
   document.querySelectorAll<HTMLDetailsElement>(".launcher-section").forEach((section) => {
@@ -1670,7 +1692,7 @@ function applyFilters() {
 
   const hasLanes = document.querySelector(".launcher-section") !== null;
   const empty = $("#empty-state");
-  if (!empty) return;
+  if (!empty) return "";
   let text = "";
   let button = "";
   if (listError && launcherIds.length === 0) {
@@ -1696,6 +1718,7 @@ function applyFilters() {
     }
   }
   empty.hidden = text === "";
+  return filterAnnouncement(shown, filtering, text);
 }
 
 // ------------------------------------------------------------- Update all
@@ -1977,7 +2000,7 @@ async function checkForUpdates() {
     // quiet, self-clearing line, not a warning that stays for the whole session.
     setUpdateBanner("", false);
     // Never over another message (e.g. an Update all result).
-    if ($("#action-status")?.hidden) setAction(`Could not check for a LaunchPilot update (${err}). It is tried again with the next refresh.`, 15_000);
+    if ($("#action-status")?.hidden) setAction(`Could not check for a LaunchPilot update (${err}). It is tried again on the next automatic refresh or the next start.`, 15_000);
   } finally {
     updateInFlight = false;
   }
@@ -2400,9 +2423,7 @@ function handleListKeys(e: KeyboardEvent) {
   const list = $("#game-list");
   if (!list) return;
   const inList = list.contains(t);
-  const arrow = e.key === "ArrowDown" || e.key === "ArrowUp";
-  // Arrows only act inside the list (elsewhere they scroll as usual); j/k work anywhere.
-  if (!(e.key === "j" || e.key === "k" || (arrow && inList) || (e.key === "Enter" && inList))) return;
+  if (!listKeyApplies(e.key, inList, t === document.body)) return;
   const stops = [...list.querySelectorAll<HTMLElement>(".launcher-section > summary, .rest-section > summary, .game-row")].filter(
     // checkVisibility also excludes rows inside a closed <details> (offsetParent does not).
     (el) => (el.checkVisibility ? el.checkVisibility() : el.offsetParent !== null) && !el.closest("[hidden]"),
@@ -2441,6 +2462,11 @@ function setupShellOptions() {
       const b = boxes[k];
       if (b) b.checked = s[k];
     }
+    // Quiet hours can only affect notifications: not offered while those are off (stored value kept).
+    for (const id of ["#opt-quiet", "#quiet-from", "#quiet-to"]) {
+      const el = $<HTMLInputElement>(id);
+      if (el) el.disabled = !s.notify;
+    }
   };
   const refresh = () =>
     invoke<ShellSettings>("get_settings")
@@ -2471,7 +2497,7 @@ function setupShellOptions() {
 
 function setupControls() {
   const search = $<HTMLInputElement>("#search");
-  search?.addEventListener("input", applyFilters);
+  search?.addEventListener("input", sayFilter);
   $("#refresh-btn")?.addEventListener("click", () => void loadGames(true));
   $("#changes-dismiss")?.addEventListener("click", () => {
     const el = $("#changes");
@@ -2505,7 +2531,7 @@ function setupControls() {
     chip.addEventListener("click", () => {
       statusFilter = (chip.dataset.filter as StatusFilter) ?? "all";
       chips.forEach((c) => c.setAttribute("aria-pressed", String(c === chip)));
-      applyFilters();
+      sayFilter();
     }),
   );
 
@@ -2663,7 +2689,7 @@ function setupControls() {
       const fromField = t !== search && !!t.closest?.("input, select, textarea");
       if (!modalOpen && !fromField && search && search.value !== "") {
         search.value = "";
-        applyFilters();
+        sayFilter();
       }
     } else {
       handleListKeys(e);

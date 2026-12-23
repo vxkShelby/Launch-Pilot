@@ -50,6 +50,14 @@ fn client_exe_in(dir: &std::path::Path) -> Option<PathBuf> {
     Some(dir.join("wgc.exe")).filter(|p| p.is_file())
 }
 
+/// `wgc.exe` from the `wgc://` handler command (`"X:\...\wgc.exe" "%1"`):
+/// named `wgc.exe`, on a local drive, and existing; anything else is None.
+fn client_exe_from_command(command: &str) -> Option<PathBuf> {
+    let exe = super::epic::exe_from_command(command)?;
+    exe.file_name()?.to_str()?.eq_ignore_ascii_case("wgc.exe").then_some(())?;
+    client_exe_in(exe.parent()?)
+}
+
 /// Text of one XML reference (`amp`, `#38`, ...) as a string.
 fn resolve_ref(name: &str) -> String {
     quick_xml::escape::unescape(&format!("&{name};"))
@@ -169,7 +177,7 @@ impl WargamingProvider {
         let program_data = std::env::var("ProgramData").ok()?;
         let dat = PathBuf::from(program_data).join("Wargaming.net\\GameCenter\\data\\wgc_path.dat");
         // A path read from a data file is only trusted on a local drive (no UNC / network share).
-        install_dir_from_dat(&std::fs::read_to_string(dat).ok()?).filter(|d| d.to_str().is_some_and(super::is_local_drive_path))
+        install_dir_from_dat(&super::read_text_capped(dat).ok()?).filter(|d| d.to_str().is_some_and(super::is_local_drive_path))
     }
 
     /// `<install>\preferences.xml`, else the older ProgramData location.
@@ -182,21 +190,26 @@ impl WargamingProvider {
     }
 
     fn read_game_info(working_dir: &str) -> Option<Game> {
-        let content = std::fs::read_to_string(PathBuf::from(working_dir).join("game_info.xml")).ok()?;
+        let content = super::read_text_capped(PathBuf::from(working_dir).join("game_info.xml")).ok()?;
         Some(parse_game_info(&content, working_dir))
     }
 
-    /// `<install>\wgc.exe` from wgc_path.dat; without that file, the old
+    /// The exe Open/Update start: the `wgc://` handler in HKCR, else the old
     /// drive-letter scan for `<drive>:\Wargaming.net\GameCenter\wgc.exe`
-    /// (fixed/removable drives only).
-    fn find_client_exe() -> Option<PathBuf> {
-        if let Some(exe) = Self::install_dir().and_then(|d| client_exe_in(&d)) {
-            return Some(exe);
+    /// (fixed drives only, R11 M1). Never from wgc_path.dat, which any local
+    /// account can write (review L3); that file is only read for data.
+    /// The bool is true for the registry handler (may get the UAC hand-off).
+    fn find_client_exe() -> Option<(PathBuf, bool)> {
+        let hkcr = winreg::RegKey::predef(winreg::enums::HKEY_CLASSES_ROOT);
+        let command: Option<String> = hkcr.open_subkey("wgc\\shell\\open\\command").and_then(|k| k.get_value("")).ok();
+        if let Some(exe) = command.as_deref().and_then(client_exe_from_command) {
+            return Some((exe, true));
         }
-        super::scannable_drive_letters()
+        super::fixed_drive_letters()
             .into_iter()
             .map(|drive| PathBuf::from(format!("{drive}:\\Wargaming.net\\GameCenter\\wgc.exe")))
             .find(|p| p.exists())
+            .map(|p| (p, false))
     }
 }
 
@@ -215,7 +228,7 @@ impl LauncherProvider for WargamingProvider {
 
     fn list_games(&self) -> Result<Vec<Game>, String> {
         let path = Self::preferences_path().ok_or("Wargaming Game Center preferences.xml not found")?;
-        let content = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let content = super::read_text_capped(&path).map_err(|e| e.to_string())?;
         Ok(local_dirs(parse_working_dirs(&content))
             .iter()
             .filter_map(|dir| Self::read_game_info(dir))
@@ -223,8 +236,11 @@ impl LauncherProvider for WargamingProvider {
     }
 
     fn trigger_update(&self, _game_id: &str) -> Result<(), String> {
-        let exe = Self::find_client_exe().ok_or("Wargaming Game Center executable not found")?;
-        super::spawn_exe(&exe, None)
+        match Self::find_client_exe().ok_or("Wargaming Game Center executable not found")? {
+            (exe, true) => super::spawn_exe(&exe, None),
+            // Found by a drive-root guess: no UAC hand-off.
+            (exe, false) => super::spawn_guessed_exe(&exe),
+        }
     }
 
     fn process_names(&self) -> &'static [&'static str] {
@@ -232,7 +248,7 @@ impl LauncherProvider for WargamingProvider {
     }
 
     fn icon_source(&self) -> Option<PathBuf> {
-        Self::find_client_exe()
+        Self::find_client_exe().map(|(exe, _)| exe)
     }
 }
 
@@ -311,6 +327,22 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(found, Some(dir.join("wgc.exe")));
         assert_eq!(client_exe_in(std::path::Path::new("\\\\host\\share\\GameCenter")), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn client_exe_from_handler_command_must_be_an_existing_local_wgc_exe() {
+        let dir = std::env::temp_dir().join(format!("launchpilot_test_wgccmd_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("wgc.exe"), b"").unwrap();
+        std::fs::write(dir.join("other.exe"), b"").unwrap();
+        let quoted = client_exe_from_command(&format!("\"{}\" \"%1\"", dir.join("wgc.exe").display()));
+        let other = client_exe_from_command(&format!("\"{}\" \"%1\"", dir.join("other.exe").display()));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(quoted, Some(dir.join("wgc.exe")));
+        assert_eq!(other, None);
+        assert_eq!(client_exe_from_command("\"\\\\host\\share\\wgc.exe\" \"%1\""), None);
+        assert_eq!(client_exe_from_command(""), None);
     }
 
     #[test]

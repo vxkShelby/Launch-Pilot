@@ -169,7 +169,7 @@ impl PrismLauncherProvider {
 
     fn instances_dir(&self) -> Option<PathBuf> {
         let config_dir = self.config_dir()?;
-        let content = std::fs::read_to_string(config_dir.join("prismlauncher.cfg")).ok()?;
+        let content = super::read_text_capped(config_dir.join("prismlauncher.cfg")).ok()?;
         let cfg = ini::parse(&content);
         let instance_dir = cfg.get("InstanceDir").cloned().unwrap_or_else(|| "instances".to_string());
         let path = PathBuf::from(&instance_dir);
@@ -177,7 +177,7 @@ impl PrismLauncherProvider {
     }
 
     fn instance_target(instance_path: &std::path::Path) -> Option<InstanceTarget> {
-        instance_target(&std::fs::read_to_string(instance_path.join("mmc-pack.json")).ok()?)
+        instance_target(&super::read_text_capped(instance_path.join("mmc-pack.json")).ok()?)
     }
 
     /// The installed prismlauncher.exe, only if it exists: first the
@@ -404,8 +404,9 @@ impl PrismLauncherProvider {
         None
     }
 
-    /// OUTBOUND REQUEST. Sends: one HTTPS GET to api.modrinth.com per file
-    /// listed in an instance's modrinth.index.json, on every refresh, with
+    /// OUTBOUND REQUEST. Sends: one HTTPS GET to api.modrinth.com per distinct
+    /// file listed in an instance's modrinth.index.json (at most 500 per
+    /// instance), at most once per 6 h per project and query (cached), with
     /// that file's public Modrinth project id in the URL path and the
     /// instance's Minecraft version and loader as query parameters
     /// (User-Agent "LaunchPilot", plus the user's IP address). No instance
@@ -423,19 +424,22 @@ impl PrismLauncherProvider {
         is_mod: bool,
     ) -> Option<bool> {
         let query = version_query(target, is_mod)?;
-        let resp = client
-            .get(format!("https://api.modrinth.com/v2/project/{project_id}/version"))
-            .query(&query)
-            .send()
-            .ok()?
-            .error_for_status()
-            .ok()?;
-        let versions = resp.json::<Vec<ModrinthVersion>>().ok()?;
-        // Empty after filtering means even the pinned file doesn't match the
-        // instance's loader/version: nothing to compare against, so Unknown,
-        // not "up to date".
-        let latest = versions.first()?;
-        Some(latest.id != version_id)
+        let key = (project_id.to_string(), query.clone());
+        let latest = cached_latest(modrinth_cache(), key, || {
+            let resp = client
+                .get(format!("https://api.modrinth.com/v2/project/{project_id}/version"))
+                .query(&query)
+                .send()
+                .ok()?
+                .error_for_status()
+                .ok()?;
+            let versions = resp.json::<Vec<ModrinthVersion>>().ok()?;
+            // Empty after filtering means even the pinned file doesn't match the
+            // instance's loader/version: nothing to compare against, so Unknown,
+            // not "up to date".
+            Some(versions.first()?.id.clone())
+        })?;
+        Some(latest != version_id)
     }
 
     /// Same three-way logic the old sequential loop used — UpdateAvailable
@@ -452,7 +456,7 @@ impl PrismLauncherProvider {
         let Some(index_path) = Self::find_modrinth_index(instance_path) else {
             return unknown("mod updates are checked only for imported Modrinth packs (no current modrinth.index.json in the instance; the original pack index under mrpack\\ is not used)");
         };
-        let Some(index) = std::fs::read_to_string(&index_path)
+        let Some(index) = super::read_text_capped(&index_path)
             .ok()
             .and_then(|c| serde_json::from_str::<ModrinthIndex>(&c).ok())
         else {
@@ -467,14 +471,7 @@ impl PrismLauncherProvider {
             return unknown("HTTP client could not start");
         };
 
-        let checks: Vec<(String, String, bool)> = index
-            .files
-            .iter()
-            .filter_map(|file| {
-                let (project, version) = Self::parse_modrinth_url(file.downloads.first()?)?;
-                Some((project, version, file.path.starts_with("mods/")))
-            })
-            .collect();
+        let (checks, capped) = checks_from_index(&index);
 
         // Bounded batches instead of one thread + request per mod at once:
         // a large pack used to fire hundreds of simultaneous requests, which
@@ -500,15 +497,79 @@ impl PrismLauncherProvider {
         }
         // Unchecked files (after an early stop) count as failed checks.
         results.resize(checks.len(), None);
-        let status = status_from_mod_checks(&results);
+        let status = match status_from_mod_checks(&results) {
+            // Files past the cap were never checked, so "up to date" is not known.
+            UpdateStatus::UpToDate if capped => UpdateStatus::Unknown,
+            s => s,
+        };
         let failed = results.iter().filter(|r| r.is_none()).count();
-        let reason = match status {
+        let mut reason = match status {
             UpdateStatus::Unknown if results.is_empty() => Some("the pack index lists no Modrinth files".to_string()),
-            UpdateStatus::Unknown => Some(format!("{failed} of {} Modrinth checks failed or were skipped", results.len())),
+            UpdateStatus::Unknown if failed > 0 => Some(format!("{failed} of {} Modrinth checks failed or were skipped", results.len())),
             _ => None,
         };
+        if capped {
+            let note = format!("only the first {MAX_MOD_CHECKS} Modrinth files of the pack index were checked");
+            reason = Some(match reason {
+                Some(r) => format!("{r}; {note}"),
+                None => note,
+            });
+        }
         (status, reason)
     }
+}
+
+/// At most this many distinct Modrinth files are checked per instance; a
+/// crafted or huge pack index cannot turn one refresh into thousands of
+/// requests (review R11 M2).
+const MAX_MOD_CHECKS: usize = 500;
+
+/// `(project, version, is_mod)` per Modrinth file of the index, sorted,
+/// de-duplicated and capped at `MAX_MOD_CHECKS`; the bool is true when the
+/// cap cut entries off.
+fn checks_from_index(index: &ModrinthIndex) -> (Vec<(String, String, bool)>, bool) {
+    let mut checks: Vec<(String, String, bool)> = index
+        .files
+        .iter()
+        .filter_map(|file| {
+            let (project, version) = PrismLauncherProvider::parse_modrinth_url(file.downloads.first()?)?;
+            Some((project, version, file.path.starts_with("mods/")))
+        })
+        .collect();
+    checks.sort();
+    checks.dedup();
+    let capped = checks.len() > MAX_MOD_CHECKS;
+    checks.truncate(MAX_MOD_CHECKS);
+    (checks, capped)
+}
+
+/// Cache key: project id plus the exact query (Minecraft version, loader).
+type ModrinthKey = (String, Vec<(&'static str, String)>);
+type ModrinthCache = std::sync::Mutex<std::collections::HashMap<ModrinthKey, (std::time::Instant, String)>>;
+
+/// Latest Modrinth version id per project and query, shared by all instances.
+fn modrinth_cache() -> &'static ModrinthCache {
+    static CACHE: std::sync::OnceLock<ModrinthCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// A successful lookup younger than `TAG_FRESH_FOR` (6 h, like the release
+/// tag) is reused without a request; failures are not cached. The lock is not
+/// held while `fetch` runs, so parallel checks stay parallel.
+fn cached_latest(cache: &ModrinthCache, key: ModrinthKey, fetch: impl FnOnce() -> Option<String>) -> Option<String> {
+    {
+        let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, (at, _)| at.elapsed() < TAG_FRESH_FOR);
+        if let Some((_, latest)) = map.get(&key) {
+            return Some(latest.clone());
+        }
+    }
+    let latest = fetch()?;
+    cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, (std::time::Instant::now(), latest.clone()));
+    Some(latest)
 }
 
 /// At most this many Modrinth requests in flight at once per instance.
@@ -608,7 +669,7 @@ impl LauncherProvider for PrismLauncherProvider {
         for entry in entries.flatten() {
             let path = entry.path();
             let cfg_path = path.join("instance.cfg");
-            let Ok(content) = std::fs::read_to_string(&cfg_path) else {
+            let Ok(content) = super::read_text_capped(&cfg_path) else {
                 continue;
             };
             let cfg = ini::parse(&content);
@@ -885,5 +946,59 @@ mod tests {
         // closed rather than be treated as valid.
         let url = "https://cdn.modrinth.com/data//versions/abc123/sodium.jar";
         assert_eq!(PrismLauncherProvider::parse_modrinth_url(url), None);
+    }
+
+    fn file(path: &str, url: &str) -> ModrinthFile {
+        ModrinthFile {
+            path: path.to_string(),
+            downloads: vec![url.to_string()],
+        }
+    }
+
+    #[test]
+    fn mod_checks_are_deduplicated_and_capped() {
+        let mut files: Vec<ModrinthFile> = (0..1500)
+            .map(|_| file("mods/same.jar", "https://cdn.modrinth.com/data/AAAA/versions/v1/same.jar"))
+            .collect();
+        files.extend((0..600).map(|i| file("mods/m.jar", &format!("https://cdn.modrinth.com/data/P{i:04}/versions/v1/m.jar"))));
+        files.push(ModrinthFile {
+            path: "mods/none.jar".into(),
+            downloads: vec![],
+        });
+        files.push(file("mods/other.jar", "https://example.com/data/BBBB/versions/v1/x.jar"));
+        let (checks, capped) = checks_from_index(&ModrinthIndex { files });
+        assert!(capped);
+        assert_eq!(checks.len(), MAX_MOD_CHECKS);
+        assert_eq!(checks.iter().filter(|c| c.0 == "AAAA").count(), 1);
+        assert!(checks.iter().all(|c| c.0 != "BBBB"));
+
+        let small = ModrinthIndex {
+            files: vec![
+                file("mods/a.jar", "https://cdn.modrinth.com/data/AAAA/versions/v1/a.jar"),
+                file("mods/a.jar", "https://cdn.modrinth.com/data/AAAA/versions/v1/a.jar"),
+            ],
+        };
+        assert_eq!(checks_from_index(&small), (vec![("AAAA".into(), "v1".into(), true)], false));
+    }
+
+    #[test]
+    fn modrinth_lookups_are_cached_on_success_only() {
+        let cache = ModrinthCache::default();
+        let key = || ("AAAA".to_string(), vec![("game_versions", "[\"1.20.1\"]".to_string())]);
+        let calls = std::cell::Cell::new(0);
+        let fail = || {
+            calls.set(calls.get() + 1);
+            None
+        };
+        assert_eq!(cached_latest(&cache, key(), fail), None);
+        assert_eq!(cached_latest(&cache, key(), fail), None);
+        assert_eq!(calls.get(), 2, "a failure is not cached");
+        let ok = || {
+            calls.set(calls.get() + 1);
+            Some("v2".to_string())
+        };
+        assert_eq!(cached_latest(&cache, key(), ok).as_deref(), Some("v2"));
+        assert_eq!(cached_latest(&cache, key(), ok).as_deref(), Some("v2"));
+        assert_eq!(calls.get(), 3, "a success is reused");
     }
 }

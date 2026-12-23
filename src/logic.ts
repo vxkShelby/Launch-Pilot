@@ -246,6 +246,7 @@ export function parseLibrary(text: string): { games: LibraryEntry[] } | { error:
   const games: LibraryEntry[] = [];
   for (const g of d.games as unknown[]) {
     const e = g as Record<string, unknown>;
+    if (e && typeof e === "object" && [e.launcher, e.id, e.name].some((v) => typeof v === "string" && v.length > MAX_FIELD_CHARS)) return { error: `Entry ${games.length + 1} has a launcher, id or name that is too long.` };
     if (!e || typeof e !== "object" || !str(e.launcher) || !str(e.id) || !str(e.name)) return { error: `Entry ${games.length + 1} is missing its launcher, id or name.` };
     if (e.build != null && !str(e.build)) return { error: `Entry ${games.length + 1} has an unreadable build.` };
     games.push({
@@ -288,4 +289,18 @@ export function moveLane(order: readonly string[], id: string, dir: -1 | 1): str
   if (i < 0 || j < 0 || j >= out.length) return out;
   [out[i], out[j]] = [out[j], out[i]];
   return out;
+}
+
+// Spoken after the user changes the filter. `emptyText` is the visible empty-state sentence, if any.
+export function filterAnnouncement(shown: number, filtering: boolean, emptyText: string): string {
+  if (emptyText) return emptyText;
+  if (!filtering) return "Filter cleared, all games shown.";
+  return shown === 1 ? "1 game shown." : `${shown} games shown.`;
+}
+
+// WCAG 2.1.4: single-letter J/K act only with focus in the list or on nothing (body),
+// never while another control has focus; arrows and Enter only inside the list.
+export function listKeyApplies(key: string, inList: boolean, onBody: boolean): boolean {
+  if (key === "j" || key === "k") return inList || onBody;
+  return inList && (key === "ArrowDown" || key === "ArrowUp" || key === "Enter");
 }

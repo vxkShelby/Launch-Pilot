@@ -35,13 +35,13 @@ they break one of these boundaries:
 
 - **Local data from other programs is untrusted input.** Launcher manifests,
   registry values and data files (Steam `.acf`/VDF, GOG, EA, Epic, Ubisoft,
-  Battle.net, Riot, Wargaming, PrismLauncher, Age of the Ring) must not make
+  Battle.net, Riot, Rockstar, Wargaming, PrismLauncher, Age of the Ring) must not make
   LaunchPilot crash, hang, read outside what it needs, or start a program the
   user did not choose. Examples: a crafted file that makes the Launch or Update
   button run a different exe, a path that points to a network share, a
   protocol link (`steam://`, `goggalaxy://`, ...) built from an id that escapes
   its expected format.
-- **Network responses are untrusted input.** GOG, Modrinth and GitHub replies
+- **Network responses are untrusted input.** GOG, Blizzard, Modrinth and GitHub replies
   must only affect the version shown, never what is executed.
 - **The interface (web view) must not gain more than it is given.** Anything
   that runs script in the web view, reaches the network from it despite the
@@ -70,3 +70,20 @@ they break one of these boundaries:
 - Advisories in development-only tools (for example the Vite dev server) that
   are not part of the installer. They are still fixed through normal
   dependency updates.
+
+## Known residual risks
+
+- **Launch paths another account on the PC can plant (UNVERIFIED on a real
+  multi-user PC).** Three launch targets do not come from an admin-only
+  source: Age of the Ring (`<fixed drive>:\AgeoftheRing\AotR_Launcher.exe`),
+  the Wargaming Game Center fallback when no `wgc://` handler is registered
+  (`<fixed drive>:\Wargaming.net\GameCenter\wgc.exe`), and the Riot Client path
+  from `%ProgramData%\Riot Games\RiotClientInstalls.json`. On a PC with a
+  second, untrusted Windows account, that account can usually create such a
+  folder in a drive root or in `ProgramData`, and clicking Open / Update in
+  LaunchPilot would then start its program as you. LaunchPilot limits this:
+  only fixed drives are searched (no USB sticks, no network drives), and these
+  three paths are never handed to the UAC elevation prompt. It does not check
+  who owns the file. No registry source for the Riot Client path was used,
+  because Riot was not installed on the test machine and the key could not be
+  confirmed. On a single-user PC this is not reachable.

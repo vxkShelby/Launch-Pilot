@@ -5,6 +5,143 @@ LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md
 is updated in the same release. Releases before v0.7.0 have no entries here
 (see the git history).
 
+## 0.9.6 - 2026-12-23
+
+### Fixes
+- Wargaming Game Center: Open and Update now start `wgc.exe` from the
+  `wgc://` link handler Game Center registers in Windows, falling back to the
+  usual `<drive>:\Wargaming.net\GameCenter` folder. The `wgc_path.dat` file,
+  which any account on the PC can edit, is no longer used to pick the program
+  to run. UNVERIFIED: Open/Update were not clicked; the registry value was
+  only read and the path check is unit-tested.
+- Epic Games: when the `.item` manifests are missing but the newer Epic
+  launcher's data folder (`%LOCALAPPDATA%\com.epicgames.eglv2`) exists, the
+  Epic section now says "Epic changed its library format; LaunchPilot cannot
+  read it yet" instead of showing no games. That folder alone also counts as
+  Epic being installed. The new format is not read. UNVERIFIED: based on a
+  report from another project (Playnite issue #4448) that Epic Games Launcher
+  0.127.0 moves to that folder; no install with the new format was available,
+  so this was only tested with made-up folders.
+
+### Documentation
+- README, PRIVACY, SECURITY and CONTRIBUTING corrected to match the code:
+  Prism per-mod checks need a `modrinth.index.json` at the instance root,
+  `minecraft\` or `.minecraft\` (the copy under `mrpack\` is not read, so it
+  is unverified on a real pack); the 10-minute (Battle.net) and 6-hour (Prism)
+  reuse applies only to good answers; the running dot is never filled for
+  Rockstar; `lp.lastSeen` holds every game's name; GOG requests depend on
+  GOG's registry key, not Galaxy; start-with-Windows can reset Task Manager's
+  switch and remove an old all-users entry; and the in-app message after a
+  failed LaunchPilot update check now says it is retried on the next automatic
+  refresh or start (a manual refresh does not retry it).
+- The uninstaller's removal of `%APPDATA%\LaunchPilot` (from 0.9.3) is still
+  UNVERIFIED on a built installer; PRIVACY.md now says so.
+
+### Security
+- In-app updates now require the update's signature to name the version being
+  offered (`requireSignedVersion`). Before, someone who could change the
+  release's `latest.json` (but not the signing key) could offer an old signed
+  LaunchPilot installer as a "new" version. This only protects copies that
+  already have this change: older versions still accept such a downgrade until
+  they update past it. The v0.9.5 signature was checked to carry its version.
+  UNVERIFIED: no in-app update was run with this setting.
+- Age of the Ring and the Wargaming Game Center fallback are now only looked
+  for on fixed drives (not USB sticks or other removable drives), and the Riot
+  Client path from `RiotClientInstalls.json` must be on a fixed drive. These
+  three paths come from places other accounts on the PC can write, so if one
+  of them needs administrator rights LaunchPilot no longer passes it to the
+  Windows UAC prompt; it shows an error instead. A Wargaming Game Center found
+  through its registered `wgc://` handler is unchanged. UNVERIFIED: Open and
+  Update were not clicked for these launchers.
+- Starting a program now refuses anything that is not a full path on a local
+  drive (no bare names like `cmd.exe`, no network shares).
+- Steam libraries on network shares or network drives are skipped, and a
+  Steam manifest's install folder can no longer point outside the library
+  (`..`, network paths). Games in a library on a network drive no longer
+  appear, the same rule the other launchers already follow.
+- Files from other launchers (manifests, VDF, JSON, XML, logs) larger than
+  8 MiB are treated as unreadable instead of being loaded whole; the row then
+  shows its usual "unreadable" reason. A Battle.net client log over 8 MiB means
+  an update in progress is not detected.
+- **Privacy:** Modrinth mod checks for PrismLauncher packs are de-duplicated,
+  capped at 500 per instance (the row says so when the cap is hit), and each
+  answer is reused for 6 hours instead of being asked again on every refresh.
+  UNVERIFIED against the live Modrinth API.
+- Content Security Policy: added `frame-ancestors 'none'`. UNVERIFIED in the
+  running app.
+
+### Build and CI
+- The release workflow runs only on a `v*` tag, two release runs no longer
+  overlap, and the signing key is no longer in the environment while the
+  frontend (tsc + vite and their npm packages) is built: the bundle step
+  reuses the frontend built earlier. UNVERIFIED: the workflow was not run;
+  if the bundle-only config is not picked up, the release build fails rather
+  than signing anything. Moving the key into a protected GitHub environment
+  is an owner TODO (CONTRIBUTING.md).
+- CI and the release workflow now run the frontend logic tests (`npm test`).
+
+### Accessibility and design
+Nothing below was looked at in the running app; contrast figures are computed
+from the CSS colour values. Visual rendering is UNVERIFIED throughout.
+
+- The welcome dialog now opens at its title instead of scrolled down to
+  "Got it" (focus starts on the title). Dialog buttons (Got it, Close, Cancel,
+  Send update requests) sit in a bar stuck to the bottom of the dialog, so
+  Settings' Close is always in view. UNVERIFIED in the app.
+- Buttons have a visible edge: the border is now the same grey as inputs and
+  chips (3.0 to 3.5:1 against the background in both themes, was 1.2 to 1.3:1).
+  Quiet buttons inside dialogs (Disk usage, Copy library as JSON, Show the
+  introduction again, ...) get that edge and full-strength text.
+- The keyboard focus ring on Update all, Send update requests and a hovered
+  Update button is now off-white/dark ink with a small gap instead of amber
+  on amber. The compare text box now gets the app's focus ring too.
+- Windows contrast themes: an "Update available" pill in a launcher whose check
+  failed (old data) is no longer outlined like a live one; it is shown in the
+  theme's grey. The Update all button's focus ring uses the text colour there.
+  UNVERIFIED: no contrast theme was switched on.
+- The not-enough-disk-space warning and settings/compare errors start with
+  "!" so they no longer rely on amber alone (screen readers skip the mark).
+- Quiet-hours fields are greyed out and cannot be changed while "Notify me
+  when a new update is found" is off, since they do nothing then. The saved
+  times are kept.
+- Screen readers now hear the result of filtering ("12 games shown.", "No
+  games match ...", "Filter cleared, all games shown.") half a second after
+  typing in the filter, pressing a status chip or Esc. UNVERIFIED with a real
+  screen reader.
+- The Steam row button is named "Update <game>: asks Steam to verify it" for
+  screen readers, matching what it really does (the tooltip already said so).
+- J/K no longer move through the list while a toolbar button, chip or other
+  control has focus; they work in the list and when nothing has focus (WCAG
+  2.1.4). Arrow keys and Enter were already limited to the list.
+- Toolbar icons, launcher/game icons and the open/close chevrons now grow with
+  the text size (Ctrl+Plus); at 100% they stay 16px / 6px.
+
+### Screenshots
+- `docs/screenshot.png` and every `docs/ph/*.png` still show v0.9.0 and were
+  not retaken. `docs/ph/05-first-run-privacy.png` shows the old claim that
+  nothing about your library leaves the PC, which is no longer true; it is
+  marked do-not-publish in `docs/ph-gallery-plan.md`, and the README notes
+  its screenshot is from v0.9.0.
+
+## 0.9.5 - 2026-12-22
+
+### Fixes
+- A hidden start (autostart / tray) no longer takes the foreground window: the
+  window is created with `focus: false`; opening it from the tray still focuses
+  it. Checked with a hidden start: the window and its WebView2 child were no longer
+  activated (with `focus: true` they were). The original foreground steal
+  seen in the 0.9.4 smoke test did not recur in either run, so the effect on
+  a real autostart is UNVERIFIED.
+- Update toasts in tray mode: the check now skips a toast only while the page
+  reports both visible and focused. UNVERIFIED: no real toast was triggered.
+  In the hidden test window the page still reported "visible", so this change
+  alone does nothing there; it relies on the hidden start no longer taking
+  focus (first item). A window that was focused and then closed to the tray
+  was not tested.
+- Compare with another PC: an over-long name, id or launcher now says it is
+  too long instead of "missing".
+- PRIVACY.md: the PrismLauncher check is described as cached for 6 hours.
+
 ## 0.9.4 - 2026-12-22
 
 ### Features
@@ -37,8 +174,10 @@ is updated in the same release. Releases before v0.7.0 have no entries here
   uses it too), and Blizzard's answer is reused for 10 minutes. When Blizzard
   cannot be reached, an answer up to 6 hours old is used and the row says how
   old it is; an older one is never used.
-- **Privacy:** Battle.net games are therefore checked at most once per 10
-  minutes each instead of on every refresh. Same host, same request contents.
+- **Privacy:** Battle.net games are therefore no longer checked on every
+  refresh: a good answer is reused for 10 minutes per game (in memory, so a
+  restart asks again); while Blizzard cannot be reached, every refresh asks
+  again. Same host, same request contents.
 - Steam play time no longer disappears while Steam is closed (the account
   that used Steam last is read).
 - A copy started with Windows (`--minimized`) shows the fatal-error box
@@ -59,7 +198,7 @@ is updated in the same release. Releases before v0.7.0 have no entries here
   profile folder, not the start of a longer folder name.
 
 ### Dependencies
-- Tauri 2.13.1 (crates and npm packages together, tilde-pinned), tauri-build 2.8.1,
+- Tauri 2.13 (crate 2.13.1, @tauri-apps/api 2.13.0, CLI 2.13.1; tilde-pinned), tauri-build 2.8.1,
   plugin-process 2.4.0, single-instance 2.5.5. Tauri 2.13's default permission
   set also allows `resolve_external_bin` and four tray commands that the
   window never uses; they are denied explicitly in `capabilities/default.json`.
@@ -87,8 +226,10 @@ is updated in the same release. Releases before v0.7.0 have no entries here
 - Steam rows show play time ("Played about N h") read from Steam's own
   `localconfig.vdf`. The unit (minutes) is inferred, hence "about". Nothing
   is sent anywhere.
-- Prism: the GitHub release check gets a 10 s timeout with one retry, keeps
-  the last good result for 6 hours, and says why when it cannot answer
+- Prism: the GitHub release check gets a 10 s timeout with one retry, reuses
+  a good result for 6 hours without asking again; when GitHub cannot be
+  reached it compares with the last good result of this session, however
+  old, and says so. It also says why when it cannot answer
   (rate limit, network). The installed version is read from the exe instead of
   PowerShell. Two-part tags like `13.0` compare correctly.
 - GOG: a game installed from a beta branch shows Unknown with a reason instead

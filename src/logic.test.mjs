@@ -18,6 +18,8 @@ import {
   parseLibrary,
   compareLibraries,
   MAX_LIBRARY_CHARS,
+  filterAnnouncement,
+  listKeyApplies,
 } from "./logic.ts";
 
 test("quiet hours: plain range, range across midnight, empty range", () => {
@@ -70,7 +72,7 @@ test("library import: untrusted text is rejected with a reason", () => {
   }
   assert.ok("error" in parseLibrary(" ".repeat(MAX_LIBRARY_CHARS + 1)));
   const long = '{"format":"launchpilot-library","games":[{"launcher":"s","id":"1","name":"' + "x".repeat(600) + '"}]}';
-  assert.ok("error" in parseLibrary(long));
+  assert.match(parseLibrary(long).error, /too long/);
   // An unknown status becomes unknown; markup stays plain text (rendered with textContent).
   const ok = parseLibrary('{"format":"launchpilot-library","games":[{"launcher":"s","id":"1","name":"<img src=x>","status":"pwned"}]}');
   assert.deepEqual(ok, { games: [{ launcher: "s", id: "1", name: "<img src=x>", status: "unknown", build: null }] });
@@ -200,4 +202,23 @@ test("what changed: a failed check keeps that launcher's last good baseline (R4 
   assert.deepEqual(keepFailedLanes(p2, { at: 4, ok: ["steam", "gog"], games: {} }).games, {});
   // A launcher never read before is not invented.
   assert.deepEqual(keepFailedLanes(null, p3), p3);
+});
+
+test("filterAnnouncement: empty-state text wins, then count, then cleared", () => {
+  assert.equal(filterAnnouncement(0, true, 'No games match "zz".'), 'No games match "zz".');
+  assert.equal(filterAnnouncement(1, true, ""), "1 game shown.");
+  assert.equal(filterAnnouncement(12, true, ""), "12 games shown.");
+  assert.equal(filterAnnouncement(40, false, ""), "Filter cleared, all games shown.");
+});
+
+test("listKeyApplies: J/K scoped to the list or no focus; arrows/Enter list only", () => {
+  assert.equal(listKeyApplies("j", true, false), true);
+  assert.equal(listKeyApplies("k", false, true), true);
+  // Focus on a toolbar button, chip or the Copy report button: J/K do nothing.
+  assert.equal(listKeyApplies("j", false, false), false);
+  assert.equal(listKeyApplies("ArrowDown", false, true), false);
+  assert.equal(listKeyApplies("ArrowUp", true, false), true);
+  assert.equal(listKeyApplies("Enter", true, false), true);
+  assert.equal(listKeyApplies("Enter", false, true), false);
+  assert.equal(listKeyApplies("x", true, true), false);
 });

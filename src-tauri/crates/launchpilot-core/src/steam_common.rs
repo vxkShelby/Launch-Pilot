@@ -68,7 +68,7 @@ fn scan_manifests(libraries: &[PathBuf]) -> Vec<Manifest> {
             let Some(appid) = name.strip_prefix("appmanifest_").and_then(|n| n.strip_suffix(".acf")) else {
                 continue;
             };
-            let state = std::fs::read_to_string(entry.path())
+            let state = crate::providers::read_text_capped(entry.path())
                 .ok()
                 .and_then(|c| vdf::parse(&c))
                 .and_then(|mut root| match root.remove("AppState") {
@@ -94,7 +94,7 @@ pub fn steam_path() -> Option<PathBuf> {
 
 pub fn library_paths(steam_path: &Path) -> Vec<PathBuf> {
     let vdf_path = steam_path.join("steamapps").join("libraryfolders.vdf");
-    let Ok(content) = std::fs::read_to_string(&vdf_path) else {
+    let Ok(content) = crate::providers::read_text_capped(&vdf_path) else {
         return vec![steam_path.to_path_buf()];
     };
     let Some(root) = vdf::parse(&content) else {
@@ -115,11 +115,32 @@ pub fn library_paths(steam_path: &Path) -> Vec<PathBuf> {
     if paths.is_empty() {
         paths.push(steam_path.to_path_buf());
     }
+    // Same local-drive rule as the other providers (review R11 L1): a library
+    // on a share or network drive is skipped, so a refresh never opens an SMB
+    // connection or hangs on a dead server.
+    paths.retain(|p| p.to_str().is_some_and(crate::providers::is_local_drive_path));
     paths
+}
+
+/// The install folder a manifest's `installdir` names: a plain relative
+/// folder under `<steamapps>\common`, or (old manifests, review R4 L4b) a
+/// full path on a local drive. `..`, UNC, rooted and drive-relative values
+/// are refused (review R11 L1), so a manifest cannot point a lookup outside
+/// the library or at a network share.
+pub fn game_dir(steamapps: &Path, installdir: &str) -> Option<PathBuf> {
+    let dir = installdir.trim_end_matches(['\\', '/']);
+    if crate::providers::is_local_drive_path(dir) {
+        return Some(PathBuf::from(dir));
+    }
+    let rel = Path::new(dir);
+    let plain = !dir.is_empty() && rel.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    plain.then(|| steamapps.join("common").join(rel))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn unlistable_library_leaves_a_stateless_marker() {
         let missing = std::env::temp_dir().join(format!("launchpilot_test_no_library_{}", std::process::id()));
@@ -127,5 +148,74 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].steamapps, missing.join("steamapps"));
         assert!(found[0].state.is_none());
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("launchpilot_test_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("steamapps")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn library_paths_fall_back_to_the_steam_folder_and_skip_shares() {
+        let steam = temp("library_paths");
+        let no_vdf = library_paths(&steam);
+        let vdf = steam.join("steamapps").join("libraryfolders.vdf");
+        std::fs::write(&vdf, "\"x\" { }").unwrap();
+        let wrong_root = library_paths(&steam);
+        let local = steam.join("Lib").to_string_lossy().replace('\\', "\\\\");
+        std::fs::write(
+            &vdf,
+            format!("\"libraryfolders\" {{ \"0\" {{ \"path\" \"{local}\" }} \"1\" {{ \"path\" \"\\\\\\\\host\\\\share\" }} \"2\" {{ \"label\" \"\" }} }}"),
+        )
+        .unwrap();
+        let listed = library_paths(&steam);
+        std::fs::remove_dir_all(&steam).unwrap();
+        assert_eq!(no_vdf, vec![steam.clone()]);
+        assert_eq!(wrong_root, vec![steam.clone()]);
+        // The share is dropped; the local library is kept (in `/` spelling).
+        assert_eq!(listed, vec![PathBuf::from(steam.join("Lib").to_string_lossy().replace('\\', "/"))]);
+    }
+
+    #[test]
+    fn scan_manifests_reads_only_appmanifest_acf() {
+        let lib = temp("scan_manifests");
+        let apps = lib.join("steamapps");
+        std::fs::write(apps.join("appmanifest_10.acf"), "\"AppState\" { \"appid\" \"10\" }").unwrap();
+        std::fs::write(apps.join("appmanifest_11.acf"), "\"Other\" { }").unwrap();
+        std::fs::write(apps.join("appmanifest_12.acf"), [0xFFu8, 0xFE]).unwrap();
+        std::fs::write(apps.join("foo.acf"), "\"AppState\" { }").unwrap();
+        std::fs::write(apps.join("appmanifest_13.txt"), "\"AppState\" { }").unwrap();
+        let mut found = scan_manifests(std::slice::from_ref(&lib));
+        std::fs::remove_dir_all(&lib).unwrap();
+        found.sort_by(|a, b| a.file_appid.cmp(&b.file_appid));
+        let ids: Vec<_> = found.iter().map(|m| (m.file_appid.as_str(), m.state.is_some())).collect();
+        assert_eq!(ids, vec![("10", true), ("11", false), ("12", false)]);
+        assert_eq!(found[0].get("appid"), Some("10"));
+    }
+
+    #[test]
+    fn installdir_cannot_leave_the_common_folder() {
+        let apps = Path::new("D:\\Lib\\steamapps");
+        for bad in [
+            "..\\..\\Windows",
+            "..",
+            ".",
+            "",
+            "\\\\h\\s\\x",
+            "//h/s/x",
+            "\\Windows",
+            "C:Windows",
+            "Game\\..\\..",
+        ] {
+            assert_eq!(game_dir(apps, bad), None, "{bad:?}");
+        }
+        assert_eq!(game_dir(apps, "Game"), Some(apps.join("common").join("Game")));
+        assert_eq!(game_dir(apps, "Game\\"), Some(apps.join("common").join("Game")));
+        // Old manifests store a full path; kept when it is on a local drive.
+        let sys = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        let full = format!("{sys}\\Games\\Kept");
+        assert_eq!(game_dir(apps, &full), Some(PathBuf::from(&full)));
     }
 }

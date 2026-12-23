@@ -203,6 +203,11 @@ fn spawn(path: &std::path::Path, cwd: Option<&std::path::Path>, allow_elevation:
     if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("exe")) != Some(true) {
         return Err(format!("not an executable: {file}"));
     }
+    // Absolute `X:\` on a local drive only: no relative name resolved through
+    // the search path, no UNC share, no `\\?\` device path (review R11 L5).
+    if !path.to_str().is_some_and(is_local_drive_path) {
+        return Err(format!("not a local path: {file}"));
+    }
     let dir = cwd.or_else(|| path.parent()).filter(|d| d.is_dir());
     let mut command = std::process::Command::new(path);
     if let Some(dir) = dir {
@@ -417,11 +422,44 @@ pub fn powershell_exe() -> std::path::PathBuf {
     std::path::PathBuf::from(system_root).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe")
 }
 
-/// Drive letters that are safe to probe with `Path::exists()`. Skips network
-/// drives (a mapped SMB share whose server is down blocks `exists()` until the
-/// redirector times out), CD/DVD, and letters with no drive.
-pub fn scannable_drive_letters() -> Vec<char> {
-    ('C'..='Z').filter(|d| drive_is_scannable(*d)).collect()
+/// Fixed drives only, for finding an exe LaunchPilot may start by guessing
+/// its location: a USB stick (or any removable drive) can carry a planted
+/// `<drive>:\Folder\Launcher.exe` (review R11 M1). Network drives, CD/DVD and
+/// letters with no drive are skipped too.
+pub fn fixed_drive_letters() -> Vec<char> {
+    ('C'..='Z').filter(|d| drive_type(*d) == DRIVE_FIXED).collect()
+}
+
+/// `is_local_drive_path`, but fixed drives only (see `fixed_drive_letters`).
+pub fn is_fixed_drive_path(path: &str) -> bool {
+    is_local_drive_path(path) && drive_type(path.as_bytes()[0].to_ascii_uppercase() as char) == DRIVE_FIXED
+}
+
+/// Largest external file (manifest, VDF, JSON, XML, log) read whole. A bigger
+/// one is reported as unreadable instead of risking an allocation abort
+/// (review R11 L2).
+pub const MAX_EXTERNAL_FILE: u64 = 8 * 1024 * 1024;
+
+/// `std::fs::read_to_string` for files other programs write, refusing files
+/// over `MAX_EXTERNAL_FILE` with an `InvalidData` error, so every caller's
+/// existing "unreadable" handling applies.
+pub fn read_text_capped(path: impl AsRef<std::path::Path>) -> std::io::Result<String> {
+    read_text_capped_at(path.as_ref(), MAX_EXTERNAL_FILE)
+}
+
+fn read_text_capped_at(path: &std::path::Path, max: u64) -> std::io::Result<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)?;
+    let mut text = String::new();
+    // take(max + 1) also bounds a file that grows after open.
+    file.take(max + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > max {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("file larger than {} MiB, not read", max / (1024 * 1024)),
+        ));
+    }
+    Ok(text)
 }
 
 /// True for an absolute `X:\...` / `X:/...` path on a fixed/removable/RAM
@@ -433,22 +471,24 @@ pub fn is_local_drive_path(path: &str) -> bool {
         && b[0].is_ascii_alphabetic()
         && b[1] == b':'
         && matches!(b[2], b'\\' | b'/')
-        && drive_is_scannable(b[0].to_ascii_uppercase() as char)
+        && drive_type_is_scannable(drive_type(b[0].to_ascii_uppercase() as char))
 }
 
 #[cfg(windows)]
-fn drive_is_scannable(letter: char) -> bool {
+fn drive_type(letter: char) -> u32 {
     use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
     let root: Vec<u16> = format!("{letter}:\\").encode_utf16().chain(std::iter::once(0)).collect();
     // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the call.
-    let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
-    drive_type_is_scannable(kind)
+    unsafe { GetDriveTypeW(root.as_ptr()) }
 }
 
 #[cfg(not(windows))]
-fn drive_is_scannable(_letter: char) -> bool {
-    false
+fn drive_type(_letter: char) -> u32 {
+    0
 }
+
+/// GetDriveType DRIVE_FIXED.
+const DRIVE_FIXED: u32 = 3;
 
 /// GetDriveType return codes (winbase.h): 0 UNKNOWN, 1 NO_ROOT_DIR,
 /// 2 REMOVABLE, 3 FIXED, 4 REMOTE, 5 CDROM, 6 RAMDISK.
@@ -800,6 +840,59 @@ mod tests {
         let result = find_main_exe(&dir);
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(result, Some(dir.join("Game.exe")));
+    }
+
+    #[test]
+    fn spawn_refuses_relative_unc_and_device_paths() {
+        // Rejected before Command::new, so nothing is started.
+        for bad in [
+            "cmd.exe",
+            "rel\\a.exe",
+            "\\\\host\\share\\a.exe",
+            "\\\\?\\C:\\a.exe",
+            "C:rel.exe",
+            "//host/share/a.exe",
+        ] {
+            let err = spawn_exe(std::path::Path::new(bad), None).unwrap_err();
+            assert!(err.starts_with("not a local path"), "{bad:?}: {err}");
+            let err = super::spawn_guessed_exe(std::path::Path::new(bad)).unwrap_err();
+            assert!(err.starts_with("not a local path"), "{bad:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn exe_discovery_uses_fixed_drives_only() {
+        assert_eq!(super::DRIVE_FIXED, 3);
+        // Read-only scans still include removable (2) and RAM (6) drives.
+        assert!(drive_type_is_scannable(2) && drive_type_is_scannable(6));
+        for bad in ["\\\\host\\share\\a.exe", "rel\\a.exe", "C:rel.exe", ""] {
+            assert!(!super::is_fixed_drive_path(bad), "{bad:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn system_drive_counts_as_fixed() {
+        let sys = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        let letter = sys.chars().next().unwrap().to_ascii_uppercase();
+        assert!(super::fixed_drive_letters().contains(&letter));
+        assert!(super::is_fixed_drive_path(&format!("{sys}\\Windows\\notepad.exe")));
+    }
+
+    #[test]
+    fn read_text_capped_refuses_oversized_files() {
+        let dir = make_temp_dir("capped_read");
+        let file = dir.join("ten.txt");
+        fs::write(&file, "0123456789").unwrap();
+        let fits = super::read_text_capped_at(&file, 100).ok();
+        let exact = super::read_text_capped_at(&file, 10).ok();
+        let over = super::read_text_capped_at(&file, 5).unwrap_err();
+        let missing = super::read_text_capped(dir.join("missing.txt")).is_err();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(fits.as_deref(), Some("0123456789"));
+        assert_eq!(exact.as_deref(), Some("0123456789"));
+        assert_eq!(over.kind(), std::io::ErrorKind::InvalidData);
+        assert!(missing);
     }
 
     #[test]

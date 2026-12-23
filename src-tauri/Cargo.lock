@@ -2665,7 +2665,7 @@ dependencies = [
 
 [[package]]
 name = "launchpilot"
-version = "0.9.4"
+version = "0.9.6"
 dependencies = [
  "launchpilot-core",
  "serde",
