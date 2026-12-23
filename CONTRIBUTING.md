@@ -45,13 +45,13 @@ npm run tauri build        # release installer; also signs updater artifacts, so
 ## Tests
 
 Run these before opening a pull request; CI (`.github/workflows/ci.yml`) runs
-the same set except the frontend logic tests.
+the same set.
 
 ```bash
 bash .github/scripts/check-version.sh   # versions agree, Tauri npm/crate minors match
 npm run build                           # tsc + vite; also needed by the Rust tests
 cd src-tauri && cargo test --locked     # Rust unit tests
-node --test src/logic.test.mjs          # frontend logic tests
+npm test                                # frontend logic tests (node --test src/logic.test.mjs)
 ```
 
 The frontend test imports `logic.ts` directly, so it needs a Node version
@@ -71,6 +71,14 @@ installer: install, start once, change a background setting so
 
 CI also runs `npm audit --omit=dev --audit-level=high` and
 `cargo deny check advisories bans` (config in `deny.toml`).
+
+## Releases
+
+`.github/workflows/release.yml` signs the updater artifacts and runs only on a
+`v*` tag (a manual run must be started on the tag). Owner TODO, not done yet:
+create a GitHub environment `release` with deployment rule "tags `v*`" and a
+required reviewer, move `TAURI_SIGNING_PRIVATE_KEY` and its password into it,
+and uncomment `environment: release` in the workflow.
 
 ## Tauri version lock
 

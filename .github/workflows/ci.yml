@@ -53,6 +53,11 @@ jobs:
       - name: Build frontend
         run: npm run build
 
+      # src/logic.test.mjs imports logic.ts directly; Node 22.18+ strips the
+      # types without a flag (setup-node "22" installs the newest 22.x).
+      - name: Frontend logic tests
+        run: npm test
+
       - name: Rust tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 

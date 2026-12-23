@@ -9,8 +9,21 @@ on:
 # Least privilege: nothing by default; the one job below asks for what it needs.
 permissions: {}
 
+# Two runs must not upload over each other's draft release; queue, never cancel.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   release:
+    # Sign only from a v* tag. A manual run must be started on the tag (Run
+    # workflow -> "Use workflow from" -> Tags), never on a branch.
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    # OWNER TODO: create a GitHub environment named "release" (Settings ->
+    # Environments) with deployment rule "tags v*" and a required reviewer,
+    # move TAURI_SIGNING_PRIVATE_KEY and _PASSWORD from repository secrets into
+    # it, then uncomment the next line. Until then the secrets stay repo-wide.
+    # environment: release
     runs-on: windows-latest
     permissions:
       contents: write # create the draft release and upload the installer + latest.json
@@ -29,9 +42,9 @@ jobs:
         with:
           toolchain: stable
 
-      # Same check as ci.yml (shared script). Pushed tags are verified against
-      # the version; a manual run has no tag of its own (github.ref_name would
-      # be the branch), so it derives v<version>. The script is piped through
+      # Same check as ci.yml (shared script). The job only runs on a v* tag
+      # (see `if:` above), and the tag is verified against the version; the
+      # script prints the derived v<version> as the tag. The script is piped through
       # sed because the Windows runner checks it out with CRLF line endings.
       - name: Verify version consistency and resolve release tag
         id: version
@@ -89,9 +102,17 @@ jobs:
       - name: Build frontend
         run: npm run build
 
+      - name: Frontend logic tests
+        run: npm test
+
       - name: Rust tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
+      # The signing key is in this step's environment, and `tauri build` would
+      # run beforeBuildCommand (npm run build: tsc + vite and their deps) inside
+      # it. tauri-bundle-only.json unsets that hook, so the bundler reuses the
+      # dist/ built above. Cargo build scripts still see the key; only splitting
+      # build and `tauri signer sign` into separate steps would avoid that.
       - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -103,3 +124,4 @@ jobs:
           releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: true
           prerelease: false
+          args: --config .github/tauri-bundle-only.json
