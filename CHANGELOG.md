@@ -15,6 +15,49 @@ is updated in the same release. Releases before v0.7.0 have no entries here
   to run. UNVERIFIED: Open/Update were not clicked; the registry value was
   only read and the path check is unit-tested.
 
+### Security
+- In-app updates now require the update's signature to name the version being
+  offered (`requireSignedVersion`). Before, someone who could change the
+  release's `latest.json` (but not the signing key) could offer an old signed
+  LaunchPilot installer as a "new" version. This only protects copies that
+  already have this change: older versions still accept such a downgrade until
+  they update past it. The v0.9.5 signature was checked to carry its version.
+  UNVERIFIED: no in-app update was run with this setting.
+- Age of the Ring and the Wargaming Game Center fallback are now only looked
+  for on fixed drives (not USB sticks or other removable drives), and the Riot
+  Client path from `RiotClientInstalls.json` must be on a fixed drive. These
+  three paths come from places other accounts on the PC can write, so if one
+  of them needs administrator rights LaunchPilot no longer passes it to the
+  Windows UAC prompt; it shows an error instead. A Wargaming Game Center found
+  through its registered `wgc://` handler is unchanged. UNVERIFIED: Open and
+  Update were not clicked for these launchers.
+- Starting a program now refuses anything that is not a full path on a local
+  drive (no bare names like `cmd.exe`, no network shares).
+- Steam libraries on network shares or network drives are skipped, and a
+  Steam manifest's install folder can no longer point outside the library
+  (`..`, network paths). Games in a library on a network drive no longer
+  appear, the same rule the other launchers already follow.
+- Files from other launchers (manifests, VDF, JSON, XML, logs) larger than
+  8 MiB are treated as unreadable instead of being loaded whole; the row then
+  shows its usual "unreadable" reason. A Battle.net client log over 8 MiB means
+  an update in progress is not detected.
+- **Privacy:** Modrinth mod checks for PrismLauncher packs are de-duplicated,
+  capped at 500 per instance (the row says so when the cap is hit), and each
+  answer is reused for 6 hours instead of being asked again on every refresh.
+  UNVERIFIED against the live Modrinth API.
+- Content Security Policy: added `frame-ancestors 'none'`. UNVERIFIED in the
+  running app.
+
+### Build and CI
+- The release workflow runs only on a `v*` tag, two release runs no longer
+  overlap, and the signing key is no longer in the environment while the
+  frontend (tsc + vite and their npm packages) is built: the bundle step
+  reuses the frontend built earlier. UNVERIFIED: the workflow was not run;
+  if the bundle-only config is not picked up, the release build fails rather
+  than signing anything. Moving the key into a protected GitHub environment
+  is an owner TODO (CONTRIBUTING.md).
+- CI and the release workflow now run the frontend logic tests (`npm test`).
+
 ### Accessibility and design
 Nothing below was looked at in the running app; contrast figures are computed
 from the CSS colour values. Visual rendering is UNVERIFIED throughout.

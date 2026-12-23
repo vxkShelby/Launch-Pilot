@@ -264,7 +264,7 @@ fn update_status(
             Some("install folder not known (or not on a local drive)".into()),
         );
     };
-    let local = match std::fs::read_to_string(std::path::Path::new(dir).join(".build.info")) {
+    let local = match super::read_text_capped(std::path::Path::new(dir).join(".build.info")) {
         Ok(text) => local_build(&text, uid),
         Err(_) => Err(".build.info missing or unreadable".into()),
     };
@@ -335,6 +335,7 @@ impl BattleNetProvider {
     /// Note: despite the old comment claiming this "only scans the newest
     /// file's tail", the code has always read the newest file's entire
     /// contents into a String — this doc now matches that actual behavior.
+    /// A log over `MAX_EXTERNAL_FILE` (8 MiB) is not read (review R11 L2).
     fn latest_log_content() -> Option<String> {
         let dir = Self::logs_dir()?;
         let entries = std::fs::read_dir(&dir).ok()?;
@@ -342,7 +343,7 @@ impl BattleNetProvider {
             .flatten()
             .filter(|e| is_client_log(&e.file_name().to_string_lossy()))
             .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())?;
-        std::fs::read_to_string(latest.path()).ok()
+        super::read_text_capped(latest.path()).ok()
     }
 
     /// True if the most recent line for this agent_uid, within already-read

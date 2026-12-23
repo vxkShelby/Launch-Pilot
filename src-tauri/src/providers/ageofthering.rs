@@ -40,10 +40,10 @@ pub struct AgeOfTheRingProvider;
 
 impl AgeOfTheRingProvider {
     fn find_install(&self) -> Option<PathBuf> {
-        // Fixed/removable drives only (see `scannable_drive_letters`): an
-        // install on a mapped network drive is therefore not detected — an
-        // addition to this heuristic's already-disclosed limits.
-        for drive in super::scannable_drive_letters() {
+        // Fixed drives only (see `fixed_drive_letters`): any account can create
+        // a folder in a drive root, and a USB stick can carry one, so an
+        // install on a removable or network drive is not detected (R11 M1).
+        for drive in super::fixed_drive_letters() {
             let path = PathBuf::from(format!("{drive}:\\{RELATIVE_EXE}"));
             if path.exists() {
                 return Some(path);
@@ -54,7 +54,7 @@ impl AgeOfTheRingProvider {
 
     fn version(exe_path: &std::path::Path) -> Option<String> {
         let root = exe_path.parent()?;
-        let content = std::fs::read_to_string(root.join("aotr").join("ChangelistFormatted.txt")).ok()?;
+        let content = super::read_text_capped(root.join("aotr").join("ChangelistFormatted.txt")).ok()?;
         let first_line = content.lines().next()?;
         extract_version(first_line)
     }
@@ -120,7 +120,8 @@ impl LauncherProvider for AgeOfTheRingProvider {
 
     fn trigger_update(&self, _game_id: &str) -> Result<(), String> {
         let exe = self.find_install().ok_or("Age of the Ring not found")?;
-        super::spawn_exe(&exe, None)
+        // Found by a drive-root guess, not an admin-only source: no UAC hand-off.
+        super::spawn_guessed_exe(&exe)
     }
 }
 

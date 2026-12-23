@@ -124,7 +124,7 @@ impl LauncherProvider for EpicProvider {
             if path.extension().and_then(|e| e.to_str()) != Some("item") {
                 continue;
             }
-            let Ok(content) = std::fs::read_to_string(&path) else {
+            let Ok(content) = super::read_text_capped(&path) else {
                 continue;
             };
             let Ok(item) = serde_json::from_str::<EpicItem>(&content) else {

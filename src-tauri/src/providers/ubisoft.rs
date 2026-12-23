@@ -75,7 +75,9 @@ impl UbisoftProvider {
             let (Some(appid), Some(name), Some(installdir)) = (m.get("appid"), m.get("name"), m.get("installdir")) else {
                 continue;
             };
-            let game_dir = m.steamapps.join("common").join(installdir);
+            let Some(game_dir) = steam_common::game_dir(&m.steamapps, installdir) else {
+                continue;
+            };
             let has_ubisoft_installer =
                 game_dir.join("UbisoftConnectInstaller.exe").exists() || game_dir.join("UbisoftConnectInstaller.vdf").exists();
             if !has_ubisoft_installer {
@@ -100,7 +102,7 @@ impl UbisoftProvider {
         let steam_path = Self::steam_path()?;
         for library in Self::library_paths(&steam_path) {
             let manifest = library.join("steamapps").join(format!("appmanifest_{appid}.acf"));
-            let Ok(content) = std::fs::read_to_string(&manifest) else {
+            let Ok(content) = super::read_text_capped(&manifest) else {
                 continue;
             };
             let Some(root) = vdf::parse(&content) else {
@@ -114,7 +116,7 @@ impl UbisoftProvider {
             else {
                 continue;
             };
-            return Some(library.join("steamapps").join("common").join(installdir));
+            return steam_common::game_dir(&library.join("steamapps"), installdir);
         }
         None
     }
