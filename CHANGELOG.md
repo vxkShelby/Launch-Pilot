@@ -5,7 +5,7 @@ LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md
 is updated in the same release. Releases before v0.7.0 have no entries here
 (see the git history).
 
-## Unreleased
+## 0.9.7 - 2026-12-23
 
 UNVERIFIED: nothing in this section was seen in the running app. The sort and
 shortcut rules have automated tests. The look, focus and keyboard behaviour
