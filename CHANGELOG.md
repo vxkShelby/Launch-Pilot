@@ -5,6 +5,51 @@ LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md
 is updated in the same release. Releases before v0.7.0 have no entries here
 (see the git history).
 
+## Unreleased
+
+### Accessibility and design
+Nothing below was looked at in the running app; contrast figures are computed
+from the CSS colour values. Visual rendering is UNVERIFIED throughout.
+
+- The welcome dialog now opens at its title instead of scrolled down to
+  "Got it" (focus starts on the title). Dialog buttons (Got it, Close, Cancel,
+  Send update requests) sit in a bar stuck to the bottom of the dialog, so
+  Settings' Close is always in view. UNVERIFIED in the app.
+- Buttons have a visible edge: the border is now the same grey as inputs and
+  chips (3.0 to 3.5:1 against the background in both themes, was 1.2 to 1.3:1).
+  Quiet buttons inside dialogs (Disk usage, Copy library as JSON, Show the
+  introduction again, ...) get that edge and full-strength text.
+- The keyboard focus ring on Update all, Send update requests and a hovered
+  Update button is now off-white/dark ink with a small gap instead of amber
+  on amber. The compare text box now gets the app's focus ring too.
+- Windows contrast themes: an "Update available" pill in a launcher whose check
+  failed (old data) is no longer outlined like a live one; it is shown in the
+  theme's grey. The Update all button's focus ring uses the text colour there.
+  UNVERIFIED: no contrast theme was switched on.
+- The not-enough-disk-space warning and settings/compare errors start with
+  "!" so they no longer rely on amber alone (screen readers skip the mark).
+- Quiet-hours fields are greyed out and cannot be changed while "Notify me
+  when a new update is found" is off, since they do nothing then. The saved
+  times are kept.
+- Screen readers now hear the result of filtering ("12 games shown.", "No
+  games match ...", "Filter cleared, all games shown.") half a second after
+  typing in the filter, pressing a status chip or Esc. UNVERIFIED with a real
+  screen reader.
+- The Steam row button is named "Update <game>: asks Steam to verify it" for
+  screen readers, matching what it really does (the tooltip already said so).
+- J/K no longer move through the list while a toolbar button, chip or other
+  control has focus; they work in the list and when nothing has focus (WCAG
+  2.1.4). Arrow keys and Enter were already limited to the list.
+- Toolbar icons, launcher/game icons and the open/close chevrons now grow with
+  the text size (Ctrl+Plus); at 100% they stay 16px / 6px.
+
+### Docs
+- `docs/screenshot.png` and every `docs/ph/*.png` still show v0.9.0 and were
+  not retaken. `docs/ph/05-first-run-privacy.png` shows the old claim that
+  nothing about your library leaves the PC, which is no longer true; it is
+  marked do-not-publish in `docs/ph-gallery-plan.md`, and the README notes
+  its screenshot is from v0.9.0.
+
 ## 0.9.5 - 2026-12-22
 
 ### Fixes

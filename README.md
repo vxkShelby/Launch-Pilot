@@ -17,6 +17,8 @@ See what needs updating across Steam, Epic, GOG, EA, Ubisoft Connect, Battle.net
 
 <img src="docs/screenshot.png" width="700" alt="LaunchPilot dashboard screenshot" />
 
+<sub>Screenshot from v0.9.0; some wording and styling have changed since.</sub>
+
 </div>
 
 ## Why

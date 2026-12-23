@@ -57,7 +57,10 @@
           blue 7.5:1, line-strong 3.50 / 3.24 / 3.03 on bg-0 / bg-1 / bg-2.
   light — ink 15.2:1, ink-dim 6.0:1, amber 5.7:1 (5.06 on its pill),
           blue 6.05:1 (5.41 on its pill), line-strong 3.06 / 3.25 / 3.43.
-  --line / --line-soft are decorative separators and intentionally quiet.
+  --line / --line-soft are decorative separators and intentionally quiet;
+  button borders use line-strong. Focus ring on amber fills is ink with a 2px
+  gap: ink vs the page 15.0 / 15.2:1; ink vs the fill 1.74:1 dark (told apart
+  by hue and the gap), 7.89:1 light. An amber ring was the fill's own colour.
 */
 :root {
   --font-ui: "IBM Plex Sans", "Segoe UI", Avenir, Helvetica, Arial, sans-serif;
@@ -69,6 +72,7 @@
   --radius-control: 4px;
   --radius-overlay: 8px;
   --status-w: 9rem;
+  --glyph: 1.1429rem; /* 16px at 100%; icons and chevrons grow with the text size */
 
   color-scheme: dark;
   --bg-0: #121316;
@@ -197,9 +201,23 @@ body {
 button:focus-visible,
 input:focus-visible,
 summary:focus-visible,
-select:focus-visible {
+select:focus-visible,
+textarea:focus-visible {
   outline: 2px solid var(--amber);
   outline-offset: 1px;
+}
+
+/* An amber ring on an amber fill reads as the button growing, not as focus: use ink there. */
+#update-all-btn:focus-visible,
+.btn-primary:focus-visible,
+.btn-update:hover:focus-visible {
+  outline-color: var(--ink);
+  outline-offset: 2px;
+}
+
+/* The onboarding title takes focus only so the dialog opens at its top. */
+#onboarding-title:focus {
+  outline: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -294,7 +312,7 @@ select:focus-visible {
 
 button {
   background: var(--bg-2);
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong); /* >= 3:1 on bg-0/1/2 in both themes; --line was 1.32:1 */
   border-radius: var(--radius-control);
   color: var(--ink);
   font-family: var(--font-ui);
@@ -341,6 +359,11 @@ button:disabled {
   color: var(--ink);
 }
 
+.icon-btn > svg {
+  width: var(--glyph);
+  height: var(--glyph);
+}
+
 @keyframes spin {
   to {
     transform: rotate(360deg);
@@ -371,7 +394,6 @@ button:disabled {
 
 .chip {
   background: transparent;
-  border-color: var(--line-strong);
   color: var(--ink-dim);
 }
 
@@ -497,8 +519,8 @@ select {
 
 .chevron {
   flex: none;
-  width: 6px;
-  height: 6px;
+  width: 0.4286rem;
+  height: 0.4286rem;
   margin: 0 0.3rem 0 0.15rem;
   border-right: 1.5px solid var(--ink-dim);
   border-bottom: 1.5px solid var(--ink-dim);
@@ -639,8 +661,8 @@ details[open] > summary > .chevron {
 
 .game-icon,
 .launcher-icon {
-  width: 16px;
-  height: 16px;
+  width: var(--glyph);
+  height: var(--glyph);
   border-radius: 2px;
   object-fit: contain;
   flex-shrink: 0;
@@ -670,7 +692,7 @@ details[open] > summary > .chevron {
 
 .row-sub {
   grid-column: 2 / -1;
-  padding-left: calc(16px + 0.5rem);
+  padding-left: calc(var(--glyph) + 0.5rem);
   margin-top: 0;
   line-height: 1.35;
   color: var(--ink-dim);
@@ -682,7 +704,7 @@ details[open] > summary > .chevron {
    full text is in the title. Its own grid row, so it never sits over the icon. */
 .row-reason {
   grid-column: 2 / -1;
-  padding-left: calc(16px + 0.5rem);
+  padding-left: calc(var(--glyph) + 0.5rem);
   line-height: 1.35;
   color: var(--ink-dim);
   font-size: var(--fs-cap);
@@ -729,7 +751,7 @@ progress {
 .row-msg {
   grid-column: 2 / -1;
   margin-top: 0.2rem;
-  margin-left: calc(16px + 0.5rem);
+  margin-left: calc(var(--glyph) + 0.5rem);
   font-size: var(--fs-cap);
   color: var(--ink-dim);
   overflow-wrap: anywhere;
@@ -762,6 +784,12 @@ progress {
   background: transparent;
   border-color: transparent;
   color: var(--ink-dim);
+}
+
+/* In dialogs a quiet button sits among notes: give it an edge and full ink so it reads as a button. */
+dialog .btn-quiet {
+  border-color: var(--line-strong);
+  color: var(--ink);
 }
 
 .game-row:hover .btn-launch,
@@ -894,7 +922,8 @@ progress {
   button:focus-visible,
   input:focus-visible,
   summary:focus-visible,
-  select:focus-visible {
+  select:focus-visible,
+  textarea:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
@@ -942,6 +971,18 @@ progress {
   .status-updating {
     outline: 2px dashed CanvasText;
     outline-offset: -2px;
+  }
+  /* Out-of-date data from a failed check must not look like a live, actionable update. */
+  .lane-stale .status-update_available,
+  .lane-stale .status-updating {
+    outline: none;
+    color: GrayText;
+  }
+  /* These fills are Highlight here, so a Highlight ring would vanish into them. */
+  #update-all-btn:focus-visible,
+  .btn-primary:focus-visible,
+  .btn-update:hover:focus-visible {
+    outline-color: CanvasText;
   }
   .banner {
     border: 2px solid CanvasText;
@@ -1007,11 +1048,18 @@ dialog::backdrop {
   font-weight: 600;
 }
 
+/* Stuck to the bottom of the scrolling dialog: Close / Got it stay in view without scrolling to them.
+   The negative margins reach the .dialog-card padding so the bar spans the full width and bottom. */
 .dialog-actions {
   display: flex;
   justify-content: flex-end;
   gap: 0.5rem;
-  margin-top: 1rem;
+  position: sticky;
+  bottom: 0;
+  margin: 1rem -1.5rem -1.25rem;
+  padding: 0.75rem 1.5rem;
+  background: var(--bg-1);
+  border-top: 1px solid var(--line);
 }
 
 .settings-row {
@@ -1031,6 +1079,14 @@ dialog::backdrop {
 
 .opt-error {
   color: var(--amber);
+}
+
+/* A non-colour cue for warnings (WCAG 1.4.1, and forced colors where amber is lost).
+   The "/ ''" alt text keeps screen readers from reading the mark. */
+.opt-error::before,
+.confirm-warn::before {
+  content: "! " / "";
+  font-weight: 600;
 }
 
 .settings-section {
@@ -1262,7 +1318,6 @@ kbd {
 }
 #show-intro {
   margin-top: 0.5rem;
-  padding-left: 0;
 }
 .lane-time:not(:empty)::before {
   content: "· ";
@@ -1271,6 +1326,10 @@ kbd {
 /* ------------------------------------------- library / quiet hours (0.9.4) */
 .quiet-row {
   flex-wrap: wrap;
+}
+/* Disabled while notifications are off (the styled time fields would otherwise look live). */
+.quiet-row:has(input:disabled) {
+  opacity: 0.5;
 }
 .quiet-row label {
   display: inline-flex;

@@ -101,7 +101,9 @@ Caveat: captured from `tauri dev`, not the release build the plan asks for; re-s
 Produced:
 - Shot 1 hero: `docs/ph/01-hero-updates.png` (also copied to `docs/screenshot.png`; landing `<img>` set to 1270x760).
 - Shot 2 unknown: `docs/ph/02-unknown-not-guess.png`. Full window, not a close crop: GOG "Up to date" next to Ubisoft Connect "Unknown" rows. Crop at edit time if wanted.
-- Shot 5 privacy: `docs/ph/05-first-run-privacy.png`. Real first-run welcome dialog (profile storage temporarily set aside so it showed once, then restored). Some launcher/game icons behind the dialog had not drawn yet in that fresh profile.
+- Shot 5 privacy: `docs/ph/05-first-run-privacy.png`. **OUTDATED, do not publish:** it shows the 0.9.0 sentence
+  "nothing about your library ever leaves this machine", which is no longer true (GOG product ids, Battle.net
+  product codes and Modrinth project ids are sent, as the app itself now says). Retake before use. Real first-run welcome dialog (profile storage temporarily set aside so it showed once, then restored). Some launcher/game icons behind the dialog had not drawn yet in that fresh profile.
 - Shot 4 truth table: `docs/ph/03-truth-table.png` (1270x760, rendered from `docs/ph/truth-table.html` with headless Edge; fonts are the repo's IBM Plex files). A designed graphic, not a screenshot. Every row is read from `src-tauri/src/providers/*.rs` (which `UpdateStatus` values a provider can emit, `supports_launch()`, `supports_update()`, `trigger_update()`), not copied from README, which differs in two places: README lists an Epic update trigger (code: `supports_update()` is false) and has no Rockstar row (code has the provider, no game list). Regenerate by editing the HTML and re-rendering if a provider changes.
 - Shot 7 light theme: `docs/ph/07-light-theme.png` (light theme ships in v0.9.0).
 - Extra: `docs/ph/04-confirm-before-update-all.png` (Update all confirm dialog, cancelled, nothing sent).
