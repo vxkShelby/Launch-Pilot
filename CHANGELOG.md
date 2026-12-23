@@ -35,7 +35,8 @@ screen reader or voice control was used.
 - Age of the Ring, the Wargaming Game Center fallback and the Riot Client are
   only started when the program and its folder belong to you, Administrators,
   SYSTEM or TrustedInstaller and no other single account can write to them.
-  Otherwise Open / Update shows an error that says why. This stops a program
+  Otherwise Open / Update shows an error that says why. Links in the path are
+  resolved first, and the real file is the one checked and started. This stops a program
   planted by another standard account in a folder of its own. It gives **no
   protection** in a folder that Everyone, Users or Authenticated Users can
   write to: LaunchPilot still starts the program there, because normal
@@ -86,8 +87,9 @@ screen reader or voice control was used.
   written to the current folder; saving a setting shows an error instead.
 - Epic Games: the "changed its library format" message now needs the newer
   launcher's library file (`installations.jsonl`), not just its folder, so a
-  leftover folder no longer brings it up. It is also shown when that file is
-  newer than every old manifest, instead of a list that may be out of date.
+  leftover folder no longer brings it up. When old manifests exist too, the
+  games are still listed; if that file is newer than all of them, the section
+  adds that the list may be out of date.
   UNVERIFIED on a real install of the newer launcher.
 - Steam: when a library is skipped because it is on a network drive or a drive
   that is not connected, the Steam section says so. UNVERIFIED: not seen in the

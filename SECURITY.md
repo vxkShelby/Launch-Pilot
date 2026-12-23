@@ -93,8 +93,12 @@ they break one of these boundaries:
     than the broad built-in ones below, or
   - the owner or permissions cannot be read.
 
-  The exe is kept open from the check until it is started, so it cannot be
-  overwritten, renamed or deleted in between.
+  Links in the path (junctions, symbolic links) are resolved first: the drive,
+  owner and permission checks are made on the real file and its real folder,
+  and that resolved path is started, so pointing a link elsewhere after the
+  check changes nothing. A real location without a plain drive path is
+  refused. The exe is kept open from the check until it is started, so it
+  cannot be overwritten, renamed or deleted in between.
 
   **What is not protected.** A folder that Everyone, Authenticated Users,
   Users or INTERACTIVE can write to is **still launched from, and there the
@@ -108,9 +112,10 @@ they break one of these boundaries:
   folders would refuse these normal installs. Write access for app packages
   and Windows services is accepted too.
 
-  Also not covered: folders above the exe's own folder, links (junctions,
-  symbolic links) in the path being pointed elsewhere between the check and
-  the start, other files in the folder, and whether the program is signed. To
+  Also not covered: the owner and permissions of folders above the exe's own
+  (real) folder, other files in the folder, and whether the program is signed.
+  A link another account made is followed when the real file and folder pass
+  the check. To
   close the gap yourself, install into a folder only administrators can write
   to, or remove the broad write permission from the launcher's folder.
 

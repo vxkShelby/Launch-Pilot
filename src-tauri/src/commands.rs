@@ -35,7 +35,7 @@ pub struct ProviderResult {
     /// `None` on success, including a successful empty list.
     pub error: Option<String>,
     /// Shown above a good, non-empty list: what is missing from it and why
-    /// (Steam libraries on a network drive).
+    /// (Steam libraries on a network drive), or that it may be out of date (Epic).
     pub notice: Option<String>,
 }
 
