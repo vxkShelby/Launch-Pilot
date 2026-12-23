@@ -422,17 +422,10 @@ pub fn powershell_exe() -> std::path::PathBuf {
     std::path::PathBuf::from(system_root).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe")
 }
 
-/// Drive letters that are safe to probe with `Path::exists()`. Skips network
-/// drives (a mapped SMB share whose server is down blocks `exists()` until the
-/// redirector times out), CD/DVD, and letters with no drive.
-pub fn scannable_drive_letters() -> Vec<char> {
-    ('C'..='Z').filter(|d| drive_type_is_scannable(drive_type(*d))).collect()
-}
-
 /// Fixed drives only, for finding an exe LaunchPilot may start by guessing
 /// its location: a USB stick (or any removable drive) can carry a planted
-/// `<drive>:\Folder\Launcher.exe` (review R11 M1). Read-only scans keep using
-/// `scannable_drive_letters`.
+/// `<drive>:\Folder\Launcher.exe` (review R11 M1). Network drives, CD/DVD and
+/// letters with no drive are skipped too.
 pub fn fixed_drive_letters() -> Vec<char> {
     ('C'..='Z').filter(|d| drive_type(*d) == DRIVE_FIXED).collect()
 }
@@ -852,7 +845,14 @@ mod tests {
     #[test]
     fn spawn_refuses_relative_unc_and_device_paths() {
         // Rejected before Command::new, so nothing is started.
-        for bad in ["cmd.exe", "rel\\a.exe", "\\\\host\\share\\a.exe", "\\\\?\\C:\\a.exe", "C:rel.exe", "//host/share/a.exe"] {
+        for bad in [
+            "cmd.exe",
+            "rel\\a.exe",
+            "\\\\host\\share\\a.exe",
+            "\\\\?\\C:\\a.exe",
+            "C:rel.exe",
+            "//host/share/a.exe",
+        ] {
             let err = spawn_exe(std::path::Path::new(bad), None).unwrap_err();
             assert!(err.starts_with("not a local path"), "{bad:?}: {err}");
             let err = super::spawn_guessed_exe(std::path::Path::new(bad)).unwrap_err();

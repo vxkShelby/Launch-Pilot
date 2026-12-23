@@ -198,7 +198,17 @@ mod tests {
     #[test]
     fn installdir_cannot_leave_the_common_folder() {
         let apps = Path::new("D:\\Lib\\steamapps");
-        for bad in ["..\\..\\Windows", "..", ".", "", "\\\\h\\s\\x", "//h/s/x", "\\Windows", "C:Windows", "Game\\..\\.."] {
+        for bad in [
+            "..\\..\\Windows",
+            "..",
+            ".",
+            "",
+            "\\\\h\\s\\x",
+            "//h/s/x",
+            "\\Windows",
+            "C:Windows",
+            "Game\\..\\..",
+        ] {
             assert_eq!(game_dir(apps, bad), None, "{bad:?}");
         }
         assert_eq!(game_dir(apps, "Game"), Some(apps.join("common").join("Game")));
