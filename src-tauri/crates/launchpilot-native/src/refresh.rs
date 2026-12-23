@@ -301,6 +301,7 @@ mod tests {
             can_launch: false,
             can_update: true,
             error: error.map(Into::into),
+            notice: None,
         }
     }
 

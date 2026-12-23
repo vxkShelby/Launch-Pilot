@@ -7,6 +7,7 @@ pub mod prismlauncher;
 pub mod riot;
 pub mod rockstar;
 pub mod steam;
+mod trust;
 pub mod ubisoft;
 pub mod wargaming;
 
@@ -89,6 +90,11 @@ pub trait LauncherProvider: Send + Sync {
     /// Whether this launcher is installed on the machine.
     fn detect(&self) -> bool;
     fn list_games(&self) -> Result<Vec<Game>, String>;
+    /// Something the user should know about an otherwise good list, e.g. why
+    /// part of the library is not in it. No full paths. None = nothing to say.
+    fn notice(&self) -> Option<String> {
+        None
+    }
     /// Best-effort update trigger. Empty game_id targets the launcher itself
     /// rather than a specific game, for launchers without per-game deep links.
     fn trigger_update(&self, game_id: &str) -> Result<(), String>;
@@ -197,6 +203,23 @@ pub fn spawn_guessed_exe(path: &std::path::Path) -> Result<(), String> {
     spawn(path, None, false)
 }
 
+/// `spawn_guessed_exe` for a path another account on the PC could have planted
+/// (a drive-root folder, a path from a ProgramData file): fixed drives only,
+/// and the exe and its folder must pass the owner/permission check in
+/// `trust.rs` (review R11 M1).
+pub fn spawn_plantable_exe(path: &std::path::Path) -> Result<(), String> {
+    if let Some(why) = not_fixed_reason(path) {
+        let file = path.file_name().unwrap_or_default().to_string_lossy();
+        return Err(format!(
+            "{file} was not started: it {why}; this launcher is only started from a fixed drive"
+        ));
+    }
+    // Start the resolved path, not `path`: a junction in `path` could be
+    // pointed elsewhere after the check. The handle is held until the start.
+    let (resolved, _held) = trust::check_exe(path)?;
+    spawn_guessed_exe(&resolved)
+}
+
 fn spawn(path: &std::path::Path, cwd: Option<&std::path::Path>, allow_elevation: bool) -> Result<(), String> {
     // File name only in UI errors: the full path carries the Windows user name.
     let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
@@ -205,8 +228,10 @@ fn spawn(path: &std::path::Path, cwd: Option<&std::path::Path>, allow_elevation:
     }
     // Absolute `X:\` on a local drive only: no relative name resolved through
     // the search path, no UNC share, no `\\?\` device path (review R11 L5).
-    if !path.to_str().is_some_and(is_local_drive_path) {
-        return Err(format!("not a local path: {file}"));
+    if let Some(why) = not_local_reason(path) {
+        return Err(format!(
+            "{file} was not started: it {why}; LaunchPilot starts programs from local drives only"
+        ));
     }
     let dir = cwd.or_else(|| path.parent()).filter(|d| d.is_dir());
     let mut command = std::process::Command::new(path);
@@ -235,7 +260,7 @@ pub fn redact_user_paths(message: &str) -> String {
     }
 }
 
-/// Case-insensitive (ASCII) replacement of `profile`, in `\` and `/` spelling,
+/// Case-insensitive replacement of `profile`, in `\` and `/` spelling,
 /// only where the match ends a path component: `C:\Users\max` is not replaced
 /// inside `C:\Users\maxim\...` (review R4 L5).
 fn redact_with(message: &str, profile: &str) -> String {
@@ -247,11 +272,11 @@ fn redact_with(message: &str, profile: &str) -> String {
     for p in [profile.to_string(), profile.replace('\\', "/")] {
         let mut result = String::with_capacity(out.len());
         let mut rest = out.as_str();
-        while let Some(at) = find_ci(rest, &p) {
-            let after = &rest[at + p.len()..];
+        while let Some(found) = find_ci(rest, &p) {
+            let after = &rest[found.end..];
             let continues_name = after.chars().next().is_some_and(|c| c.is_alphanumeric() || "_-.".contains(c));
-            result.push_str(&rest[..at]);
-            result.push_str(if continues_name { &rest[at..at + p.len()] } else { "%USERPROFILE%" });
+            result.push_str(&rest[..found.start]);
+            result.push_str(if continues_name { &rest[found] } else { "%USERPROFILE%" });
             rest = after;
         }
         result.push_str(rest);
@@ -260,11 +285,17 @@ fn redact_with(message: &str, profile: &str) -> String {
     out
 }
 
-fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
-    haystack
-        .char_indices()
-        .map(|(i, _)| i)
-        .find(|&i| haystack.get(i..i + needle.len()).is_some_and(|s| s.eq_ignore_ascii_case(needle)))
+/// First match of `needle`, compared char by char in lower case, so an account
+/// name like `Émile` is found as `émile` too (review R11 L8). A range, because
+/// the two spellings can differ in byte length.
+fn find_ci(haystack: &str, needle: &str) -> Option<std::ops::Range<usize>> {
+    haystack.char_indices().find_map(|(start, _)| {
+        let mut rest = haystack[start..].chars();
+        needle
+            .chars()
+            .all(|n| rest.next().is_some_and(|h| h.to_lowercase().eq(n.to_lowercase())))
+            .then(|| start..haystack.len() - rest.as_str().len())
+    })
 }
 
 /// winerror.h ERROR_ELEVATION_REQUIRED.
@@ -273,19 +304,23 @@ const ERROR_ELEVATION_REQUIRED: i32 = 740;
 /// Opens a launcher protocol URI (`steam://validate/730`, `uplay://`, ...)
 /// with `ShellExecuteW` directly — no `powershell.exe`/`explorer.exe`
 /// child, so it works where PowerShell is blocked by policy and does not
-/// wait for a script host. Only URIs made of `[A-Za-z0-9:/._-]` with a
-/// scheme are accepted; callers still validate ids with `uri_safe_id`.
+/// wait for a script host. Only what `uri_allowed` accepts; callers still
+/// validate ids with `uri_safe_id`.
 pub fn open_uri(uri: &str) -> Result<(), String> {
-    let has_scheme = uri
-        .split_once("://")
-        .is_some_and(|(s, _)| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric()));
-    let clean = uri
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '.' | '_' | '-'));
-    if !has_scheme || !clean {
-        return Err(format!("refusing to open malformed URI: {uri:?}"));
+    if !uri_allowed(uri) {
+        return Err(format!("refusing to open a malformed or unknown link: {uri:?}"));
     }
     shell_execute(uri, None).map_err(|e| format!("could not open {uri}: {e}"))
+}
+
+/// The launcher schemes LaunchPilot uses and nothing else (no `file://`,
+/// `http://`, `C://`), made of `[A-Za-z0-9:/._-]` only (review R11 L4).
+fn uri_allowed(uri: &str) -> bool {
+    const SCHEMES: &[&str] = &["steam", "goggalaxy", "origin2", "uplay", "battlenet"];
+    uri.split_once("://").is_some_and(|(scheme, _)| SCHEMES.contains(&scheme))
+        && uri
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '.' | '_' | '-'))
 }
 
 /// `ShellExecuteW(NULL, "open", target, NULL, dir, SW_SHOWNORMAL)`.
@@ -422,15 +457,47 @@ pub fn powershell_exe() -> std::path::PathBuf {
     std::path::PathBuf::from(system_root).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe")
 }
 
-/// Fixed drives only, for finding an exe LaunchPilot may start by guessing
-/// its location: a USB stick (or any removable drive) can carry a planted
-/// `<drive>:\Folder\Launcher.exe` (review R11 M1). Network drives, CD/DVD and
-/// letters with no drive are skipped too.
-pub fn fixed_drive_letters() -> Vec<char> {
-    ('C'..='Z').filter(|d| drive_type(*d) == DRIVE_FIXED).collect()
+/// Local drive letters for finding a launcher by guessing its folder, fixed
+/// drives first. One found on a removable drive is only shown, never started:
+/// a USB stick can carry a planted `<drive>:\Folder\Launcher.exe` (review R11
+/// M1), so the start goes through `spawn_plantable_exe`, which says so (R12 L5).
+pub fn drive_letters_fixed_first() -> Vec<char> {
+    let mut letters: Vec<char> = ('C'..='Z').filter(|d| drive_type_is_scannable(drive_type(*d))).collect();
+    letters.sort_by_key(|d| drive_type(*d) != DRIVE_FIXED);
+    letters
 }
 
-/// `is_local_drive_path`, but fixed drives only (see `fixed_drive_letters`).
+/// Why `path` is not on a local drive, to follow "it ..." in a message; `None`
+/// if it is. Never contains the path itself (review R12 L4).
+pub fn not_local_reason(path: &std::path::Path) -> Option<&'static str> {
+    let text = path.to_string_lossy();
+    let b = text.as_bytes();
+    let slash = |i: usize| matches!(b.get(i), Some(b'\\' | b'/'));
+    if slash(0) && slash(1) && !matches!(b.get(2), Some(b'?' | b'.')) {
+        return Some("is on a network share");
+    }
+    if !(b.first().is_some_and(u8::is_ascii_alphabetic) && b.get(1) == Some(&b':') && slash(2)) {
+        return Some("has no plain drive path (like C:\\Folder)");
+    }
+    drive_problem(drive_type(b[0].to_ascii_uppercase() as char))
+}
+
+fn drive_problem(kind: u32) -> Option<&'static str> {
+    match kind {
+        k if drive_type_is_scannable(k) => None,
+        1 => Some("is on a drive that is not connected"),
+        4 => Some("is on a network drive"),
+        5 => Some("is on a CD/DVD drive"),
+        _ => Some("is on a drive of unknown type"),
+    }
+}
+
+/// `not_local_reason`, and also a reason for a removable (or RAM) drive.
+pub fn not_fixed_reason(path: &std::path::Path) -> Option<&'static str> {
+    not_local_reason(path).or_else(|| (!path.to_str().is_some_and(is_fixed_drive_path)).then_some("is on a removable drive"))
+}
+
+/// `is_local_drive_path`, but fixed drives only.
 pub fn is_fixed_drive_path(path: &str) -> bool {
     is_local_drive_path(path) && drive_type(path.as_bytes()[0].to_ascii_uppercase() as char) == DRIVE_FIXED
 }
@@ -761,9 +828,46 @@ mod tests {
             "steam://x&calc",
             "st eam://x",
             "file://..\\x",
+            "file://host/a.exe",
+            "C://x/a.exe",
+            "http://example.com",
+            "ms-settings://x",
+            "STEAM://validate/730",
         ] {
             assert!(super::open_uri(bad).unwrap_err().contains("malformed"), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn every_uri_the_providers_open_is_allowed() {
+        for ok in [
+            "steam://validate/730",
+            "steam://rungameid/730",
+            "goggalaxy://openGameView/1207658762",
+            "origin2://",
+            "uplay://",
+            "battlenet://",
+        ] {
+            assert!(super::uri_allowed(ok), "{ok}");
+        }
+    }
+
+    #[test]
+    fn plantable_exe_must_be_on_a_fixed_drive() {
+        for bad in ["\\\\host\\share\\a.exe", "rel\\a.exe", "C:rel.exe"] {
+            let err = super::spawn_plantable_exe(std::path::Path::new(bad)).unwrap_err();
+            assert!(err.contains(" was not started: it "), "{bad:?}: {err}");
+            assert!(err.ends_with("only started from a fixed drive"), "{bad:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn redaction_handles_non_ascii_profile_names() {
+        let r = |m: &str| super::redact_with(m, "C:\\Users\\Émile");
+        assert_eq!(r("c:\\users\\émile\\x"), "%USERPROFILE%\\x");
+        assert_eq!(r("C:/USERS/ÉMILE/x"), "%USERPROFILE%/x");
+        assert_eq!(r("C:\\Users\\Émilie\\x"), "C:\\Users\\Émilie\\x");
+        assert_eq!(r("préfixe C:\\Users\\Émile"), "préfixe %USERPROFILE%");
     }
 
     #[test]
@@ -854,9 +958,9 @@ mod tests {
             "//host/share/a.exe",
         ] {
             let err = spawn_exe(std::path::Path::new(bad), None).unwrap_err();
-            assert!(err.starts_with("not a local path"), "{bad:?}: {err}");
+            assert!(err.contains("local drives only"), "{bad:?}: {err}");
             let err = super::spawn_guessed_exe(std::path::Path::new(bad)).unwrap_err();
-            assert!(err.starts_with("not a local path"), "{bad:?}: {err}");
+            assert!(err.contains("local drives only"), "{bad:?}: {err}");
         }
     }
 
@@ -875,7 +979,8 @@ mod tests {
     fn system_drive_counts_as_fixed() {
         let sys = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
         let letter = sys.chars().next().unwrap().to_ascii_uppercase();
-        assert!(super::fixed_drive_letters().contains(&letter));
+        assert!(super::drive_letters_fixed_first().contains(&letter));
+        assert_eq!(super::not_fixed_reason(std::path::Path::new(&format!("{sys}\\x.exe"))), None);
         assert!(super::is_fixed_drive_path(&format!("{sys}\\Windows\\notepad.exe")));
     }
 
@@ -893,6 +998,24 @@ mod tests {
         assert_eq!(exact.as_deref(), Some("0123456789"));
         assert_eq!(over.kind(), std::io::ErrorKind::InvalidData);
         assert!(missing);
+    }
+
+    #[test]
+    fn refused_locations_say_why_without_the_path() {
+        let why = |p: &str| super::not_local_reason(std::path::Path::new(p));
+        assert_eq!(why("\\\\host\\share\\a.exe"), Some("is on a network share"));
+        assert_eq!(why("//host/share/a.exe"), Some("is on a network share"));
+        for bad in ["cmd.exe", "", "C:rel.exe", "\\\\?\\C:\\a.exe", "\\\\.\\C:\\a.exe"] {
+            assert!(why(bad).unwrap().starts_with("has no plain drive path"), "{bad:?}");
+        }
+        assert_eq!(super::drive_problem(4), Some("is on a network drive"));
+        assert_eq!(super::drive_problem(1), Some("is on a drive that is not connected"));
+        assert!([2, 3, 6].iter().all(|k| super::drive_problem(*k).is_none()));
+        let err = spawn_exe(std::path::Path::new("\\\\host\\share\\someone\\game.exe"), None).unwrap_err();
+        assert_eq!(
+            err,
+            "game.exe was not started: it is on a network share; LaunchPilot starts programs from local drives only"
+        );
     }
 
     #[test]

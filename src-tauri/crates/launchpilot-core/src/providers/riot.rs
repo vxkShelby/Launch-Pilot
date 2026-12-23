@@ -43,10 +43,13 @@ impl RiotProvider {
     }
 
     fn client_exe(&self) -> Option<PathBuf> {
-        let content = super::read_text_capped(self.installs_json()?).ok()?;
         // A path read from a data file any account may be able to create is only
         // trusted on a fixed drive (no UNC, network or removable drive; R11 M1).
-        client_exe_from_installs(&content, |p| p.to_str().is_some_and(super::is_fixed_drive_path) && p.is_file())
+        self.registered_exe(|p| super::not_fixed_reason(p).is_none() && p.is_file())
+    }
+
+    fn registered_exe(&self, accept: impl Fn(&std::path::Path) -> bool) -> Option<PathBuf> {
+        client_exe_from_installs(&super::read_text_capped(self.installs_json()?).ok()?, accept)
     }
 }
 
@@ -77,9 +80,14 @@ impl LauncherProvider for RiotProvider {
     }
 
     fn trigger_update(&self, _game_id: &str) -> Result<(), String> {
-        let exe = self.client_exe().ok_or("Riot Client executable not found")?;
-        // The path comes from a ProgramData file, not an admin-only source: no UAC hand-off.
-        super::spawn_guessed_exe(&exe)
+        // Without a usable exe, take the registered one on any other kind of
+        // drive (not opened), so the error says where it is (review R12 L5).
+        let exe = self
+            .client_exe()
+            .or_else(|| self.registered_exe(|p| super::not_fixed_reason(p).is_some()))
+            .ok_or("Riot Client executable not found")?;
+        // The path comes from a ProgramData file: owner/permission check, no UAC hand-off.
+        super::spawn_plantable_exe(&exe)
     }
 }
 

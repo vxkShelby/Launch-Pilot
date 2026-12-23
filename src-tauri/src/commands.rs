@@ -1,5 +1,5 @@
 //! Tauri IPC wrappers over `launchpilot_core::commands`. Behaviour, argument
-//! names and JSON shapes are unchanged from v0.9.6 (see
+//! names and JSON shapes are unchanged from v0.9.7 (see
 //! .research/backend-contract.md); the logic and its tests live in the core.
 //!
 //! Threading: Tauri runs a plain `fn` command inline on the thread that

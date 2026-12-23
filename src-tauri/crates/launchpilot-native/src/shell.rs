@@ -97,11 +97,11 @@ impl Shell for NoShell {
 }
 
 pub fn load_settings() -> Settings {
-    launchpilot_core::shell::load_from(&settings_path())
+    settings_path().map(|p| launchpilot_core::shell::load_from(&p)).unwrap_or_default()
 }
 
-fn settings_path() -> std::path::PathBuf {
-    launchpilot_core::data_dir().join(SETTINGS_FILE)
+fn settings_path() -> Option<std::path::PathBuf> {
+    Some(launchpilot_core::data_dir()?.join(SETTINGS_FILE))
 }
 
 /// Turns the tray icon's left-button messages into toggles. Windows sends a
@@ -299,7 +299,7 @@ mod win {
                 .map_err(|e| e.to_string())
         }
         fn save_settings(&mut self, settings: &Settings) -> Result<(), String> {
-            launchpilot_core::shell::write_json_atomic(&settings_path(), settings)
+            launchpilot_core::shell::write_json_atomic(&settings_path().ok_or(launchpilot_core::shell::NO_APPDATA)?, settings)
         }
         fn autostart(&self) -> bool {
             launchpilot_core::shell::autostart::is_enabled(RUN_VALUE)
@@ -467,7 +467,6 @@ mod tests {
 
     #[test]
     fn the_preview_never_uses_the_installed_apps_settings() {
-        assert_ne!(settings_path().file_name().unwrap(), "settings.json");
-        assert_eq!(settings_path().parent().unwrap(), launchpilot_core::data_dir());
+        assert_ne!(SETTINGS_FILE, "settings.json");
     }
 }

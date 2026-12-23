@@ -100,20 +100,20 @@ impl Prefs {
     }
 }
 
-fn path() -> std::path::PathBuf {
-    launchpilot_core::data_dir().join("native-ui.json")
+fn path() -> Option<std::path::PathBuf> {
+    Some(launchpilot_core::data_dir()?.join("native-ui.json"))
 }
 
 pub fn load() -> Prefs {
-    std::fs::read_to_string(path())
-        .ok()
+    path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str::<Prefs>(&s).ok())
         .unwrap_or_default()
         .sanitized()
 }
 
 pub fn save(p: &Prefs) -> Result<(), String> {
-    launchpilot_core::shell::write_json_atomic(&path(), p)
+    launchpilot_core::shell::write_json_atomic(&path().ok_or(launchpilot_core::shell::NO_APPDATA)?, p)
 }
 
 #[cfg(test)]

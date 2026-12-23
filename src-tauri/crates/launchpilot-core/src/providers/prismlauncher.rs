@@ -170,10 +170,15 @@ impl PrismLauncherProvider {
     fn instances_dir(&self) -> Option<PathBuf> {
         let config_dir = self.config_dir()?;
         let content = super::read_text_capped(config_dir.join("prismlauncher.cfg")).ok()?;
-        let cfg = ini::parse(&content);
-        let instance_dir = cfg.get("InstanceDir").cloned().unwrap_or_else(|| "instances".to_string());
-        let path = PathBuf::from(&instance_dir);
-        Some(if path.is_absolute() { path } else { config_dir.join(path) })
+        Some(Self::resolve_instances(&config_dir, &content))
+    }
+
+    /// `InstanceDir` from prismlauncher.cfg text (default `instances`),
+    /// relative to the config folder unless absolute.
+    fn resolve_instances(config_dir: &Path, cfg_text: &str) -> PathBuf {
+        let cfg = ini::parse(cfg_text);
+        // `join` keeps an absolute value as it is.
+        config_dir.join(cfg.get("InstanceDir").map_or("instances", String::as_str))
     }
 
     fn instance_target(instance_path: &std::path::Path) -> Option<InstanceTarget> {
@@ -406,7 +411,8 @@ impl PrismLauncherProvider {
 
     /// OUTBOUND REQUEST. Sends: one HTTPS GET to api.modrinth.com per distinct
     /// file listed in an instance's modrinth.index.json (at most 500 per
-    /// instance), at most once per 6 h per project and query (cached), with
+    /// instance) on a refresh; only a good answer is reused for 6 h per project
+    /// and query (a failed or empty one is asked again next time), with
     /// that file's public Modrinth project id in the URL path and the
     /// instance's Minecraft version and loader as query parameters
     /// (User-Agent "LaunchPilot", plus the user's IP address). No instance
@@ -750,6 +756,15 @@ mod tests {
         assert_eq!(instance_target(pinned).unwrap().minecraft, "1.19.4");
         assert_eq!(instance_target(r#"{"components":[]}"#), None);
         assert_eq!(instance_target("not json"), None);
+    }
+
+    #[test]
+    fn instances_dir_relative_and_absolute() {
+        let config = Path::new("C:\\cfg");
+        let dir = |text: &str| PrismLauncherProvider::resolve_instances(config, text);
+        assert_eq!(dir("[General]\nInstanceDir=packs\n"), PathBuf::from("C:\\cfg\\packs"));
+        assert_eq!(dir("[General]\nInstanceDir=\"D:\\\\MC; inst\"\n"), PathBuf::from("D:\\MC; inst"));
+        assert_eq!(dir("[General]\nOther=1\n"), PathBuf::from("C:\\cfg\\instances"));
     }
 
     #[test]

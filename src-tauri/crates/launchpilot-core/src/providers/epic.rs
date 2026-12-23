@@ -110,14 +110,18 @@ impl LauncherProvider for EpicProvider {
         ]
         .iter()
         .any(|key| hklm.open_subkey(key).is_ok())
-            // The newer launcher may not write that key (unknown); its data folder
+            // The newer launcher may not write that key (unknown); its library file
             // alone still shows the section, so the format error below is visible.
-            || eglv2_dir().is_some_and(|d| d.is_dir())
+            || eglv2_dir().is_some_and(|d| new_library_file(&d).is_some())
     }
 
     fn list_games(&self) -> Result<Vec<Game>, String> {
         let dir = self.manifests_dir().ok_or("Epic Games not installed")?;
         read_manifests(&dir, eglv2_dir().as_deref())
+    }
+
+    fn notice(&self) -> Option<String> {
+        old_list_notice(&self.manifests_dir()?, &eglv2_dir()?)
     }
 
     // Process name not observed running here. CORROBORATED: its own installer registers the process as
@@ -176,13 +180,16 @@ fn eglv2_dir() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var("LOCALAPPDATA").ok()?).join("com.epicgames.eglv2"))
 }
 
+/// The newer launcher's library file. The folder alone proves nothing: it may
+/// be left over after an uninstall or used for other data (review R12 M1).
+fn new_library_file(eglv2: &Path) -> Option<PathBuf> {
+    Some(eglv2.join("installations.jsonl")).filter(|p| p.is_file())
+}
+
 const NEW_FORMAT_ERROR: &str = "Epic changed its library format; LaunchPilot cannot read it yet";
 
-/// Reads the `.item` manifests in `dir`. When there are none but the newer
-/// launcher's data folder exists, reports that instead of an empty list
-/// (which would read as "no games installed"). The new format is never parsed.
-fn read_manifests(dir: &Path, eglv2: Option<&Path>) -> Result<Vec<Game>, String> {
-    let item_files: Vec<PathBuf> = std::fs::read_dir(dir)
+fn item_files(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
         .map(|entries| {
             entries
                 .flatten()
@@ -190,9 +197,27 @@ fn read_manifests(dir: &Path, eglv2: Option<&Path>) -> Result<Vec<Game>, String>
                 .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("item"))
                 .collect()
         })
-        .unwrap_or_default();
-    // installations.jsonl lives inside this folder, so the folder check covers it.
-    if item_files.is_empty() && eglv2.is_some_and(Path::is_dir) {
+        .unwrap_or_default()
+}
+
+/// Said when the newer launcher's library file was written after every `.item`
+/// manifest. Only a hint: what makes the launcher rewrite either is not known,
+/// so the list is still shown (review R12 M1).
+fn old_list_notice(dir: &Path, eglv2: &Path) -> Option<String> {
+    let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let library = modified(&new_library_file(eglv2)?)?;
+    let newest_item = item_files(dir).iter().filter_map(|p| modified(p)).max()?;
+    (library > newest_item).then(|| {
+        "This list may be out of date: Epic also keeps a newer library file (installations.jsonl) that LaunchPilot cannot read".to_string()
+    })
+}
+
+/// Reads the `.item` manifests in `dir`. When there are none but the newer
+/// launcher's library file exists, reports that instead of an empty list
+/// (which would read as "no games installed"). The new format is never parsed.
+fn read_manifests(dir: &Path, eglv2: Option<&Path>) -> Result<Vec<Game>, String> {
+    let item_files = item_files(dir);
+    if item_files.is_empty() && eglv2.and_then(new_library_file).is_some() {
         return Err(NEW_FORMAT_ERROR.to_string());
     }
 
@@ -201,28 +226,31 @@ fn read_manifests(dir: &Path, eglv2: Option<&Path>) -> Result<Vec<Game>, String>
         let Ok(content) = super::read_text_capped(&path) else {
             continue;
         };
-        let Ok(item) = serde_json::from_str::<EpicItem>(&content) else {
-            continue;
-        };
-        if !item.is_application {
-            continue;
-        }
-        let status = if item.is_incomplete_install && EpicProvider::is_actively_staging(&item.staging_location) {
-            UpdateStatus::Updating
-        } else {
-            UpdateStatus::Unknown
-        };
-        games.push(Game {
-            launcher: "epic",
-            id: item.app_name,
-            name: item.display_name,
-            installed_build: Some(item.app_version),
-            status,
-            size_bytes: item.install_size,
-            ..Game::default()
-        });
+        games.extend(game_from_item(&content));
     }
     Ok(games)
+}
+
+/// One `.item` manifest -> its row; `None` for add-ons and unreadable JSON.
+fn game_from_item(content: &str) -> Option<Game> {
+    let item: EpicItem = serde_json::from_str(content).ok()?;
+    if !item.is_application {
+        return None;
+    }
+    let status = if item.is_incomplete_install && EpicProvider::is_actively_staging(&item.staging_location) {
+        UpdateStatus::Updating
+    } else {
+        UpdateStatus::Unknown
+    };
+    Some(Game {
+        launcher: "epic",
+        id: item.app_name,
+        name: item.display_name,
+        installed_build: Some(item.app_version),
+        status,
+        size_bytes: item.install_size,
+        ..Game::default()
+    })
 }
 
 /// First token of a registry shell command: the quoted path, or the text up
@@ -279,13 +307,19 @@ mod tests {
     const GAME_ITEM: &str = r#"{"DisplayName":"Some Game","AppName":"abc","AppVersionString":"1.0","InstallSize":5,"bIsApplication":true}"#;
 
     #[test]
-    fn new_launcher_folder_without_item_files_is_an_error_not_an_empty_list() {
+    fn new_launcher_library_file_is_an_error_only_without_items() {
         let root = make_temp_dir("newfmt");
         let manifests = root.join("Manifests");
         let eglv2 = root.join("com.epicgames.eglv2");
         std::fs::create_dir_all(&eglv2).unwrap();
+        // The folder alone (left over, or other data) is not the new format.
+        assert!(read_manifests(&manifests, Some(&eglv2)).unwrap().is_empty());
+        std::fs::create_dir_all(eglv2.join("installations.jsonl")).unwrap(); // nor is a folder of that name
+        assert!(read_manifests(&manifests, Some(&eglv2)).unwrap().is_empty());
+        std::fs::remove_dir(eglv2.join("installations.jsonl")).unwrap();
         // Only the file name is known (cited); its content is never read.
-        std::fs::write(eglv2.join("installations.jsonl"), "").unwrap();
+        let library = eglv2.join("installations.jsonl");
+        std::fs::write(&library, "").unwrap();
 
         // Legacy folder missing.
         assert_eq!(read_manifests(&manifests, Some(&eglv2)).err().as_deref(), Some(NEW_FORMAT_ERROR));
@@ -294,11 +328,27 @@ mod tests {
         std::fs::write(manifests.join("notes.txt"), "x").unwrap();
         assert_eq!(read_manifests(&manifests, Some(&eglv2)).err().as_deref(), Some(NEW_FORMAT_ERROR));
 
-        // .item files present: read as before, even with the new folder alongside.
+        assert_eq!(old_list_notice(&manifests, &eglv2), None); // the error covers it
+
+        // .item files present: always listed. Newer than the library file: no notice.
         std::fs::write(manifests.join("a.item"), GAME_ITEM).unwrap();
+        std::fs::write(manifests.join("b.item"), GAME_ITEM).unwrap();
+        let set_age = |path: &Path, secs: u64| {
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            let time = std::time::SystemTime::now() - std::time::Duration::from_secs(secs);
+            file.set_modified(time).unwrap();
+        };
+        set_age(&manifests.join("a.item"), 9000);
+        set_age(&manifests.join("b.item"), 1000);
+        set_age(&library, 5000);
         let games = read_manifests(&manifests, Some(&eglv2)).unwrap();
-        assert_eq!(games.len(), 1);
+        assert_eq!(games.len(), 2);
         assert_eq!(games[0].name, "Some Game");
+        assert_eq!(old_list_notice(&manifests, &eglv2), None);
+        // The library file is newer than every .item: same list, with a notice.
+        set_age(&library, 10);
+        assert_eq!(read_manifests(&manifests, Some(&eglv2)).unwrap().len(), 2);
+        assert!(old_list_notice(&manifests, &eglv2).unwrap().contains("may be out of date"));
 
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -314,6 +364,20 @@ mod tests {
         std::fs::write(manifests.join("a.item"), GAME_ITEM).unwrap();
         assert_eq!(read_manifests(&manifests, Some(&absent)).unwrap().len(), 1);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn epic_item_fields() {
+        let full = GAME_ITEM.replace('}', r#","bIsIncompleteInstall":false,"StagingLocation":""}"#);
+        for ok in [GAME_ITEM, &full] {
+            let g = game_from_item(ok).unwrap();
+            assert_eq!((g.id.as_str(), g.status), ("abc", UpdateStatus::Unknown));
+        }
+        let addon = GAME_ITEM.replace("true", "false");
+        let no_version = GAME_ITEM.replace("AppVersionString", "Other");
+        for none in [addon.as_str(), &no_version, "{\"a\":"] {
+            assert!(game_from_item(none).is_none(), "{none}");
+        }
     }
 
     #[test]

@@ -40,10 +40,9 @@ pub struct AgeOfTheRingProvider;
 
 impl AgeOfTheRingProvider {
     fn find_install(&self) -> Option<PathBuf> {
-        // Fixed drives only (see `fixed_drive_letters`): any account can create
-        // a folder in a drive root, and a USB stick can carry one, so an
-        // install on a removable or network drive is not detected (R11 M1).
-        for drive in super::fixed_drive_letters() {
+        // Fixed drives first. One on a removable drive is listed but never
+        // started (`spawn_plantable_exe` says why; R11 M1, R12 L5).
+        for drive in super::drive_letters_fixed_first() {
             let path = PathBuf::from(format!("{drive}:\\{RELATIVE_EXE}"));
             if path.exists() {
                 return Some(path);
@@ -115,13 +114,13 @@ impl LauncherProvider for AgeOfTheRingProvider {
     }
 
     fn icon_source(&self) -> Option<PathBuf> {
-        self.find_install()
+        self.find_install().filter(|exe| super::not_fixed_reason(exe).is_none())
     }
 
     fn trigger_update(&self, _game_id: &str) -> Result<(), String> {
         let exe = self.find_install().ok_or("Age of the Ring not found")?;
-        // Found by a drive-root guess, not an admin-only source: no UAC hand-off.
-        super::spawn_guessed_exe(&exe)
+        // Found by a drive-root guess: owner/permission check, no UAC hand-off.
+        super::spawn_plantable_exe(&exe)
     }
 }
 

@@ -13,7 +13,7 @@
     <header class="topbar">
       <div class="brand">
         <h1>LaunchPilot</h1>
-        <span class="version muted">v0.9.6</span>
+        <span class="version muted">v0.9.7</span>
       </div>
       <div id="stats" class="stats muted"></div>
       <div class="controls">
@@ -48,6 +48,7 @@
         <select id="sort-select">
           <option value="name">Name</option>
           <option value="status">Status</option>
+          <option value="last_updated">Recently updated (Steam)</option>
           <option value="last_played">Last played</option>
           <option value="play_time">Most played (Steam)</option>
           <option value="size">Size</option>
@@ -80,11 +81,11 @@
 
     <footer class="statusbar">
       <span id="last-checked" class="muted"></span>
-      <span class="hint muted">J/K or &uarr;/&darr; move &middot; Enter open &middot; Ctrl+F filter &middot; F5 refresh &middot; Ctrl+/- text size</span>
+      <span class="hint muted"><span class="jk-hint">J/K or </span>&uarr;/&darr; move &middot; Enter open &middot; Ctrl+F filter &middot; F5 refresh &middot; Ctrl+/- text size</span>
     </footer>
 
     <!-- Screen-reader-only live region: announces a refresh once, not once per launcher. -->
-    <div id="sr-status" class="visually-hidden" role="status" aria-live="polite"></div>
+    <div id="sr-status" class="visually-hidden" role="status" aria-live="polite" aria-atomic="false"></div>
 
     <dialog id="onboarding-panel" aria-labelledby="onboarding-title">
       <div class="dialog-card">
@@ -95,8 +96,8 @@
           accounts, no telemetry, no analytics. It goes online only to check GitHub for its own updates
           (and PrismLauncher's latest release, if you use it), to ask GOG for the latest build of your
           installed GOG games (by product id), to ask Blizzard for the current version of your installed
-          Battle.net games (by region and public product code), and to ask Modrinth about the mods in your PrismLauncher
-          instances (by project id, Minecraft version and loader). Game names, folder paths and anything
+          Battle.net games (by region and public product code), and to ask Modrinth about the mods in
+          PrismLauncher instances where a Modrinth pack index is found (by project id, Minecraft version and loader). Game names, folder paths and anything
           identifying you are not sent; those services see your IP address, as with any web request.
         </p>
         <ul class="onboarding-legend">
@@ -121,8 +122,10 @@
           Settings; all three are off until you turn them on.
         </p>
         <p class="onboarding-intro">
-          Keyboard: <kbd>J</kbd>/<kbd>K</kbd> or the arrow keys move between launchers and games,
-          <kbd>Enter</kbd> opens a launcher or moves into a game's buttons. The full list is in Settings.
+          Keyboard: with focus in the list, <span class="jk-hint"><kbd>J</kbd>/<kbd>K</kbd> or </span>the arrow keys
+          move between launchers and games, and <kbd>Enter</kbd> opens a launcher or moves into a game's
+          buttons.<span class="jk-hint"> <kbd>J</kbd>/<kbd>K</kbd> also work when nothing has focus, and can be turned
+          off in Settings.</span> The full list is in Settings.
         </p>
         <form method="dialog" class="dialog-actions">
           <button id="onboarding-close">Got it</button>
@@ -190,7 +193,7 @@
             <input type="time" id="quiet-to" value="08:00" aria-label="Quiet hours end" />
           </div>
           <p class="muted settings-note">
-            Notifications appear only while the window is hidden or unfocused. Quiet hours follow this PC's
+            No notification is shown while the window reports itself visible and focused. Quiet hours follow this PC's
             clock; an update found during them is notified when they end, if it is still pending. They can
             be set only while "Notify me" is on. With the
             tray icon off, Start with Windows opens the normal window instead.
@@ -236,19 +239,27 @@
             release if PrismLauncher is installed; GOG's public content API, with the product ids of your
             installed GOG games, to read their latest build; Blizzard's public version service, with the
             region and public product code of each installed Battle.net game, to read its current build; Modrinth's public API, with the project ids of
-            the mods in your PrismLauncher instances plus their Minecraft version and loader, to check for
-            mod updates. Game names, folder paths and personal identifiers are not sent. Update and Open
+            the mods in PrismLauncher instances where a Modrinth pack index is found, plus their Minecraft
+            version and loader, to check for mod updates. Game names, folder paths and personal identifiers are not sent. Update and Open
             buttons hand off to the launchers, which then go online on their own.
           </p>
         </section>
         <section class="settings-section" aria-labelledby="shortcuts-title">
           <h3 id="shortcuts-title">Keyboard shortcuts</h3>
+          <label class="settings-check">
+            <input type="checkbox" id="opt-single-keys" checked aria-describedby="single-keys-note" />
+            Single-key shortcuts
+          </label>
+          <p id="single-keys-note" class="muted settings-note">
+            Off: <kbd>J</kbd> and <kbd>K</kbd> do nothing. The arrow keys still work once focus is in the list
+            (<kbd>Tab</kbd> gets there).
+          </p>
           <ul class="shortcut-list">
             <li><kbd>Ctrl</kbd>+<kbd>F</kbd> Focus the filter box</li>
             <li><kbd>F5</kbd> or <kbd>Ctrl</kbd>+<kbd>R</kbd> Refresh now</li>
             <li><kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>Ctrl</kbd>+<kbd>-</kbd> / <kbd>Ctrl</kbd>+<kbd>0</kbd> Larger / smaller / normal text</li>
             <li><kbd>Ctrl</kbd>+mouse wheel Larger / smaller text</li>
-            <li><kbd>J</kbd> / <kbd>K</kbd> or <kbd>&darr;</kbd> / <kbd>&uarr;</kbd> Next / previous launcher or game</li>
+            <li><span class="jk-hint"><kbd>J</kbd> / <kbd>K</kbd> or </span><kbd>&darr;</kbd> / <kbd>&uarr;</kbd> Next / previous launcher or game, with focus in the list<span class="jk-hint"> (<kbd>J</kbd> / <kbd>K</kbd> also when nothing has focus)</span></li>
             <li><kbd>Enter</kbd> Open or close a launcher; on a game, move to its buttons</li>
             <li><kbd>Esc</kbd> Close a dialog, or clear the filter</li>
           </ul>
@@ -332,7 +343,7 @@
         </p>
         <form method="dialog" class="dialog-actions">
           <button value="cancel">Cancel</button>
-          <button id="confirm-go" value="go" class="btn-primary">Send update requests</button>
+          <button id="confirm-go" value="go" class="btn-primary">Continue</button>
         </form>
       </div>
     </dialog>

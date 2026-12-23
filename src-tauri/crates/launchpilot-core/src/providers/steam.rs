@@ -250,7 +250,7 @@ impl LauncherProvider for SteamProvider {
             .and_then(|id| super::read_text_capped(steam_path.join(format!("userdata\\{id}\\config\\localconfig.vdf"))).ok())
             .map(|c| playtimes_from_localconfig(&c))
             .unwrap_or_default();
-        Ok(steam_common::manifests()
+        let rows = steam_common::manifests()
             .iter()
             .filter_map(|m| Some((m, game_from_state(m.state.as_ref()?)?)))
             .map(|(m, mut g)| {
@@ -262,7 +262,12 @@ impl LauncherProvider for SteamProvider {
                         .and_then(|c| workshop_pending(&c));
                 g
             })
-            .collect())
+            .collect();
+        Ok(steam_common::unique_rows(rows))
+    }
+
+    fn notice(&self) -> Option<String> {
+        steam_common::skipped_libraries_notice(&self.steam_path()?)
     }
 
     fn process_names(&self) -> &'static [&'static str] {

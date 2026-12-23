@@ -20,6 +20,8 @@ import {
   MAX_LIBRARY_CHARS,
   filterAnnouncement,
   listKeyApplies,
+  compareGames,
+  parseSortMode,
 } from "./logic.ts";
 
 test("quiet hours: plain range, range across midnight, empty range", () => {
@@ -212,13 +214,67 @@ test("filterAnnouncement: empty-state text wins, then count, then cleared", () =
 });
 
 test("listKeyApplies: J/K scoped to the list or no focus; arrows/Enter list only", () => {
-  assert.equal(listKeyApplies("j", true, false), true);
-  assert.equal(listKeyApplies("k", false, true), true);
+  assert.equal(listKeyApplies("j", true, false, true), true);
+  assert.equal(listKeyApplies("k", false, true, true), true);
   // Focus on a toolbar button, chip or the Copy report button: J/K do nothing.
-  assert.equal(listKeyApplies("j", false, false), false);
-  assert.equal(listKeyApplies("ArrowDown", false, true), false);
-  assert.equal(listKeyApplies("ArrowUp", true, false), true);
-  assert.equal(listKeyApplies("Enter", true, false), true);
-  assert.equal(listKeyApplies("Enter", false, true), false);
-  assert.equal(listKeyApplies("x", true, true), false);
+  assert.equal(listKeyApplies("j", false, false, true), false);
+  assert.equal(listKeyApplies("ArrowDown", false, true, true), false);
+  assert.equal(listKeyApplies("ArrowUp", true, false, true), true);
+  assert.equal(listKeyApplies("Enter", true, false, true), true);
+  assert.equal(listKeyApplies("Enter", false, true, true), false);
+  assert.equal(listKeyApplies("x", true, true, true), false);
+});
+
+test("listKeyApplies: single-key shortcuts off stops J/K everywhere, arrows and Enter stay", () => {
+  for (const key of ["j", "k"]) {
+    assert.equal(listKeyApplies(key, true, false, false), false);
+    assert.equal(listKeyApplies(key, false, true, false), false);
+  }
+  for (const key of ["ArrowDown", "ArrowUp", "Enter"]) assert.equal(listKeyApplies(key, true, false, false), true);
+});
+
+const game = (name, over = {}) => ({
+  name,
+  status: "up_to_date",
+  last_updated: null,
+  last_played: null,
+  play_time_minutes: null,
+  size_bytes: null,
+  ...over,
+});
+const sorted = (games, mode) => [...games].sort((a, b) => compareGames(a, b, mode)).map((g) => g.name);
+
+test("compareGames: recently updated is newest first, no date (null or 0) last by name", () => {
+  const games = [
+    game("Zed"),
+    game("Old", { last_updated: 100 }),
+    game("Never", { last_updated: 0 }),
+    game("New", { last_updated: 300 }),
+    game("Alpha"),
+    game("Also new", { last_updated: 300 }),
+  ];
+  const want = ["Also new", "New", "Old", "Alpha", "Never", "Zed"];
+  assert.deepEqual(sorted(games, "last_updated"), want);
+  assert.deepEqual(sorted([...games].reverse(), "last_updated"), want);
+  // Fully equal rows keep their incoming order.
+  const twins = [game("Same", { id: 1 }), game("Same", { id: 2 })];
+  assert.deepEqual([...twins].sort((a, b) => compareGames(a, b, "last_updated")).map((g) => g.id), [1, 2]);
+});
+
+test("compareGames: the other modes keep their order", () => {
+  const games = [
+    game("B", { status: "unknown", last_played: 5, play_time_minutes: 0, size_bytes: 10 }),
+    game("C", { status: "update_available", last_played: 9, size_bytes: 30 }),
+    game("A", { play_time_minutes: 60 }),
+  ];
+  assert.deepEqual(sorted(games, "name"), ["A", "B", "C"]);
+  assert.deepEqual(sorted(games, "status"), ["C", "B", "A"]);
+  assert.deepEqual(sorted(games, "last_played"), ["C", "B", "A"]);
+  assert.deepEqual(sorted(games, "play_time"), ["A", "B", "C"]); // 0 minutes is a real value
+  assert.deepEqual(sorted(games, "size"), ["C", "B", "A"]);
+});
+
+test("parseSortMode: saved values survive, anything else is name", () => {
+  for (const m of ["name", "status", "last_updated", "last_played", "play_time", "size"]) assert.equal(parseSortMode(m), m);
+  for (const bad of [null, "", "Last_updated", "toString"]) assert.equal(parseSortMode(bad), "name");
 });

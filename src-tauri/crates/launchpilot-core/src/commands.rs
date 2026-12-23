@@ -30,6 +30,9 @@ pub struct ProviderResult {
     /// should show "check failed" with this text instead of "no games".
     /// `None` on success, including a successful empty list.
     pub error: Option<String>,
+    /// Shown above a good, non-empty list: what is missing from it and why
+    /// (Steam libraries on a network drive), or that it may be out of date (Epic).
+    pub notice: Option<String>,
 }
 
 /// A small shell icon: `width * height` pixels, top-down rows, BGRA order as
@@ -229,10 +232,16 @@ pub fn provider_data(launcher: &str) -> Option<ProviderResult> {
     };
     // A failed read is reported, not swallowed: the frontend can tell
     // "installed, check failed" apart from "installed, zero games".
-    let (mut games, error) = match provider.list_games() {
+    let (mut games, mut error) = match provider.list_games() {
         Ok(games) => (games, None),
         Err(e) => (Vec::new(), Some(redact_user_paths(&e))),
     };
+
+    let mut notice = provider.notice();
+    // An empty list has no section to put the notice in; report it as the reason.
+    if games.is_empty() && error.is_none() {
+        error = notice.take();
+    }
 
     for game in games
         .iter_mut()
@@ -248,6 +257,7 @@ pub fn provider_data(launcher: &str) -> Option<ProviderResult> {
         can_launch: provider.supports_launch(),
         can_update: provider.supports_update(),
         error,
+        notice,
     })
 }
 

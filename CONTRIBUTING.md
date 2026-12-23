@@ -113,8 +113,10 @@ script checks them.
 4. Treat everything read from the launcher's files and registry as untrusted:
    no panics on malformed data, bounded parsing, ids checked before they go
    into a protocol link (`uri_safe_id`), exes started only from paths the
-   launcher registered (the one exception is Ubisoft's disclosed best-match
-   exe, started without elevation).
+   launcher registered (exceptions, all started without elevation: Ubisoft's
+   disclosed best-match exe, and paths another account could plant, which must
+   go through `spawn_plantable_exe`). A new protocol link scheme must be added
+   to the list in `uri_allowed`.
 5. Add unit tests for the parser with a trimmed real sample (no personal
    paths or user names in fixtures).
 6. Update the README's per-launcher table with what is real for this launcher,

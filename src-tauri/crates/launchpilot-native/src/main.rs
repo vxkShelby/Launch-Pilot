@@ -100,6 +100,7 @@ fn demo_backend(n: usize) -> app::Backend {
                 can_launch: true,
                 can_update: true,
                 error: None,
+                notice: None,
             })
         }),
         action: Arc::new(|_, _, _| Ok(())),

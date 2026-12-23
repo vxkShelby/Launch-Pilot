@@ -75,10 +75,14 @@ impl EaProvider {
             .join("EA Desktop\\InstallData")
             .join(folder_name.trim());
 
-        let Ok(components) = std::fs::read_dir(&install_data) else {
+        const ACTIVE_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+        Self::status_from_install_data(&install_data, ACTIVE_WINDOW)
+    }
+
+    fn status_from_install_data(install_data: &std::path::Path, active_window: std::time::Duration) -> UpdateStatus {
+        let Ok(components) = std::fs::read_dir(install_data) else {
             return UpdateStatus::Unknown;
         };
-        const ACTIVE_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 
         let mut found_pending = false;
         for component in components.flatten() {
@@ -90,7 +94,7 @@ impl EaProvider {
                     continue;
                 }
                 found_pending = true;
-                if super::is_recently_modified(&f.path(), ACTIVE_WINDOW) {
+                if super::is_recently_modified(&f.path(), active_window) {
                     return UpdateStatus::Updating;
                 }
             }
@@ -235,7 +239,26 @@ fn display_icon_path(icon: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{display_icon_path, estimated_size_bytes};
+    use super::{display_icon_path, estimated_size_bytes, EaProvider, UpdateStatus};
+
+    #[test]
+    fn ea_tmp_file_age_decides_the_status() {
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("launchpilot_test_ea_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("comp")).unwrap();
+        let status = |secs| EaProvider::status_from_install_data(&dir, Duration::from_secs(secs));
+        std::fs::write(dir.join("comp").join("a.dat"), "x").unwrap();
+        let no_tmp = status(3600);
+        std::fs::write(dir.join("comp").join("a.tmp"), "x").unwrap();
+        let fresh = status(3600);
+        let stalled = status(0);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(no_tmp, UpdateStatus::Unknown);
+        assert_eq!(fresh, UpdateStatus::Updating);
+        assert_eq!(stalled, UpdateStatus::UpdateAvailable);
+        assert_eq!(status(3600), UpdateStatus::Unknown); // folder gone
+    }
 
     #[test]
     fn display_icon_quoted_and_or_indexed() {

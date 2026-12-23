@@ -196,7 +196,7 @@ impl WargamingProvider {
 
     /// The exe Open/Update start: the `wgc://` handler in HKCR, else the old
     /// drive-letter scan for `<drive>:\Wargaming.net\GameCenter\wgc.exe`
-    /// (fixed drives only, R11 M1). Never from wgc_path.dat, which any local
+    /// (fixed drives first; on a removable one it is not started, R11 M1). Never from wgc_path.dat, which any local
     /// account can write (review L3); that file is only read for data.
     /// The bool is true for the registry handler (may get the UAC hand-off).
     fn find_client_exe() -> Option<(PathBuf, bool)> {
@@ -205,7 +205,7 @@ impl WargamingProvider {
         if let Some(exe) = command.as_deref().and_then(client_exe_from_command) {
             return Some((exe, true));
         }
-        super::fixed_drive_letters()
+        super::drive_letters_fixed_first()
             .into_iter()
             .map(|drive| PathBuf::from(format!("{drive}:\\Wargaming.net\\GameCenter\\wgc.exe")))
             .find(|p| p.exists())
@@ -238,8 +238,8 @@ impl LauncherProvider for WargamingProvider {
     fn trigger_update(&self, _game_id: &str) -> Result<(), String> {
         match Self::find_client_exe().ok_or("Wargaming Game Center executable not found")? {
             (exe, true) => super::spawn_exe(&exe, None),
-            // Found by a drive-root guess: no UAC hand-off.
-            (exe, false) => super::spawn_guessed_exe(&exe),
+            // Found by a drive-root guess: owner/permission check, no UAC hand-off.
+            (exe, false) => super::spawn_plantable_exe(&exe),
         }
     }
 
@@ -248,7 +248,9 @@ impl LauncherProvider for WargamingProvider {
     }
 
     fn icon_source(&self) -> Option<PathBuf> {
-        Self::find_client_exe().map(|(exe, _)| exe)
+        Self::find_client_exe()
+            .filter(|(exe, registered)| *registered || super::not_fixed_reason(exe).is_none())
+            .map(|(exe, _)| exe)
     }
 }
 

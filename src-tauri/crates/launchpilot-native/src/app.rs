@@ -1542,6 +1542,7 @@ mod ui_tests {
                     can_launch: true,
                     can_update: true,
                     error: None,
+                    notice: None,
                 }),
                 "gog" => Some(ProviderResult {
                     id: "gog",
@@ -1551,6 +1552,7 @@ mod ui_tests {
                     can_launch: true,
                     can_update: true,
                     error: Some("config locked".into()),
+                    notice: None,
                 }),
                 _ => None,
             }),
@@ -1751,6 +1753,7 @@ mod ui_tests {
                     can_launch: true,
                     can_update: true,
                     error: None,
+                    notice: None,
                 })
             }),
             action: Arc::new(|_, _, _| panic!("no action may start")),
@@ -1806,6 +1809,7 @@ mod ui_tests {
                     can_launch: true,
                     can_update: true,
                     error: Some("config locked".into()),
+                    notice: None,
                 })
             }),
             action: Arc::new(|_, _, _| panic!("no action may start")),

@@ -18,12 +18,14 @@ pub struct Settings {
     pub notify: bool,
 }
 
-fn settings_path() -> PathBuf {
-    crate::data_dir().join("settings.json")
+pub const NO_APPDATA: &str = "settings not saved: the APPDATA folder is not set";
+
+fn settings_path() -> Option<PathBuf> {
+    Some(crate::data_dir()?.join("settings.json"))
 }
 
 pub fn load() -> Settings {
-    load_from(&settings_path())
+    settings_path().map(|p| load_from(&p)).unwrap_or_default()
 }
 
 /// A missing or corrupt file means defaults (everything off).
@@ -35,7 +37,7 @@ pub fn load_from(path: &std::path::Path) -> Settings {
 }
 
 pub fn save(s: &Settings) -> Result<(), String> {
-    write_json_atomic(&settings_path(), s)
+    write_json_atomic(&settings_path().ok_or(NO_APPDATA)?, s)
 }
 
 /// Write-then-rename so a crash mid-write can't leave a truncated file.

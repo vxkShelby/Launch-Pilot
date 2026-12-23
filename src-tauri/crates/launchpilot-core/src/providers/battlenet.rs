@@ -3,16 +3,16 @@
 // Detection: HKLM\SOFTWARE\WOW6432Node\Blizzard Entertainment\Battle.net\
 // Capabilities, verified against a real local install.
 //
-// Enumeration: no Blizzard game is installed on this machine, so this is
-// CORROBORATED via real third-party open-source code rather than locally
-// verified end-to-end — Playnite's BattleNetLibrary (github.com/JosefNemec/
-// PlayniteExtensions, source/Libraries/BattleNetLibrary) does NOT parse
-// Blizzard's internal Agent/product-db format. It scans the standard
+// Enumeration: the reference machine has two Blizzard games (Overwatch and
+// StarCraft II), and their uninstall entries have the shape used here. The
+// technique and the product table below come from Playnite's BattleNetLibrary (github.com/JosefNemec/
+// PlayniteExtensions, source/Libraries/BattleNetLibrary), which does NOT
+// parse Blizzard's internal Agent/product-db format. It scans the standard
 // Windows uninstall registry for entries whose UninstallString matches
 // `Battle\.net.*--uid=(.*?)\s`, then maps the captured product uid against
-// a small static table of known Blizzard game ids. Same technique this
-// file's own EA provider already uses for a different publisher — no new
-// pattern, just applied here per Playnite's confirmed regex.
+// a small static table of known Blizzard game ids (the other names in the
+// table are Playnite's, not seen on this machine). Same technique as the EA
+// provider.
 //
 // Live update-in-progress detection: REAL, verified live on this machine —
 // %LOCALAPPDATA%\Battle.net\Logs\battle.net-<timestamp>.log contains lines
@@ -211,16 +211,17 @@ const VERSIONS_FRESH: std::time::Duration = std::time::Duration::from_secs(10 * 
 /// (and said to be old); an older one is never used.
 const VERSIONS_STALE_MAX: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
 
-type VersionsCache = std::sync::Mutex<std::collections::BTreeMap<String, (std::time::Instant, String)>>;
+pub(super) type VersionsCache<T = String> = std::sync::Mutex<std::collections::BTreeMap<String, (std::time::Instant, T)>>;
 
-/// Last good `/versions` text per "region/product" (research report R4,
-/// F2). Returns the text and, when it is a stale fallback, its age. The
+/// Last good answer per key: `/versions` text per "region/product" here
+/// (research report R4, F2), the build list per product id in gog.rs (review
+/// R11 L3). Returns the answer and, when it is a stale fallback, its age. The
 /// lock is never held during the request.
-fn versions_cached(
-    cache: &VersionsCache,
+pub(super) fn versions_cached<T: Clone>(
+    cache: &VersionsCache<T>,
     key: &str,
-    fetch: impl FnOnce() -> Result<String, String>,
-) -> Result<(String, Option<std::time::Duration>), String> {
+    fetch: impl FnOnce() -> Result<T, String>,
+) -> Result<(T, Option<std::time::Duration>), String> {
     let cached = || cache.lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned();
     if let Some((at, text)) = cached() {
         if at.elapsed() < VERSIONS_FRESH {
@@ -242,7 +243,7 @@ fn versions_cached(
     }
 }
 
-fn age_text(age: std::time::Duration) -> String {
+pub(super) fn age_text(age: std::time::Duration) -> String {
     let minutes = age.as_secs() / 60;
     if minutes < 120 {
         format!("{minutes} min")
@@ -406,19 +407,9 @@ impl LauncherProvider for BattleNetProvider {
                     continue;
                 };
                 let uninstall_string: String = entry.get_value("UninstallString").unwrap_or_default();
-                if !uninstall_string.contains("Battle.net") || !uninstall_string.contains("--uid=") {
-                    continue;
-                }
-                let Some(uid) = uninstall_string.split("--uid=").nth(1) else {
+                let Some(uid) = uid_of(&uninstall_string) else {
                     continue;
                 };
-                let uid = uid.split_whitespace().next().unwrap_or(uid).trim();
-                // uid=battle.net is the Battle.net client's own uninstaller
-                // entry (verified live: "Blizzard Uninstaller.exe" --uid=
-                // battle.net --displayname="Battle.net"), not a game.
-                if uid == "battle.net" || uid.is_empty() {
-                    continue;
-                }
                 let name = product_name(uid, entry.get_value::<String, _>("DisplayName").ok());
                 let version: Option<String> = entry.get_value::<String, _>("DisplayVersion").ok().filter(|v| !v.trim().is_empty());
                 let install_dir: Option<String> = entry.get_value("InstallLocation").ok();
@@ -490,6 +481,18 @@ impl LauncherProvider for BattleNetProvider {
     fn trigger_update(&self, _game_id: &str) -> Result<(), String> {
         super::open_uri("battlenet://")
     }
+}
+
+/// Product uid from a Battle.net game's `UninstallString`. `battle.net` is the
+/// client's own uninstaller entry (verified live: "Blizzard Uninstaller.exe"
+/// --uid=battle.net --displayname="Battle.net"), not a game.
+fn uid_of(uninstall_string: &str) -> Option<&str> {
+    if !uninstall_string.contains("Battle.net") {
+        return None;
+    }
+    let rest = uninstall_string.split("--uid=").nth(1)?;
+    let uid = rest.split(char::is_whitespace).next()?;
+    (!uid.is_empty() && uid != "battle.net").then_some(uid)
 }
 
 /// Known product table, then the uninstall key's own `DisplayName` (present
@@ -591,8 +594,24 @@ mod tests {
     }
 
     #[test]
+    fn uid_comes_from_the_uninstall_string() {
+        let cmd = |args: &str| format!("\"C:\\ProgramData\\Battle.net\\Agent\\Blizzard Uninstaller.exe\" --lang=enUS {args}");
+        assert_eq!(uid_of(&cmd("--uid=s2 --displayname=\"StarCraft II\"")), Some("s2"));
+        assert_eq!(uid_of(&cmd("--uid=s2")), Some("s2"));
+        for none in [
+            "--uid=battle.net --displayname=\"Battle.net\"",
+            "--uid=",
+            "--uid= --displayname=x",
+            "--displayname=x",
+        ] {
+            assert_eq!(uid_of(&cmd(none)), None, "{none}");
+        }
+        assert_eq!(uid_of("\"C:\\Other\\uninstall.exe\" --uid=s2"), None);
+    }
+
+    #[test]
     fn fresh_cached_answer_makes_no_request() {
-        let cache = VersionsCache::default();
+        let cache: VersionsCache = VersionsCache::default();
         assert_eq!(versions_cached(&cache, "eu/s2", || Ok("A".into())), Ok(("A".into(), None)));
         let answer = versions_cached(&cache, "eu/s2", || panic!("must not ask again"));
         assert_eq!(answer, Ok(("A".into(), None)));
@@ -603,7 +622,7 @@ mod tests {
     #[test]
     fn failed_request_falls_back_to_a_stale_answer_up_to_six_hours() {
         use std::time::{Duration, Instant};
-        let cache = VersionsCache::default();
+        let cache: VersionsCache = VersionsCache::default();
         let ago = |s: u64| Instant::now().checked_sub(Duration::from_secs(s)).unwrap();
         cache.lock().unwrap().insert("eu/s2".into(), (ago(3600), "OLD".into()));
         let (text, age) = versions_cached(&cache, "eu/s2", || Err("timed out".into())).unwrap();
