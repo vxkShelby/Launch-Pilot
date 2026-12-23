@@ -54,6 +54,23 @@ pub enum Lane {
 }
 
 impl Lane {
+    /// The good read this lane shows, also an old one kept after a failed check.
+    pub fn result(&self) -> Option<&ProviderResult> {
+        match self {
+            Lane::Ok { result, .. } => Some(result),
+            Lane::Error { last: Some(l), .. } => Some(&l.result),
+            _ => None,
+        }
+    }
+
+    pub fn result_mut(&mut self) -> Option<&mut ProviderResult> {
+        match self {
+            Lane::Ok { result, .. } => Some(result),
+            Lane::Error { last: Some(l), .. } => Some(&mut l.result),
+            _ => None,
+        }
+    }
+
     /// Keep the last good list on screen (marked as old) instead of dropping
     /// it: a new error inherits `prev`'s good data (main.ts `setLane`).
     pub fn inherit_last(self, prev: Option<&Lane>) -> Lane {

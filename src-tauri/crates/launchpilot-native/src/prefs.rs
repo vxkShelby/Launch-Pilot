@@ -23,15 +23,17 @@ pub enum SortMode {
     #[default]
     Name,
     Status,
+    LastUpdated,
     LastPlayed,
     PlayTime,
     Size,
 }
 
 impl SortMode {
-    pub const ALL: [(SortMode, &'static str); 5] = [
+    pub const ALL: [(SortMode, &'static str); 6] = [
         (SortMode::Name, "Name"),
         (SortMode::Status, "Status"),
+        (SortMode::LastUpdated, "Recently updated (Steam)"),
         (SortMode::LastPlayed, "Last played"),
         (SortMode::PlayTime, "Most played (Steam)"),
         (SortMode::Size, "Size"),
@@ -63,6 +65,10 @@ pub struct Prefs {
     pub quiet_on: bool,
     pub quiet_from: String,
     pub quiet_to: String,
+    /// J and K move in the list; off leaves only the arrow keys.
+    pub single_keys: bool,
+    /// The introduction was closed once.
+    pub intro_seen: bool,
 }
 
 impl Default for Prefs {
@@ -80,6 +86,8 @@ impl Default for Prefs {
             quiet_on: false,
             quiet_from: "22:00".into(),
             quiet_to: "08:00".into(),
+            single_keys: true,
+            intro_seen: false,
         }
     }
 }

@@ -1,27 +1,58 @@
-//! Leftovers, disk usage and library export/compare (web dialogs
-//! `#leftovers-panel`, `#disk-panel`, `#compare-panel`). PORT: these are egui
-//! windows, not modal `<dialog>`s: no focus trap and no inert background.
-//! Opening one is announced and moves focus into it; Escape or Close returns
-//! focus to the Tools button.
+//! The dialogs, as in the web app: Settings, the introduction, leftovers, disk
+//! usage, library compare and the Update all confirmation. All are modal: egui
+//! keeps pointer and Tab inside, `App::ui` hides the background from screen
+//! readers, and closing gives focus back to the control that opened them.
 
 use super::*;
-use launchpilot_core::leftovers::Leftover;
-use launchpilot_core::logic::{
-    compare_libraries, format_size, group_leftovers, library_json, parse_library, size_by_launcher, LibraryEntry,
-};
+use launchpilot_core::logic::{compare_libraries, group_leftovers, library_json, parse_library, size_by_launcher, LibraryEntry};
+use view::format_size;
+
+/// The leftovers search gives up waiting after this (the web app's limit).
+const LEFTOVERS_TIMEOUT: Duration = Duration::from_secs(30);
+/// A larger paste is kept but not shown: laying it out again and again would freeze the window.
+const SHOWN_PASTE: usize = 100_000;
+/// Longer result lists get their own scroll area that draws only what is in view.
+const LONG_LIST: usize = 200;
+
+/// PORT: this preview has no updater, so its text leaves out the web app's own update check.
+pub(super) const NETWORK_TEXT: &str = "No accounts, no telemetry, no analytics. LaunchPilot makes only these requests: GitHub, for PrismLauncher's latest release if PrismLauncher is installed; GOG's public content API, with the product ids of your installed GOG games, to read their latest build; Blizzard's public version service, with the region and public product code of each installed Battle.net game, to read its current build; Modrinth's public API, with the project ids of the mods in PrismLauncher instances where a Modrinth pack index is found, plus their Minecraft version and loader, to check for mod updates. Game names, folder paths and personal identifiers are not sent. This native preview does not update itself. Update and Open buttons hand off to the launchers, which then go online on their own.";
 
 pub(super) enum Dialog {
-    Leftovers(Option<Vec<Leftover>>),
-    Disk(Option<core::SpaceReport>),
-    Compare {
-        text: String,
-        result: Option<Result<logic::LibraryDiff, String>>,
+    Settings,
+    Intro,
+    /// None: still looking.
+    Leftovers(Option<Result<Vec<Leftover>, String>>),
+    Disk(Option<Result<SpaceReport, String>>),
+    Compare(Option<Result<Compared, String>>),
+    UpdateAll {
+        games: Vec<Game>,
+        note: &'static str,
+        space: Option<Result<SpaceReport, String>>,
     },
+}
+
+impl Dialog {
+    fn title(&self) -> &'static str {
+        match self {
+            Dialog::Settings => "Settings",
+            Dialog::Intro => "Welcome to LaunchPilot",
+            Dialog::Leftovers(_) => "Leftover folders",
+            Dialog::Disk(_) => "Disk usage",
+            Dialog::Compare(_) => "Compare with another PC",
+            Dialog::UpdateAll { .. } => "Update all?",
+        }
+    }
+}
+
+pub(super) struct Compared {
+    summary: String,
+    /// (title, lines, text when there are none)
+    lists: [(String, Vec<String>, &'static str); 3],
 }
 
 pub(super) enum Loaded {
     Leftovers(Vec<Leftover>),
-    Disk(core::SpaceReport),
+    Space(SpaceReport),
 }
 
 fn kind_text(kind: &str) -> (&'static str, &'static str) {
@@ -47,59 +78,106 @@ impl App {
         self.ok_results().flat_map(|(_, r)| r.games.iter().cloned()).collect()
     }
 
-    fn open_dialog(&mut self, dialog: Dialog, text: &str) {
+    /// `focus`: the control that gets focus, see `dialog_wants_focus`.
+    pub(super) fn open_dialog(&mut self, dialog: Dialog, focus: &'static str) {
         self.dialog = Some(dialog);
-        self.dialog_focus = true;
-        self.say(text);
+        self.dialog_focus = Some(focus);
+        self.dialog_seq += 1;
+        self.load_deadline = None;
+    }
+
+    pub(super) fn open_settings(&mut self, focus: &'static str) {
+        self.autostart = self.shell.autostart();
+        self.quiet_edit = [self.prefs.quiet_from.clone(), self.prefs.quiet_to.clone()];
+        self.open_dialog(Dialog::Settings, focus);
+    }
+
+    pub fn open_intro(&mut self) {
+        self.open_dialog(Dialog::Intro, "first");
+    }
+
+    /// Reads something for the open dialog on a worker thread.
+    fn load(&mut self, read: impl FnOnce() -> Loaded + Send + 'static) {
+        let (tx, wake, seq) = (self.load_tx.clone(), self.wake.clone(), self.dialog_seq);
+        let started = spawn(move || {
+            let _ = tx.send((seq, read()));
+            wake();
+        });
+        if let Err(e) = started {
+            self.load_failed(e);
+        }
+    }
+
+    fn load_failed(&mut self, e: String) {
+        self.load_deadline = None;
+        match &mut self.dialog {
+            Some(Dialog::Leftovers(slot @ None)) => {
+                let text = format!("Could not look for leftovers: {e}");
+                *slot = Some(Err(e));
+                self.say(text);
+            }
+            Some(Dialog::Disk(slot @ None) | Dialog::UpdateAll { space: slot @ None, .. }) => *slot = Some(Err(e)),
+            _ => {}
+        }
     }
 
     pub(super) fn open_leftovers(&mut self) {
-        self.open_dialog(
-            Dialog::Leftovers(None),
-            "Leftovers opened. Looking through your Steam library folders.",
-        );
-        let (tx, wake) = (self.load_tx.clone(), self.wake.clone());
+        self.open_dialog(Dialog::Leftovers(None), "close");
+        self.load_deadline = Some(Instant::now() + LEFTOVERS_TIMEOUT);
         // Walks folders on disk: only when the dialog opens, never on the timer.
-        std::thread::spawn(move || {
-            let _ = tx.send(Loaded::Leftovers(launchpilot_core::leftovers::find()));
-            wake();
-        });
+        let find = self.backend.leftovers.clone();
+        self.load(move || Loaded::Leftovers(find()));
     }
 
     pub(super) fn open_disk(&mut self) {
-        self.open_dialog(Dialog::Disk(None), "Disk usage opened. Reading free space.");
-        let items: Vec<core::PendingItem> = self
+        self.open_dialog(Dialog::Disk(None), "close");
+        let items = self
             .all_games()
             .into_iter()
             .filter(|g| g.launcher == "steam")
-            .map(|g| core::PendingItem {
+            .map(|g| PendingItem {
                 launcher: g.launcher.into(),
                 game_id: g.id,
                 bytes: g.size_bytes,
             })
             .collect();
-        let (tx, wake) = (self.load_tx.clone(), self.wake.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(Loaded::Disk(core::update_space(&items)));
-            wake();
-        });
+        self.load_space(items);
+    }
+
+    pub(super) fn load_space(&mut self, items: Vec<PendingItem>) {
+        let space = self.backend.space.clone();
+        self.load(move || Loaded::Space(space(&items)));
     }
 
     pub(super) fn poll_dialogs(&mut self) {
-        while let Ok(l) = self.load_rx.try_recv() {
+        while let Ok((seq, l)) = self.load_rx.try_recv() {
+            if seq != self.dialog_seq {
+                continue; // closed, or a newer one is open
+            }
             let text = match (l, &mut self.dialog) {
-                (Loaded::Leftovers(v), Some(Dialog::Leftovers(slot))) => {
-                    let n = v.len();
-                    *slot = Some(v);
-                    format!("Leftovers: {} found.", if n == 0 { "nothing".into() } else { plural(n, "item") })
+                (Loaded::Leftovers(v), Some(Dialog::Leftovers(slot @ None))) => {
+                    let text = leftovers_summary(&v);
+                    *slot = Some(Ok(v));
+                    text
                 }
-                (Loaded::Disk(r), Some(Dialog::Disk(slot))) => {
-                    *slot = Some(r);
-                    "Disk usage: free space read.".into()
+                (Loaded::Space(r), Some(Dialog::Disk(slot @ None))) => {
+                    *slot = Some(Ok(r));
+                    "Free space read.".into()
                 }
-                _ => continue, // dialog closed or replaced meanwhile: drop the late answer
+                (Loaded::Space(r), Some(Dialog::UpdateAll { space: slot @ None, .. })) => {
+                    let text = short_of_space(&r);
+                    *slot = Some(Ok(r));
+                    text
+                }
+                _ => continue,
             };
-            self.say(text);
+            self.load_deadline = None;
+            if !text.is_empty() {
+                self.say(text);
+            }
+        }
+        if self.load_deadline.is_some_and(|t| Instant::now() >= t) {
+            self.load_failed(format!("timed out after {} s", LEFTOVERS_TIMEOUT.as_secs()));
         }
     }
 
@@ -116,167 +194,467 @@ impl App {
             .collect()
     }
 
-    pub(super) fn dialogs_ui(&mut self, ctx: &egui::Context) {
-        let Some(mut dialog) = self.dialog.take() else { return };
-        let mut open = !ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        let mut close_clicked = false;
-        let mut first = None;
-        let title = match dialog {
-            Dialog::Leftovers(_) => "Leftovers (report only)",
-            Dialog::Disk(_) => "Disk usage",
-            Dialog::Compare { .. } => "Compare libraries",
-        };
-        egui::Window::new(title).open(&mut open).default_width(560.0).vscroll(true).show(ctx, |ui| {
-            let close = ui.button("Close");
-            close.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, format!("Close {title}")));
-            close_clicked = close.clicked();
-            first = Some(close);
-            match &mut dialog {
-            Dialog::Leftovers(None) => {
-                ui.label("Looking through your Steam library folders… this can take a few seconds.");
-            }
-            Dialog::Leftovers(Some(list)) => {
-                if list.is_empty() {
-                    ui.label("Nothing found: every folder in your Steam libraries belongs to an installed game.");
-                }
-                ui.weak("LaunchPilot only lists these. It never deletes anything.");
-                let mut paths = Vec::new();
-                for g in group_leftovers(list) {
-                    let (title, note) = kind_text(g.kind);
-                    ui.strong(format!("{title} ({})", g.items.len()));
-                    if !note.is_empty() {
-                        ui.weak(note);
-                    }
-                    for l in g.items {
-                        let size = l.size_bytes.map_or("size not counted (too many files)".to_string(), |b| format_size(Some(b)));
-                        ui.label(format!("{} · {size}", l.path_display));
-                        paths.push(l.path_display.clone());
-                    }
-                }
-                if !paths.is_empty() && ui.button("Copy all paths").clicked() {
-                    ui.ctx().copy_text(paths.join("\n"));
-                    self.say(format!("Copied {} to the clipboard.", plural(paths.len(), "path")));
-                }
-            }
-            Dialog::Disk(report) => {
-                ui.strong("Installed size per launcher (as the launchers report it)");
-                let games = self.all_games();
-                if games.is_empty() {
-                    ui.label("No games read yet.");
-                }
-                for r in size_by_launcher(games.iter().map(|g| (g.launcher, g.size_bytes))) {
-                    let approx = if view::APPROX_SIZE_LAUNCHERS.contains(&r.launcher.as_str()) { "approx. " } else { "" };
-                    let size = if r.sized > 0 { format!("{approx}{} ({})", format_size(Some(r.bytes)), plural(r.sized, "game")) } else { "size not reported".into() };
-                    let extra = match (r.no_size, r.sized) {
-                        (0, _) => String::new(),
-                        (u, 0) => format!(" for {}", plural(u, "game")),
-                        (u, _) => format!(" + {} of unknown size", plural(u, "game")),
-                    };
-                    ui.label(format!("{}: {size}{extra}", self.label(&r.launcher)));
-                }
-                ui.separator();
-                ui.strong("Steam games per drive");
-                match report {
-                    None => {
-                        ui.label("Reading free space…");
-                    }
-                    Some(rep) => {
-                        if rep.drives.is_empty() && rep.unplaced == 0 {
-                            ui.label("No Steam games read.");
-                        }
-                        for d in &rep.drives {
-                            let extra = if d.unknown_size > 0 { format!(" + {} of unknown size", plural(d.unknown_size, "game")) } else { String::new() };
-                            let free = d.free_bytes.map_or("free space unreadable".to_string(), |f| format!("{} free", format_size(Some(f))));
-                            ui.label(format!("{} Steam games {} ({}){extra} · {free}", d.drive, format_size(Some(d.required_bytes)), plural(d.games, "game")));
-                        }
-                        if rep.unplaced > 0 {
-                            ui.label(format!("Drive unknown for {}.", plural(rep.unplaced, "Steam game")));
-                        }
-                    }
-                }
-            }
-            Dialog::Compare { text, result } => {
-                ui.label("Paste the text from \"Copy library as JSON\" on the other PC. Only launcher, id, name, status and build are compared.");
-                let edit = ui.add(egui::TextEdit::multiline(text).desired_rows(6).desired_width(f32::INFINITY).char_limit(logic::MAX_LIBRARY_CHARS));
-                edit.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::MultilineTextInput, true, "Library JSON from the other PC"));
-                first = Some(edit);
-                if ui.button("Compare").clicked() {
-                    let here = self.library_entries();
-                    let r = parse_library(text).map(|there| compare_libraries(&here, &there));
-                    self.say(match &r {
-                        Err(e) => e.clone(),
-                        Ok(d) => format!(
-                            "Compared. Only on this PC: {}. Only on the other PC: {}. Different builds: {}.",
-                            d.only_here.len(),
-                            d.only_there.len(),
-                            d.builds.len()
-                        ),
-                    });
-                    *result = Some(r);
-                }
-                match result {
-                    Some(Err(e)) => {
-                        ui.colored_label(error_color(ui), e.as_str());
-                    }
-                    Some(Ok(d)) => {
-                        let line = |g: &LibraryEntry| format!("{} ({})", g.name, g.launcher);
-                        ui.strong(format!("Only on this PC ({})", d.only_here.len()));
-                        d.only_here.iter().for_each(|g| drop(ui.label(line(g))));
-                        ui.strong(format!("Only on the other PC ({})", d.only_there.len()));
-                        d.only_there.iter().for_each(|g| drop(ui.label(line(g))));
-                        ui.strong(format!("Different builds ({})", d.builds.len()));
-                        for (h, t) in &d.builds {
-                            ui.label(format!("{}: here {}, there {}", line(h), h.build.as_deref().unwrap_or("—"), t.build.as_deref().unwrap_or("—")));
-                        }
-                    }
-                    None => {}
-                }
-            }
-            }
-        });
-        if open && !close_clicked {
-            self.dialog = Some(dialog);
-            // Asked for until it sticks: the window's first frame is an invisible
-            // sizing pass, where widgets cannot take focus.
-            if let (true, Some(w)) = (self.dialog_focus, first) {
-                if w.has_focus() {
-                    self.dialog_focus = false;
-                } else {
-                    w.request_focus();
-                    ctx.request_repaint();
-                }
-            }
-        } else if let Some(id) = self.tools_id {
-            ctx.memory_mut(|m| m.request_focus(id));
+    pub(super) fn copy_library(&mut self, ctx: &egui::Context) {
+        let games = self.library_entries();
+        if games.is_empty() {
+            self.say("Nothing to copy yet.");
+            return;
+        }
+        ctx.copy_text(library_json(&games));
+        self.say(format!(
+            "Library copied as JSON ({}; names, ids, status and build only, no folder paths).",
+            plural(games.len(), "game")
+        ));
+    }
+
+    /// Gives focus to `r` if the open dialog wants it on the control called
+    /// `name`. Asked for until it sticks: the first frame of a dialog is an
+    /// invisible sizing pass, where nothing can take focus.
+    pub(super) fn dialog_wants_focus(&mut self, r: &egui::Response, name: &str) {
+        if self.dialog_focus != Some(name) {
+            return;
+        }
+        if r.has_focus() {
+            self.dialog_focus = None;
+        } else {
+            r.request_focus();
+            r.ctx.request_repaint();
         }
     }
 
-    pub(super) fn tools_menu(&mut self, ui: &mut egui::Ui) {
-        let menu = ui.menu_button("Tools", |ui| {
-            if ui.button("Leftovers…").clicked() {
-                self.open_leftovers();
-                ui.close();
+    pub(super) fn dialogs_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.dialog.take() else { return };
+        let title = dialog.title();
+        let screen = ctx.content_rect();
+        let mut close = false;
+        let mut go = false;
+        let modal = egui::Modal::new(Id::unique(("dialog", title))).show(ctx, |ui| {
+            if let Some(area) = ui.stack().iter().find(|s| s.kind() == Some(egui::UiKind::Modal)) {
+                ctx.accesskit_node_builder(area.unique_id, |n| {
+                    n.set_label(title);
+                    n.set_modal();
+                });
             }
-            if ui.button("Disk usage…").clicked() {
-                self.open_disk();
-                ui.close();
+            ui.set_width((screen.width() - 48.0).clamp(200.0, 560.0));
+            let heading = ui.add(egui::Label::new(RichText::new(title).heading()).sense(egui::Sense::focusable_noninteractive()));
+            ctx.accesskit_node_builder(heading.id, |n| n.set_role(egui::accesskit::Role::Heading));
+            if matches!(dialog, Dialog::Intro) {
+                // The dialog opens at its top, not scrolled to the button; Enter closes it from there.
+                self.dialog_wants_focus(&heading, "first");
+                close |= heading.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
             }
-            if ui.button("Copy library as JSON").clicked() {
-                ui.ctx().copy_text(library_json(&self.library_entries()));
-                self.say("Copied the library as JSON (launcher, id, name, status, build only).");
-                ui.close();
+            egui::ScrollArea::vertical()
+                .max_height((screen.height() - 170.0).max(80.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    match &mut dialog {
+                        Dialog::Settings => self.settings_ui(ui),
+                        Dialog::Intro => self.intro_ui(ui),
+                        Dialog::Leftovers(found) => self.leftovers_ui(ui, found.as_ref()),
+                        Dialog::Disk(report) => self.disk_ui(ui, report.as_ref()),
+                        Dialog::Compare(result) => self.compare_ui(ui, result),
+                        Dialog::UpdateAll { games, note, space } => {
+                            let text = self.confirm_text(games, note);
+                            confirm_ui(ui, &text, space.as_ref());
+                        }
+                    }
+                    self.follow_focus(ui, |a, id| !a.dialog_actions.contains(&id));
+                });
+            ui.separator();
+            self.said_ui(ui);
+            // Fixed ids: a new message above must not take the focus from Close.
+            ui.scope_builder(line(ui, Id::unique(("dialog actions", title))), |ui| {
+                let button = |ui: &mut egui::Ui, text: &str| ui.button(text);
+                let mut actions = Vec::new();
+                match &dialog {
+                    Dialog::UpdateAll { games, note, .. } => {
+                        // Cancel first: it is what a stray Enter would press.
+                        let cancel = button(ui, "Cancel");
+                        self.dialog_wants_focus(&cancel, "first");
+                        let run = button(ui, self.confirm_text(games, note).go);
+                        close |= cancel.clicked();
+                        go = run.clicked();
+                        actions.extend([cancel.id, run.id]);
+                    }
+                    other => {
+                        match other {
+                            Dialog::Leftovers(Some(Ok(found))) if !found.is_empty() => {
+                                let all = button(ui, "Copy all paths");
+                                if all.clicked() {
+                                    let paths: Vec<&str> = group_leftovers(found)
+                                        .iter()
+                                        .flat_map(|g| &g.items)
+                                        .map(|l| l.path_display.as_str())
+                                        .collect();
+                                    ctx.copy_text(paths.join("\r\n"));
+                                    self.say(format!("Copied {}.", plural(paths.len(), "path")));
+                                }
+                                actions.push(all.id);
+                            }
+                            _ => ui.skip_ahead_auto_ids(1),
+                        }
+                        let done = button(ui, if matches!(other, Dialog::Intro) { "Got it" } else { "Close" });
+                        self.dialog_wants_focus(&done, "close");
+                        close |= done.clicked();
+                        actions.push(done.id);
+                    }
+                }
+                self.dialog_actions = actions;
+            });
+        });
+        close |= modal.should_close();
+        if self.dialog.is_some() {
+            return; // a button opened another dialog in place of this one
+        }
+        if !close && !go {
+            self.dialog = Some(dialog);
+            return;
+        }
+        self.dialog_seq += 1; // drops an answer that is still on its way
+        self.load_deadline = None;
+        self.dialog_focus = None;
+        match dialog {
+            // These were opened from Settings and go back to it, on their button.
+            Dialog::Leftovers(_) => self.open_settings("leftovers"),
+            Dialog::Disk(_) => self.open_settings("disk"),
+            Dialog::Compare(_) => self.open_settings("compare"),
+            Dialog::Settings => {}
+            Dialog::Intro => {
+                self.prefs.intro_seen = true;
+                self.save_prefs();
             }
-            if ui.button("Compare libraries…").clicked() {
-                self.open_dialog(
-                    Dialog::Compare {
-                        text: String::new(),
-                        result: None,
+            Dialog::UpdateAll { games, .. } => {
+                match self.under.take() {
+                    None => {}
+                    // Its answer may have come while it was covered: read again.
+                    Some(Dialog::Leftovers(None)) => self.open_leftovers(),
+                    Some(Dialog::Disk(None)) => self.open_disk(),
+                    Some(d) => self.open_dialog(d, "close"),
+                }
+                if go {
+                    self.run_update_all(games);
+                    if self.update_all.is_some() {
+                        // The Update all button is disabled while it runs.
+                        self.return_to = self.refresh_btn;
+                    }
+                }
+            }
+        }
+        if self.dialog.is_none() {
+            self.focus_back = self.return_to.take();
+        }
+        ctx.request_repaint();
+    }
+
+    fn intro_ui(&mut self, ui: &mut egui::Ui) {
+        ui.label("LaunchPilot reads what your installed launchers already know from files on this PC. No accounts, no telemetry, no analytics. It goes online only to check GitHub for PrismLauncher's latest release, if you use it, to ask GOG for the latest build of your installed GOG games (by product id), to ask Blizzard for the current version of your installed Battle.net games (by region and public product code), and to ask Modrinth about the mods in PrismLauncher instances where a Modrinth pack index is found (by project id, Minecraft version and loader). Game names, folder paths and anything identifying you are not sent; those services see your IP address, as with any web request.");
+        ui.add_space(6.0);
+        for (status, text) in [
+            (UpdateStatus::UpToDate, "No update pending."),
+            (
+                UpdateStatus::UpdateAvailable,
+                "Action needed. Launchers with pending updates open first.",
+            ),
+            (UpdateStatus::Updating, "Install is in progress."),
+            (
+                UpdateStatus::Unknown,
+                "No reliable update info: the launcher doesn't expose it, or the online check failed. LaunchPilot won't guess.",
+            ),
+        ] {
+            ui.horizontal_wrapped(|ui| {
+                status_chip(
+                    ui,
+                    &Game {
+                        status,
+                        ..Default::default()
                     },
-                    "Compare libraries opened.",
                 );
-                ui.close();
+                ui.label(text);
+            });
+        }
+        ui.label("\"running\" after a launcher's name: that launcher's process is running. Without it, it is not, or LaunchPilot has no process name to check (Rockstar Games Launcher).");
+        ui.add_space(6.0);
+        ui.label("Fields a launcher doesn't provide (size, last played, build) are left out, never guessed. Use Ignore on a pending update to leave that update out of the counts, notifications and Update all; it stays listed with a Restore button. A tray icon, new-update notifications and Start with Windows are also in Settings; all three are off until you turn them on.");
+        ui.add_space(6.0);
+        ui.label(if self.prefs.single_keys {
+            "Keyboard: with focus in the list, J/K or the arrow keys move between launchers and games, and Enter opens a launcher or moves into a game's buttons. J/K also work when nothing has focus, and can be turned off in Settings. The full list is in Settings."
+        } else {
+            "Keyboard: with focus in the list, the arrow keys move between launchers and games, and Enter opens a launcher or moves into a game's buttons. The full list is in Settings."
+        });
+    }
+
+    fn leftovers_ui(&mut self, ui: &mut egui::Ui, found: Option<&Result<Vec<Leftover>, String>>) {
+        ui.label("Folders in your Steam libraries that no installed game points to. LaunchPilot only lists them and never deletes anything. If you want one gone, copy its path, check what is inside, and remove it yourself in File Explorer (%USERPROFILE% in a path is your user folder).");
+        let list = match found {
+            None => {
+                ui.label("Looking through your Steam library folders… this can take a few seconds.");
+                return;
+            }
+            Some(Err(e)) => {
+                ui.colored_label(error_color(ui), format!("Could not look for leftovers: {e}"));
+                return;
+            }
+            Some(Ok(list)) => list,
+        };
+        ui.label(leftovers_summary(list));
+        for g in group_leftovers(list) {
+            let (title, note) = kind_text(g.kind);
+            section(ui, &format!("{}: {title} ({})", self.label(g.launcher), g.items.len()));
+            if !note.is_empty() {
+                ui.weak(note);
+            }
+            for l in g.items {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(&l.path_display);
+                    let size = ui.weak(l.size_bytes.map_or("size unknown".into(), |b| format_size(Some(b))));
+                    if l.size_bytes.is_none() {
+                        size.on_hover_text("Too many files to count within the time limit; no partial sum is shown");
+                    }
+                    let b = ui.small_button("Copy path");
+                    let name = format!("Copy path {}", l.path_display);
+                    b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, &name));
+                    if b.clicked() {
+                        ui.ctx().copy_text(l.path_display.clone());
+                        self.say(format!("Copied: {}", l.path_display));
+                    }
+                });
+            }
+        }
+    }
+
+    fn disk_ui(&self, ui: &mut egui::Ui, report: Option<&Result<SpaceReport, String>>) {
+        ui.label("Game sizes as each launcher reports them in the last check; LaunchPilot measures nothing here. Games without a reported size are counted, never estimated.");
+        section(ui, "Per launcher");
+        let games = self.all_games();
+        if games.is_empty() {
+            ui.label("No games read yet.");
+        }
+        for r in size_by_launcher(games.iter().map(|g| (g.launcher, g.size_bytes))) {
+            let approx = if view::APPROX_SIZE_LAUNCHERS.contains(&r.launcher.as_str()) {
+                "approx. "
+            } else {
+                ""
+            };
+            let size = if r.sized > 0 {
+                format!("{approx}{} ({})", format_size(Some(r.bytes)), plural(r.sized, "game"))
+            } else {
+                "size not reported".into()
+            };
+            let extra = match (r.no_size, r.sized) {
+                (0, _) => String::new(),
+                (u, 0) => format!(" for {}", plural(u, "game")),
+                (u, _) => format!(" + {} of unknown size", plural(u, "game")),
+            };
+            ui.label(format!("{}: {size}{extra}", self.label(&r.launcher)));
+        }
+        section(ui, "Steam libraries per drive");
+        match report {
+            None => {
+                ui.label("Reading free space…");
+            }
+            Some(Err(e)) => {
+                ui.colored_label(error_color(ui), format!("Could not read the drives: {e}"));
+            }
+            Some(Ok(rep)) => {
+                if rep.drives.is_empty() && rep.unplaced == 0 {
+                    ui.label("No Steam games read.");
+                }
+                for d in &rep.drives {
+                    let extra = if d.unknown_size > 0 {
+                        format!(" + {} of unknown size", plural(d.unknown_size, "game"))
+                    } else {
+                        String::new()
+                    };
+                    let free = d
+                        .free_bytes
+                        .map_or("free space unreadable".into(), |f| format!("{} free", format_size(Some(f))));
+                    ui.label(format!(
+                        "{} Steam games {} ({}){extra} · {free}",
+                        d.drive,
+                        format_size(Some(d.required_bytes)),
+                        plural(d.games, "game")
+                    ));
+                }
+                if rep.unplaced > 0 {
+                    ui.label(format!("Drive unknown for {}.", plural(rep.unplaced, "Steam game")));
+                }
+            }
+        }
+        ui.weak("Only Steam says which drive a game is on. EA sizes are the installer's estimate.");
+    }
+
+    fn compare_ui(&mut self, ui: &mut egui::Ui, result: &mut Option<Result<Compared, String>>) {
+        ui.label("On the other PC, open Settings and click Copy library as JSON, bring that text here (for example in a chat to yourself or a USB stick), and paste it below. It is only read, never run, and is not saved.");
+        // Taken before the text field sees it: it would lay out every line.
+        let paste = ui.input_mut(|i| {
+            let long = |e: &egui::Event| matches!(e, egui::Event::Paste(t) if t.len() > SHOWN_PASTE);
+            let at = i.events.iter().position(long)?;
+            match i.events.remove(at) {
+                egui::Event::Paste(t) => Some(t),
+                _ => None,
             }
         });
-        self.tools_id = Some(menu.response.id);
+        if let Some(t) = paste {
+            self.say(format!("Pasted {} characters.", t.chars().count()));
+            self.compare_text = t;
+            self.dialog_focus = Some("first");
+        }
+        let long = self.compare_text.len() > SHOWN_PASTE;
+        if long {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("A long text is pasted; it is not shown here.");
+                if ui.button("Clear").clicked() {
+                    self.compare_text.clear();
+                    self.dialog_focus = Some("first");
+                }
+            });
+        } else {
+            let label = ui.label("Library JSON from the other PC");
+            let mut text = std::mem::take(&mut self.compare_text);
+            let edit = ui
+                .add(egui::TextEdit::multiline(&mut text).desired_rows(5).desired_width(f32::INFINITY))
+                .labelled_by(label.id);
+            self.compare_text = text;
+            self.dialog_wants_focus(&edit, "first");
+        }
+        let run = ui.button("Compare");
+        if long {
+            self.dialog_wants_focus(&run, "first");
+        }
+        if run.clicked() {
+            let r = self.compare();
+            self.say(match &r {
+                Err(e) => e.clone(),
+                Ok(c) => c.summary.clone(),
+            });
+            *result = Some(r);
+        }
+        match result {
+            None => {}
+            Some(Err(e)) => {
+                ui.colored_label(error_color(ui), e.as_str());
+            }
+            Some(Ok(c)) => {
+                ui.label(&c.summary);
+                for (title, lines, none) in &c.lists {
+                    section(ui, &format!("{title} ({})", lines.len()));
+                    if lines.is_empty() {
+                        ui.weak(*none);
+                    } else if lines.len() <= LONG_LIST {
+                        lines.iter().for_each(|l| drop(ui.label(l)));
+                    } else {
+                        let height = ui.text_style_height(&egui::TextStyle::Body);
+                        egui::ScrollArea::vertical()
+                            .id_salt(title)
+                            .max_height(240.0)
+                            .show_rows(ui, height, lines.len(), |ui, range| {
+                                for l in &lines[range] {
+                                    ui.add(egui::Label::new(l).truncate());
+                                }
+                            });
+                    }
+                }
+            }
+        }
     }
+
+    fn compare(&self) -> Result<Compared, String> {
+        let here = self.library_entries();
+        let there = parse_library(self.compare_text.trim())?;
+        let d = compare_libraries(&here, &there);
+        let who = |g: &LibraryEntry| format!("{} ({})", g.name, view::launcher_label(&g.launcher));
+        let build = |g: &LibraryEntry| g.build.clone().unwrap_or_default();
+        Ok(Compared {
+            summary: format!(
+                "This PC: {}. Other PC: {}.",
+                plural(here.len(), "game"),
+                plural(there.len(), "game")
+            ),
+            lists: [
+                ("Only on this PC".into(), d.only_here.iter().map(who).collect(), "None."),
+                ("Only on the other PC".into(), d.only_there.iter().map(who).collect(), "None."),
+                (
+                    "Different build".into(),
+                    d.builds
+                        .iter()
+                        .map(|(h, t)| format!("{}: {} here, {} there", who(h), build(h), build(t)))
+                        .collect(),
+                    "None among games that report a build on both PCs.",
+                ),
+            ],
+        })
+    }
+}
+
+fn leftovers_summary(list: &[Leftover]) -> String {
+    if list.is_empty() {
+        return "Nothing found. Only Steam libraries on local drives are checked.".into();
+    }
+    let known: Vec<u64> = list.iter().filter_map(|l| l.size_bytes).collect();
+    let total = format_size(Some(known.iter().fold(0, |a, b| a.saturating_add(*b))));
+    let sizes = match list.len() - known.len() {
+        _ if known.is_empty() => "Size unknown for all of them.".into(),
+        0 => format!("Known size: {total}."),
+        n => format!("Known size: {total}; size unknown for {n}."),
+    };
+    format!("{} found. {sizes}", plural(list.len(), "folder"))
+}
+
+/// The warning of the Update all confirmation; empty when everything fits. It never blocks.
+fn short_of_space(r: &SpaceReport) -> String {
+    let short: Vec<String> = r
+        .drives
+        .iter()
+        .filter_map(|d| {
+            let free = d.free_bytes.filter(|f| *f < d.required_bytes)?;
+            let (need, free) = (format_size(Some(d.required_bytes)), format_size(Some(free)));
+            Some(format!("{} needs at least {need} but has {free} free", d.drive))
+        })
+        .collect();
+    if short.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Not enough free space: {}. You can still continue, but the download may stall.",
+        short.join("; ")
+    )
+}
+
+fn confirm_ui(ui: &mut egui::Ui, text: &update_all::Confirm, space: Option<&Result<SpaceReport, String>>) {
+    ui.label(&text.ask);
+    for l in &text.launchers {
+        ui.label(format!("• {l}"));
+    }
+    ui.label(&text.size);
+    // If the check fails, free space is just not shown; the size above still holds.
+    if let Some(Ok(r)) = space {
+        for d in &r.drives {
+            let need = if d.required_bytes > 0 {
+                format!("{} to download", format_size(Some(d.required_bytes)))
+            } else {
+                "download size unknown".into()
+            };
+            let extra = if d.unknown_size > 0 && d.required_bytes > 0 {
+                format!(" (+ {} of unknown size)", plural(d.unknown_size, "game"))
+            } else {
+                String::new()
+            };
+            let free = match d.free_bytes {
+                Some(f) => format!("{} free on {}", format_size(Some(f)), d.drive),
+                None => format!("free space on {} unreadable", d.drive),
+            };
+            ui.label(format!("• {} {need}{extra} · {free}", d.drive));
+        }
+        if r.unplaced > 0 {
+            ui.label(format!(
+                "• Drive unknown for {} (only Steam downloads are placed on a drive).",
+                plural(r.unplaced, "game")
+            ));
+        }
+        let warning = short_of_space(r);
+        if !warning.is_empty() {
+            ui.colored_label(error_color(ui), warning);
+        }
+    }
+    ui.weak("Only Steam takes a request for a specific game; other launchers are opened once and you start the updates there. What happens next is up to each launcher.");
 }

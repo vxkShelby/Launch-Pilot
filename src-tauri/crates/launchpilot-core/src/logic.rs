@@ -290,7 +290,7 @@ pub fn group_leftovers(list: &[crate::leftovers::Leftover]) -> Vec<LeftoverGroup
             .then(kind_pos(a.kind).cmp(&kind_pos(b.kind)))
     });
     for g in &mut groups {
-        g.items.sort_by(|a, b| a.path_display.cmp(&b.path_display));
+        g.items.sort_by(|a, b| cmp_names(&a.path_display, &b.path_display));
     }
     groups
 }
@@ -354,7 +354,7 @@ pub fn size_by_launcher<'a>(games: impl IntoIterator<Item = (&'a str, Option<u64
             }
         }
     }
-    m.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.launcher.cmp(&b.launcher)));
+    m.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| cmp_names(&a.launcher, &b.launcher)));
     m
 }
 
@@ -484,9 +484,9 @@ pub fn compare_libraries(here: &[LibraryEntry], there: &[LibraryEntry]) -> Libra
             }
         }
     }
-    let mut seen = std::collections::HashSet::new();
     for g in there {
-        if !mine.contains(&key(g)) && seen.insert(key(g)) {
+        // `theirs` keeps the last entry of a repeated key; so does this list.
+        if !mine.contains(&key(g)) && std::ptr::eq(theirs[&key(g)], g) {
             d.only_there.push(g.clone());
         }
     }
@@ -494,6 +494,16 @@ pub fn compare_libraries(here: &[LibraryEntry], there: &[LibraryEntry]) -> Libra
     d.only_there.sort_by(|a, b| cmp_names(&a.name, &b.name));
     d.builds.sort_by(|a, b| cmp_names(&a.0.name, &b.0.name));
     d
+}
+
+/// WCAG 2.1.4: single-letter J/K can be switched off in Settings (`single_keys`) and act only with
+/// focus in the list or on nothing; the arrows only inside the list (web `listKeyApplies`).
+pub fn list_key_applies(letter: bool, in_list: bool, no_focus: bool, single_keys: bool) -> bool {
+    if letter {
+        single_keys && (in_list || no_focus)
+    } else {
+        in_list
+    }
 }
 
 // ----------------------------------------------------------------- filter
@@ -522,17 +532,18 @@ pub fn format_size(bytes: Option<u64>) -> String {
         u += 1;
     }
     let decimals = if u >= 3 { 1 } else { 0 };
-    let round = |v: f64| {
+    // Ties go up, as `toFixed` does in the web app; `{:.n}` alone would round them to even.
+    let round = |v: f64, decimals: i32| {
         let f = 10f64.powi(decimals);
         (v * f).round() / f
     };
     // Rounding must not produce "1024.0 GB": bump the unit instead.
-    if u < UNITS.len() - 1 && round(value) >= 1024.0 {
+    if u < UNITS.len() - 1 && round(value, decimals) >= 1024.0 {
         value /= 1024.0;
         u += 1;
     }
     let decimals = if u >= 3 { 1 } else { 0 };
-    format!("{:.*} {}", decimals, value, UNITS[u])
+    format!("{:.*} {}", decimals as usize, round(value, decimals), UNITS[u])
 }
 
 pub fn plural(n: usize, one: &str) -> String {
@@ -939,9 +950,33 @@ mod tests {
         assert_eq!(format_size(None), "—");
         assert_eq!(format_size(Some(0)), "0 B");
         assert_eq!(format_size(Some(1536)), "2 KB");
+        assert_eq!(format_size(Some(2560)), "3 KB");
+        assert_eq!(format_size(Some(1024 * 1024 * 1024 * 5 / 4)), "1.3 GB");
         assert_eq!(format_size(Some(28_207_251_456)), "26.3 GB");
         assert_eq!(format_size(Some(1024 * 1024 * 1024 - 1)), "1.0 GB");
         assert_eq!(pending_label(2, 1), "2 updates · 1 updating");
         assert_eq!(pending_label(0, 0), "");
+    }
+
+    #[test]
+    fn list_keys_are_scoped_and_letters_can_be_switched_off() {
+        assert!(list_key_applies(true, true, false, true) && list_key_applies(true, false, true, true));
+        assert!(!list_key_applies(true, false, false, true), "focus on a toolbar control");
+        assert!(list_key_applies(false, true, false, true) && !list_key_applies(false, false, true, true));
+        assert!(!list_key_applies(true, true, false, false) && !list_key_applies(true, false, true, false));
+        assert!(list_key_applies(false, true, false, false), "the arrows stay");
+    }
+
+    #[test]
+    fn a_repeated_library_entry_counts_once_and_the_last_one_wins() {
+        let e = |name: &str| LibraryEntry {
+            launcher: "steam".into(),
+            id: "1".into(),
+            name: name.into(),
+            status: UpdateStatus::Unknown,
+            build: None,
+        };
+        let d = compare_libraries(&[], &[e("old"), e("new")]);
+        assert_eq!(d.only_there.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["new"]);
     }
 }

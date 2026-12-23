@@ -3,8 +3,16 @@
 //! formatting). Pure, so they are unit-tested without a window.
 
 use crate::prefs::SortMode;
-use launchpilot_core::logic::{cmp_names, format_size, play_time_text, plural};
+use launchpilot_core::logic::{cmp_names, play_time_text, plural};
 use launchpilot_core::providers::{Game, UpdateStatus};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+use windows_sys::Win32::Globalization::{
+    GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, DATE_SHORTDATE, LOCALE_SDECIMAL, TIME_NOSECONDS,
+};
+use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 
 pub const DETECT_ONLY: [&str; 2] = ["riot", "rockstar"];
 pub const APPROX_SIZE_LAUNCHERS: [&str; 1] = ["ea"];
@@ -34,6 +42,24 @@ impl StatusFilter {
         (StatusFilter::UpToDate, "Up to date"),
         (StatusFilter::Unknown, "Unknown"),
     ];
+}
+
+/// The names the web app uses, also for launchers that gave no answer yet.
+pub fn launcher_label(id: &str) -> &str {
+    match id {
+        "steam" => "Steam",
+        "epic" => "Epic Games",
+        "gog" => "GOG Galaxy",
+        "ea" => "EA app",
+        "ubisoft" => "Ubisoft Connect",
+        "battlenet" => "Battle.net",
+        "riot" => "Riot Client",
+        "rockstar" => "Rockstar Games Launcher",
+        "prismlauncher" => "PrismLauncher",
+        "wargaming" => "Wargaming Game Center",
+        "ageofthering" => "Age of the Ring",
+        other => other,
+    }
 }
 
 /// Ignored rows match only the "All" chip: they are out of the counts on purpose.
@@ -78,6 +104,11 @@ pub fn compare_games(a: &Game, b: &Game, sort: SortMode) -> std::cmp::Ordering {
     let r = match sort {
         SortMode::Name => std::cmp::Ordering::Equal,
         SortMode::Status => status_rank(a.status).cmp(&status_rank(b.status)),
+        // Only Steam reports last_updated; 0 is "no date", not 1970.
+        SortMode::LastUpdated => {
+            let date = |g: &Game| g.last_updated.filter(|t| *t > 0);
+            cmp_null_last_desc(date(a), date(b))
+        }
         SortMode::LastPlayed => cmp_null_last_desc(a.last_played, b.last_played),
         SortMode::PlayTime => cmp_null_last_desc(a.play_time_minutes, b.play_time_minutes),
         SortMode::Size => cmp_null_last_desc(a.size_bytes, b.size_bytes),
@@ -88,10 +119,12 @@ pub fn compare_games(a: &Game, b: &Game, sort: SortMode) -> std::cmp::Ordering {
 /// Local calendar time of a unix timestamp: (year, month, day, hour, minute).
 /// None for values Windows cannot convert (a corrupt manifest must not render
 /// as a bogus date: callers skip it, like the web UI's `validDate`).
-#[cfg(windows)]
 pub fn local_parts(unix_secs: u64) -> Option<(u16, u16, u16, u16, u16)> {
-    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
-    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    let t = local_time(unix_secs)?;
+    Some((t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute))
+}
+
+fn local_time(unix_secs: u64) -> Option<SYSTEMTIME> {
     // FILETIME = 100 ns ticks since 1601-01-01.
     let ticks = unix_secs.checked_add(11_644_473_600)?.checked_mul(10_000_000)?;
     let ft = FILETIME {
@@ -102,54 +135,67 @@ pub fn local_parts(unix_secs: u64) -> Option<(u16, u16, u16, u16, u16)> {
     unsafe {
         let mut utc: SYSTEMTIME = std::mem::zeroed();
         let mut local: SYSTEMTIME = std::mem::zeroed();
-        if FileTimeToSystemTime(&ft, &mut utc) == 0 || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) == 0 {
-            return None;
-        }
-        Some((local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute))
+        let ok = FileTimeToSystemTime(&ft, &mut utc) != 0 && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) != 0;
+        ok.then_some(local)
     }
 }
 
-#[cfg(not(windows))]
-pub fn local_parts(unix_secs: u64) -> Option<(u16, u16, u16, u16, u16)> {
-    // UTC off Windows; shortcut: the native app targets Windows only.
-    let days = unix_secs / 86_400;
-    let secs = unix_secs % 86_400;
-    let (y, m, d) = civil_from_days(days as i64);
-    Some((y as u16, m as u16, d as u16, (secs / 3600) as u16, ((secs % 3600) / 60) as u16))
+/// Date or time as the user set it in Windows (short date, time without seconds).
+fn locale_text(unix_secs: u64, time: bool) -> Option<String> {
+    let t = local_time(unix_secs)?;
+    let mut buf = [0u16; 128];
+    let len = buf.len() as i32;
+    // SAFETY: null locale = the user's; `t` and `buf` outlive the call, `len` is the size of `buf`.
+    let n = unsafe {
+        if time {
+            GetTimeFormatEx(std::ptr::null(), TIME_NOSECONDS, &t, std::ptr::null(), buf.as_mut_ptr(), len)
+        } else {
+            GetDateFormatEx(
+                std::ptr::null(),
+                DATE_SHORTDATE,
+                &t,
+                std::ptr::null(),
+                buf.as_mut_ptr(),
+                len,
+                std::ptr::null(),
+            )
+        }
+    };
+    // `n` counts the closing NUL; 0 = failed.
+    (n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]))
 }
 
-#[cfg(not(windows))]
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (if m <= 2 { y + 1 } else { y }, m, d)
-}
-
-const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-/// "22 Dec 2026". PORT: the web UI used the OS locale's medium date format.
+/// The user's short date. Cached: every row asks for its dates in every frame.
 pub fn format_date(unix_secs: u64) -> Option<String> {
-    let (y, mo, d, _, _) = local_parts(unix_secs)?;
-    Some(format!("{d} {} {y}", MONTHS.get(mo as usize - 1)?))
+    thread_local!(static SEEN: RefCell<HashMap<u64, Option<String>>> = RefCell::default());
+    SEEN.with_borrow_mut(|m| m.entry(unix_secs).or_insert_with(|| locale_text(unix_secs, false)).clone())
 }
 
 pub fn format_date_time(unix_secs: u64) -> Option<String> {
-    let (_, _, _, h, mi) = local_parts(unix_secs)?;
-    Some(format!("{} {h:02}:{mi:02}", format_date(unix_secs)?))
+    Some(format!("{} {}", format_date(unix_secs)?, locale_text(unix_secs, true)?))
 }
 
-/// "14:05" today, else "22 Dec 2026 14:05" (web `formatTime`).
+/// `logic::format_size` with the decimal separator set in Windows.
+pub fn format_size(bytes: Option<u64>) -> String {
+    static SEPARATOR: OnceLock<String> = OnceLock::new();
+    let sep = SEPARATOR.get_or_init(|| {
+        let mut buf = [0u16; 8];
+        // SAFETY: null locale = the user's; the length is the size of `buf`.
+        let n = unsafe { GetLocaleInfoEx(std::ptr::null(), LOCALE_SDECIMAL, buf.as_mut_ptr(), buf.len() as i32) };
+        if n > 1 {
+            String::from_utf16_lossy(&buf[..n as usize - 1])
+        } else {
+            ".".into()
+        }
+    });
+    launchpilot_core::logic::format_size(bytes).replace('.', sep)
+}
+
+/// Only the time today, else date and time (web `formatTime`).
 pub fn format_time_ms(ms: u64, now_ms: u64) -> String {
     let (s, n) = (ms / 1000, now_ms / 1000);
     match (local_parts(s), local_parts(n)) {
-        (Some((y, mo, d, h, mi)), Some((ny, nmo, nd, _, _))) if (y, mo, d) == (ny, nmo, nd) => format!("{h:02}:{mi:02}"),
+        (Some((y, mo, d, _, _)), Some((ny, nmo, nd, _, _))) if (y, mo, d) == (ny, nmo, nd) => locale_text(s, true).unwrap_or_default(),
         _ => format_date_time(s).unwrap_or_default(),
     }
 }
@@ -233,7 +279,7 @@ pub fn sub_line(g: &Game, can_update: bool, now_secs: u64) -> Vec<Part> {
     if let Some(b) = &g.installed_build {
         parts.push(part(format!("Build {b}")));
     }
-    if let Some(d) = g.last_updated.and_then(format_date) {
+    if let Some(d) = g.last_updated.filter(|t| *t > 0).and_then(format_date) {
         parts.push(part(format!("Updated {d}")));
     }
     if let Some(d) = g.last_played.and_then(format_date) {
@@ -338,7 +384,10 @@ pub fn build_report(
                 size_text(g).unwrap_or_else(|| dash.into()),
                 md_cell(g.installed_build.as_deref().unwrap_or(dash)),
                 g.last_played.and_then(format_date).unwrap_or_else(|| dash.into()),
-                g.last_updated.and_then(format_date).unwrap_or_else(|| dash.into()),
+                g.last_updated
+                    .filter(|t| *t > 0)
+                    .and_then(format_date)
+                    .unwrap_or_else(|| dash.into()),
                 g.play_time_minutes.map(play_time_text).unwrap_or_else(|| dash.into()),
                 g.status_reason.as_deref().map(md_cell).unwrap_or_else(|| dash.into()),
             ));
@@ -444,7 +493,7 @@ mod tests {
 
     #[test]
     fn dates_convert_and_absurd_values_are_skipped() {
-        assert!(format_date(1_795_929_385).is_some_and(|d| d.ends_with("2026") || d.ends_with("2027")));
+        assert!(format_date(1_795_929_385).is_some_and(|d| d.contains("26")));
         assert_eq!(format_date(u64::MAX), None);
     }
 
@@ -453,5 +502,33 @@ mod tests {
         let g = game("CS2", UpdateStatus::UpdateAvailable);
         assert!(update_sent_text(&g, "Steam").starts_with("Asked Steam to verify \"CS2\""));
         assert!(update_is_request("steam") && !update_is_request("gog"));
+    }
+
+    #[test]
+    fn recently_updated_is_newest_first_and_no_date_goes_last_by_name() {
+        let dated = |name: &str, t: Option<u64>| Game {
+            last_updated: t,
+            ..game(name, UpdateStatus::UpToDate)
+        };
+        let mut v = [
+            dated("Zed", None),
+            dated("Old", Some(100)),
+            dated("Never", Some(0)),
+            dated("New", Some(300)),
+            dated("Alpha", None),
+            dated("Also new", Some(300)),
+        ];
+        v.sort_by(|a, b| compare_games(a, b, SortMode::LastUpdated));
+        let names: Vec<_> = v.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["Also new", "New", "Old", "Alpha", "Never", "Zed"]);
+        // 0 is no date: it must not show as 1970.
+        assert!(sub_line(&dated("Never", Some(0)), true, 0).is_empty());
+    }
+
+    #[test]
+    fn sizes_and_times_use_the_windows_format() {
+        let s = format_size(Some(28_207_251_456));
+        assert!(s.starts_with("26") && s.ends_with("3 GB"), "{s}");
+        assert!(format_date_time(1_795_929_385).unwrap().len() > format_date(1_795_929_385).unwrap().len());
     }
 }

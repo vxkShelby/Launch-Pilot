@@ -103,8 +103,7 @@ fn demo_backend(n: usize) -> app::Backend {
                 notice: None,
             })
         }),
-        action: Arc::new(|_, _, _| Ok(())),
-        persist: false,
+        ..app::Backend::offline()
     }
 }
 
@@ -209,6 +208,9 @@ fn main() {
     let waker = wake.clone();
     let mut app = app::App::new(backend, prefs, parts, Arc::new(move || waker.wake()));
     app.metrics.start = Some(t0);
+    if real && !app.prefs.intro_seen {
+        app.open_intro();
+    }
     app.exit_at = exit_after.map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms));
     // The Tauri app's rule: stay hidden only behind a tray icon that exists.
     let in_tray = minimized && app.tray_exists();
@@ -221,8 +223,8 @@ fn main() {
     }
     let mut vp = egui::ViewportBuilder::default()
         .with_title("LaunchPilot (native preview)")
-        .with_inner_size([960.0, 720.0])
-        .with_min_inner_size([420.0, 300.0]);
+        .with_inner_size([1100.0, 720.0])
+        .with_min_inner_size([800.0, 500.0]);
     if let Ok(icon) = shell::app_icon() {
         vp = vp.with_icon(icon);
     }
@@ -261,6 +263,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_version_shown_is_the_tauri_apps() {
+        let tauri = include_str!("../../../Cargo.toml");
+        let line = tauri.lines().find(|l| l.starts_with("version = ")).unwrap();
+        assert_eq!(line, format!("version = \"{}\"", env!("CARGO_PKG_VERSION")));
+    }
 
     #[test]
     fn demo_without_a_number_is_an_error_never_real_data() {

@@ -1,12 +1,13 @@
 //! The egui window: per-launcher lanes, rows, refresh, settings, keyboard.
-//! Behaviour follows src/main.ts v0.9.6; differences are marked `PORT:`.
+//! Behaviour follows src/main.ts v0.9.7; differences are marked `PORT:`.
 
 use crate::prefs::{self, Prefs, SortMode, Theme, REFRESH_CHOICES, TEXT_STEPS};
-use crate::refresh::{now_ms, Lane, LastGood, Refresher, PROVIDER_TIMEOUT};
+use crate::refresh::{now_ms, Lane, Refresher, PROVIDER_TIMEOUT};
 use crate::shell::{Shell, ShellEvent, ShellParts};
 use crate::view::{self, StatusFilter};
 use eframe::egui::{self, Color32, Id, Key, Modifiers, RichText};
-use launchpilot_core::commands::{self as core, ProviderResult};
+use launchpilot_core::commands::{self as core, IconPixels, PendingItem, ProviderResult, SpaceReport};
+use launchpilot_core::leftovers::Leftover;
 use launchpilot_core::logic::{
     self, changes_text, count_pending, diff_pending, diff_snapshots, ignore_verdict, keep_failed_lanes, order_lanes, pending_label, plural,
     status_label, IgnoreVerdict, IgnoredEntry, PendingGame, SnapEntry, Snapshot, StoredSnapshot,
@@ -19,12 +20,24 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod dialogs;
+mod list;
+mod update_all;
 use dialogs::{Dialog, Loaded};
+use list::{Icons, Stops};
+use update_all::{AllMsg, UpdateAll};
 
 /// Same as `ACTION_TIMEOUT_MS` in main.ts.
 const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
 /// Speak a changed filter once typing pauses (main.ts `sayFilter`).
 const FILTER_SAY_DELAY: Duration = Duration::from_millis(500);
+/// How long a message stays in the live region (web `announce`).
+const SAID_FOR: Duration = Duration::from_secs(10);
+/// Lanes and rows stay still this long after input in the list, and this long
+/// after the pointer last moved over it (web `REORDER_QUIET_MS`, `POINTER_HOLD_MS`).
+const INPUT_HOLD: Duration = Duration::from_secs(1);
+const POINTER_HOLD: Duration = Duration::from_secs(15);
+/// Toasts held back by quiet hours are looked at again this often.
+const HELD_TOASTS_EVERY: Duration = Duration::from_secs(60);
 /// Secondary text per theme. egui's default (text colour at 60 % alpha) is
 /// under 3:1; these are at least 4.5:1 on the panel (WCAG 1.4.3, tested below).
 const WEAK_TEXT: [(egui::Theme, Color32); 2] = [
@@ -35,6 +48,9 @@ const WEAK_TEXT: [(egui::Theme, Color32); 2] = [
 pub type Fetch = Arc<dyn Fn(&str) -> Option<ProviderResult> + Send + Sync>;
 pub type Action = Arc<dyn Fn(&str, &str, bool) -> Result<(), String> + Send + Sync>;
 
+pub type ReadIcon = Arc<dyn Fn(&str, Option<&str>) -> Option<IconPixels> + Send + Sync>;
+pub type Space = Arc<dyn Fn(&[PendingItem]) -> SpaceReport + Send + Sync>;
+
 /// How the app gets its data and starts actions. Tests and `--demo` swap in
 /// fakes, so nothing real is ever started from a test.
 pub struct Backend {
@@ -42,6 +58,10 @@ pub struct Backend {
     pub fetch: Fetch,
     /// (launcher, game id, is_update) -> Ok / user-showable error.
     pub action: Action,
+    /// (launcher, game id or None for the launcher itself).
+    pub icon: ReadIcon,
+    pub space: Space,
+    pub leftovers: Arc<dyn Fn() -> Vec<Leftover> + Send + Sync>,
     /// False for tests and `--demo`: never overwrite the user's native-ui.json.
     pub persist: bool,
 }
@@ -58,7 +78,26 @@ impl Backend {
                     core::launch_game(l, g)
                 }
             }),
+            icon: Arc::new(|l, g| g.map_or_else(|| core::launcher_icon(l), |g| core::game_icon(l, g))),
+            space: Arc::new(core::update_space),
+            leftovers: Arc::new(launchpilot_core::leftovers::find),
             persist: true,
+        }
+    }
+
+    /// Reads and starts nothing; the base of `--demo` and of the tests.
+    pub fn offline() -> Self {
+        Backend {
+            ids: Arc::new(Vec::new),
+            fetch: Arc::new(|_| None),
+            action: Arc::new(|_, _, _| Ok(())),
+            icon: Arc::new(|_, _| None),
+            space: Arc::new(|_| SpaceReport {
+                drives: Vec::new(),
+                unplaced: 0,
+            }),
+            leftovers: Arc::new(Vec::new),
+            persist: false,
         }
     }
 }
@@ -86,8 +125,26 @@ struct RowMsg {
     until: Instant,
 }
 
+/// One message of the live region.
+struct Said {
+    /// Its own id, so the same sentence twice is spoken twice.
+    n: u64,
+    text: String,
+    until: Instant,
+}
+
+/// What a button asks a launcher to do.
+#[derive(Clone, Copy, PartialEq)]
+enum Ask {
+    Update,
+    Launch,
+    /// Open a launcher whose games are not listed.
+    Open,
+}
+
 struct ActionDone {
     key: String,
+    /// Empty: worked, nothing to say (the game or launcher is starting).
     text: String,
     is_error: bool,
     refresh_later: bool,
@@ -109,12 +166,26 @@ pub struct App {
     pub prefs: Prefs,
     ids: Vec<String>,
     lanes: BTreeMap<String, Lane>,
+    /// What the list shows: `lanes`, except for answers held back in `unpainted`
+    /// while the user points at or types in the list.
+    shown: BTreeMap<String, Lane>,
+    shown_order: Vec<String>,
+    unpainted: BTreeSet<String>,
+    list_input_at: Option<Instant>,
+    list_pointer_at: Option<Instant>,
+    list_rect: egui::Rect,
+    /// Launchers read successfully since the last `prune_ignored`.
+    fresh_reads: BTreeSet<String>,
     open_state: HashMap<String, bool>,
+    /// Open state of a lane's "up to date" part, once the user chose.
+    rest_open: HashMap<String, bool>,
+    icons: Icons,
     query: String,
     filter: StatusFilter,
-    settings_open: bool,
-    /// Polite live region text (refresh results, failures, actions).
-    status_line: String,
+    /// Polite live region: every message is its own line, so none replaces
+    /// one that is still waiting to be spoken.
+    said: Vec<Said>,
+    said_count: u64,
     changes_line: String,
     last_checked: Option<u64>,
     last_pass_started: Option<Instant>,
@@ -139,6 +210,7 @@ pub struct App {
     quitting: bool,
     /// Names found during quiet hours, toasted at the first check after they end.
     held_toasts: Vec<String>,
+    toasts_checked: Instant,
     /// Pending count the tray tooltip shows.
     tray_count: Option<usize>,
     row_msgs: HashMap<String, RowMsg>,
@@ -150,23 +222,44 @@ pub struct App {
     /// The queued trailing pass was asked for by the user.
     queued_by_user: bool,
     pending_before: usize,
-    /// Focus stops of the last frame (lane headers and rows), in screen order.
-    stops: Vec<Id>,
-    /// Every focusable widget in the list -> index of its lane header or row in
-    /// `stops`: j/k work from there (or with nothing focused), nowhere else.
-    list_ids: HashMap<Id, usize>,
+    /// Lane headers and rows of the last frame, for the list keys.
+    stops: Stops,
+    /// Focus the first button of this game's row, else its lane header
+    /// (launcher, game key), in the next frame.
+    focus_next: Option<(String, String)>,
+    focus_now: Option<(String, String)>,
+    /// Focus of the last frame, to scroll to it when it moves.
+    last_focus: Option<Id>,
     /// Matching rows and empty-state sentence of the last frame.
     filter_result: (usize, String),
     /// When to speak the filter result (typing has paused).
     say_filter_at: Option<Instant>,
     focus_search: bool,
+    search_focused: bool,
+    refresh_btn: Option<Id>,
+    settings_btn: Option<Id>,
+    update_all_btn: Option<Id>,
     dialog: Option<Dialog>,
-    /// Move focus into the Tools window that just opened.
-    dialog_focus: bool,
-    /// The Tools button, which gets focus back when a Tools window closes.
-    tools_id: Option<Id>,
-    load_tx: Sender<Loaded>,
-    load_rx: Receiver<Loaded>,
+    /// The dialog that Update all from the tray covered.
+    under: Option<Dialog>,
+    /// Counts opened dialogs: a late answer must not fill a newer one.
+    dialog_seq: u64,
+    load_deadline: Option<Instant>,
+    /// Name of the control that gets focus in the open dialog.
+    dialog_focus: Option<&'static str>,
+    /// Gets focus back when the last dialog closes.
+    return_to: Option<Id>,
+    /// Gets focus as soon as egui has let go of the closed dialog.
+    focus_back: Option<Id>,
+    /// Buttons under the scrolling part of the dialog.
+    dialog_actions: Vec<Id>,
+    /// Text pasted into "Compare with another PC".
+    compare_text: String,
+    update_all: Option<UpdateAll>,
+    all_tx: Sender<AllMsg>,
+    all_rx: Receiver<AllMsg>,
+    load_tx: Sender<(u64, Loaded)>,
+    load_rx: Receiver<(u64, Loaded)>,
     pub metrics: Metrics,
     /// `--exit-after-ms`: quit then, like Quit in the tray menu.
     pub exit_at: Option<Instant>,
@@ -180,17 +273,28 @@ impl App {
         let quiet_edit = [prefs.quiet_from.clone(), prefs.quiet_to.clone()];
         let (action_tx, action_rx) = channel();
         let (load_tx, load_rx) = channel();
+        let (all_tx, all_rx) = channel();
+        let icons = Icons::new(backend.icon.clone(), wake.clone());
         let mut app = App {
             backend,
             refresher,
             prefs,
             ids: Vec::new(),
             lanes: BTreeMap::new(),
+            shown: BTreeMap::new(),
+            shown_order: Vec::new(),
+            unpainted: BTreeSet::new(),
+            list_input_at: None,
+            list_pointer_at: None,
+            list_rect: egui::Rect::NOTHING,
+            fresh_reads: BTreeSet::new(),
             open_state: HashMap::new(),
+            rest_open: HashMap::new(),
+            icons,
             query: String::new(),
             filter: StatusFilter::All,
-            settings_open: false,
-            status_line: String::new(),
+            said: Vec::new(),
+            said_count: 0,
             changes_line: String::new(),
             last_checked: None,
             last_pass_started: None,
@@ -209,6 +313,7 @@ impl App {
             window_request: None,
             quitting: false,
             held_toasts: Vec::new(),
+            toasts_checked: Instant::now(),
             tray_count: None,
             row_msgs: HashMap::new(),
             busy_actions: BTreeSet::new(),
@@ -218,14 +323,29 @@ impl App {
             user_started: false,
             queued_by_user: false,
             pending_before: 0,
-            stops: Vec::new(),
-            list_ids: HashMap::new(),
+            stops: Stops::default(),
+            focus_next: None,
+            focus_now: None,
+            last_focus: None,
             filter_result: (0, String::new()),
             say_filter_at: None,
             focus_search: false,
+            search_focused: false,
+            refresh_btn: None,
+            settings_btn: None,
+            update_all_btn: None,
             dialog: None,
-            dialog_focus: false,
-            tools_id: None,
+            under: None,
+            dialog_seq: 0,
+            load_deadline: None,
+            dialog_focus: None,
+            return_to: None,
+            focus_back: None,
+            dialog_actions: Vec::new(),
+            compare_text: String::new(),
+            update_all: None,
+            all_tx,
+            all_rx,
             load_tx,
             load_rx,
             metrics: Metrics {
@@ -246,14 +366,31 @@ impl App {
         app
     }
 
-    /// Puts `text` in the polite live region. The same text twice in a row still
-    /// has to change the node, or a screen reader stays silent the second time.
+    /// Puts `text` in the polite live region for a while.
     fn say(&mut self, text: impl Into<String>) {
-        let mut text = text.into();
-        if self.status_line == text {
-            text.push('\u{a0}');
+        self.say_for(text, SAID_FOR);
+    }
+
+    fn say_for(&mut self, text: impl Into<String>, time: Duration) {
+        self.said_count += 1;
+        self.said.push(Said {
+            n: self.said_count,
+            text: text.into(),
+            until: Instant::now() + time,
+        });
+    }
+
+    /// Draws the messages: in the open dialog, else in the bottom bar. Each keeps
+    /// its id in both places. That accesskit_windows raises UIA LiveRegionChanged
+    /// for a new one is from its source, not observed with a screen reader.
+    fn said_ui(&self, ui: &mut egui::Ui) {
+        for m in &self.said {
+            let scope = egui::UiBuilder::new().scope_id(Id::unique(("said", m.n)));
+            ui.scope_builder(scope, |ui| {
+                let l = ui.label(&m.text);
+                ui.ctx().accesskit_node_builder(l.id, |n| n.set_live(egui::accesskit::Live::Polite));
+            });
         }
-        self.status_line = text;
     }
 
     fn save_prefs(&mut self) {
@@ -266,16 +403,25 @@ impl App {
     }
 
     fn label(&self, id: &str) -> String {
+        let known = view::launcher_label(id);
         match self.lanes.get(id) {
-            Some(Lane::Ok { result, .. }) => result.name.to_string(),
-            Some(Lane::Error { last: Some(l), .. }) => l.result.name.to_string(),
-            Some(Lane::Error { name, .. }) => name.clone(),
-            _ => id.to_string(),
+            _ if known != id => known.into(),
+            Some(Lane::Error { name, last: None, .. }) => name.clone(),
+            Some(l) => l.result().map_or(id, |r| r.name).into(),
+            None => id.into(),
         }
+    }
+
+    fn failed_names(&self) -> Vec<String> {
+        let failed = |id: &&String| matches!(self.lanes.get(*id), Some(Lane::Error { .. }));
+        self.ids.iter().filter(failed).map(|id| self.label(id)).collect()
     }
 
     // ------------------------------------------------------------ refresh
     pub fn refresh(&mut self, user_started: bool) {
+        if self.update_all.is_some() {
+            return; // it refreshes when it has finished
+        }
         if self.refresher.busy() {
             self.refresher.start_pass(&[]); // queues one trailing pass
             self.queued_by_user |= user_started;
@@ -284,6 +430,7 @@ impl App {
         self.ids = (self.backend.ids)();
         for id in &self.ids {
             self.lanes.entry(id.clone()).or_insert(Lane::Loading);
+            self.shown.entry(id.clone()).or_insert(Lane::Loading);
         }
         self.user_started = user_started;
         self.pending_before = self.pending_counts().0;
@@ -299,11 +446,13 @@ impl App {
             if let Some(Lane::Error { retrying, .. }) = self.lanes.get_mut(id) {
                 *retrying = true;
             }
+            self.paint(id);
         }
     }
 
     fn set_lane(&mut self, id: String, lane: Lane) {
         let prev = self.lanes.get(&id);
+        let first = matches!(prev, None | Some(Lane::Loading));
         let retried = matches!(prev, Some(Lane::Error { retrying: true, .. }));
         let same = matches!((prev, &lane), (Some(Lane::Error { message: a, .. }), Lane::Error { message: b, .. }) if a == b);
         let lane = lane.inherit_last(prev);
@@ -317,7 +466,43 @@ impl App {
             Lane::Absent if retried => self.say(format!("{name}: not found on this PC any more.")),
             _ => {}
         }
-        self.lanes.insert(id, lane);
+        // A refresh result waits while the user is in the list; an answer to the
+        // user's own retry, or the first one, does not.
+        let hold = !retried && !first && !self.hold().is_zero();
+        let mut lane = lane;
+        if let Some(r) = lane.result_mut() {
+            r.games.sort_by(|a, b| view::compare_games(a, b, self.prefs.sort));
+        }
+        if matches!(lane, Lane::Ok { .. }) {
+            self.fresh_reads.insert(id.clone());
+        }
+        self.lanes.insert(id.clone(), lane);
+        if hold {
+            self.unpainted.insert(id);
+        } else {
+            self.paint(&id);
+        }
+    }
+
+    /// How long lanes and rows must still stay where they are.
+    fn hold(&self) -> Duration {
+        let left = |t: Option<Instant>, d: Duration| t.map_or(Duration::ZERO, |t| d.saturating_sub(t.elapsed()));
+        left(self.list_input_at, INPUT_HOLD).max(left(self.list_pointer_at, POINTER_HOLD))
+    }
+
+    fn paint(&mut self, id: &str) {
+        self.unpainted.remove(id);
+        if let Some(l) = self.lanes.get(id) {
+            self.shown.insert(id.to_string(), l.clone());
+        }
+    }
+
+    fn sort_games(&mut self) {
+        for l in self.lanes.values_mut().chain(self.shown.values_mut()) {
+            if let Some(r) = l.result_mut() {
+                r.games.sort_by(|a, b| view::compare_games(a, b, self.prefs.sort));
+            }
+        }
     }
 
     /// Poll workers, timers and action results. Called once per frame, also while
@@ -337,6 +522,9 @@ impl App {
         }
         while let Ok(done) = self.action_rx.try_recv() {
             self.busy_actions.remove(&done.key);
+            if done.text.is_empty() {
+                continue;
+            }
             // Spoken once through the live status line, as the web app's showRowMsg → announce().
             self.say(done.text.clone());
             self.row_msgs.insert(
@@ -363,11 +551,20 @@ impl App {
                 ShellEvent::Toggle if self.window.shown && !self.window.minimized => self.window_request = Some(WindowRequest::Hide),
                 ShellEvent::Toggle => self.window_request = Some(WindowRequest::Show),
                 ShellEvent::Refresh => self.refresh(false),
+                ShellEvent::UpdateAll => {
+                    self.window_request = Some(WindowRequest::Show);
+                    self.update_all_from_tray();
+                }
                 ShellEvent::Quit => self.window_request = Some(WindowRequest::Quit),
             }
         }
         self.row_msgs.retain(|_, m| m.until > Instant::now());
+        self.said.retain(|m| m.until > Instant::now());
         self.poll_dialogs();
+        self.poll_update_all();
+        if !self.held_toasts.is_empty() && self.toasts_checked.elapsed() >= HELD_TOASTS_EVERY {
+            self.send_toasts(Vec::new());
+        }
         if self.say_filter_at.is_some_and(|t| Instant::now() >= t) {
             self.say_filter_at = None;
             self.say(logic::filter_announcement(
@@ -387,7 +584,7 @@ impl App {
             }
         }
         // Also follows Ignore and Restore, not only refreshes.
-        let pending = self.pending_counts().0;
+        let pending = self.tray_pending();
         if self.first_pass_done && self.tray_count != Some(pending) {
             self.tray_count = Some(pending);
             self.shell.set_tooltip(&tooltip(Some(pending as u32)));
@@ -470,6 +667,7 @@ impl App {
     /// One batched toast for newly found updates (main.ts `sendToasts`): not while
     /// the user is looking at the window, held back during quiet hours.
     fn send_toasts(&mut self, fresh: Vec<String>) {
+        self.toasts_checked = Instant::now();
         let w = self.window;
         if !self.settings.notify || (w.shown && !w.minimized && w.focused) {
             self.held_toasts.clear();
@@ -571,6 +769,13 @@ impl App {
         {
             d = d.min(m);
         }
+        for t in self.said.iter().map(|m| m.until).chain(self.load_deadline) {
+            d = d.min(t.saturating_duration_since(Instant::now()));
+        }
+        let hold = self.hold();
+        if !hold.is_zero() {
+            d = d.min(hold + Duration::from_millis(20));
+        }
         if self.prefs.refresh_minutes > 0 {
             if let Some(t) = self.last_pass_started {
                 d = d.min((Duration::from_secs(u64::from(self.prefs.refresh_minutes) * 60)).saturating_sub(t.elapsed()));
@@ -594,19 +799,26 @@ impl App {
         self.prefs.ignored.contains_key(key)
     }
 
-    /// (update available, updating) over visible (non-ignored) games of good
-    /// reads plus the last good list of failed lanes (review R4 L7).
+    /// Games that are not ignored, of the launchers read successfully.
+    fn visible_games(&self) -> impl Iterator<Item = &Game> {
+        self.ok_results()
+            .flat_map(|(_, r)| &r.games)
+            .filter(|g| !self.is_ignored(&view::game_key(g)))
+    }
+
+    /// (update available, updating) over `visible_games`.
     fn pending_counts(&self) -> (usize, usize) {
-        let mut statuses = Vec::new();
-        for lane in self.lanes.values() {
-            let r = match lane {
-                Lane::Ok { result, .. } => result,
-                Lane::Error { last: Some(l), .. } => &l.result,
-                _ => continue,
-            };
-            statuses.extend(r.games.iter().filter(|g| !self.is_ignored(&view::game_key(g))).map(|g| g.status));
-        }
-        count_pending(statuses)
+        count_pending(self.visible_games().map(|g| g.status))
+    }
+
+    /// The tray also counts the last good list of launchers whose check failed (review R4 L7).
+    fn tray_pending(&self) -> usize {
+        self.lanes
+            .values()
+            .filter_map(Lane::result)
+            .flat_map(|r| &r.games)
+            .filter(|g| g.status == UpdateStatus::UpdateAvailable && !self.is_ignored(&view::game_key(g)))
+            .count()
     }
 
     fn finish_pass(&mut self, full_pass: bool) {
@@ -644,10 +856,7 @@ impl App {
         }
         let changed = self.show_changes(now);
         let (available, updating) = self.pending_counts();
-        let games = self
-            .ok_results()
-            .map(|(_, r)| r.games.iter().filter(|g| !self.is_ignored(&view::game_key(g))).count())
-            .sum::<usize>();
+        let games = self.visible_games().count();
         let label = pending_label(available, updating);
         if self.user_started {
             self.say(format!(
@@ -677,6 +886,10 @@ impl App {
         let keys: Vec<String> = self.prefs.ignored.keys().cloned().collect();
         for key in keys {
             let launcher = key.split_once(':').map_or("", |(l, _)| l).to_string();
+            // Only a new read counts: a retry of another launcher is not one (review r7 L7).
+            if !self.fresh_reads.contains(&launcher) {
+                continue;
+            }
             let Some(Lane::Ok { result, .. }) = self.lanes.get(&launcher) else {
                 continue;
             };
@@ -709,6 +922,7 @@ impl App {
                 }
             }
         }
+        self.fresh_reads.clear();
         if changed {
             self.save_prefs();
         }
@@ -763,47 +977,41 @@ impl App {
     }
 
     // ------------------------------------------------------------ actions
-    fn run_action(&mut self, game: &Game, launcher_name: &str, update: bool) {
+    fn run_action(&mut self, game: &Game, launcher_name: &str, ask: Ask) {
         let key = view::game_key(game);
         if !self.busy_actions.insert(key.clone()) {
             return;
         }
         let (tx, action, wake) = (self.action_tx.clone(), self.backend.action.clone(), self.wake.clone());
-        let (launcher, id, name, ok_text) = (
+        let (launcher, id, ok_text) = (
             game.launcher.to_string(),
             game.id.clone(),
-            game.name.clone(),
             view::update_sent_text(game, launcher_name),
         );
-        // The action runs on its own thread; a call that never returns (an
-        // unanswered UAC prompt) is reported after ACTION_TIMEOUT by a watchdog.
-        let (done_tx, done_rx) = channel::<Result<(), String>>();
-        std::thread::spawn(move || {
-            let _ = done_tx.send(action(&launcher, &id, update));
-        });
-        std::thread::spawn(move || {
-            let (text, is_error, refresh_later) = match done_rx.recv_timeout(ACTION_TIMEOUT) {
-                Ok(Ok(())) if update => (ok_text, false, true),
-                Ok(Ok(())) => (format!("Asked the launcher to start \"{name}\"."), false, false),
-                Ok(Err(e)) => (format!("{} failed: {e}", if update { "Update" } else { "Launch" }), true, false),
-                Err(_) => (
-                    format!(
-                        "{} failed: no answer after {} s (the launcher may still act on it)",
-                        if update { "Update" } else { "Launch" },
-                        ACTION_TIMEOUT.as_secs()
-                    ),
-                    true,
-                    false,
-                ),
-            };
-            let _ = tx.send(ActionDone {
-                key,
-                text,
-                is_error,
-                refresh_later,
-            });
+        let failed = match ask {
+            Ask::Update => "Update",
+            Ask::Launch => "Launch",
+            Ask::Open => "Open",
+        };
+        let done = move |key, r: Result<(), String>| ActionDone {
+            key,
+            is_error: r.is_err(),
+            refresh_later: ask == Ask::Update && r.is_ok(),
+            text: match r {
+                Ok(()) if ask == Ask::Update => ok_text.clone(),
+                Ok(()) => String::new(),
+                Err(e) => format!("{failed} failed: {e}"),
+            },
+        };
+        let (worker, worker_key) = (done.clone(), key.clone());
+        let started = spawn(move || {
+            let r = act(&action, &launcher, &id, ask != Ask::Launch);
+            let _ = tx.send(worker(worker_key, r));
             wake();
         });
+        if let Err(e) = started {
+            let _ = self.action_tx.send(done(key, Err(e)));
+        }
     }
 
     // ------------------------------------------------------------ UI
@@ -832,57 +1040,143 @@ impl App {
             (i + dir).clamp(0, TEXT_STEPS.len() as i32 - 1)
         };
         self.prefs.text_pct = TEXT_STEPS[next as usize];
+        self.say(format!("Text size {}%", self.prefs.text_pct));
         self.save_prefs();
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
         let typing = ctx.text_edit_focused();
-        let (refresh, find, bigger, smaller, reset) = ctx.input_mut(|i| {
+        let modal = self.dialog.is_some();
+        let popup = egui::Popup::is_any_open(ctx);
+        let (refresh, find, zoom, reset, escape) = ctx.input_mut(|i| {
+            // A held key acts once: egui takes every repeat for a new press, and
+            // focus may be on another button (Launch, Continue) by then.
+            i.events.retain(|e| {
+                let egui::Event::Key {
+                    key,
+                    repeat: true,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = e
+                else {
+                    return true;
+                };
+                match key {
+                    Key::F5 => false,
+                    Key::R => !modifiers.command,
+                    Key::Enter | Key::Space => typing,
+                    _ => true,
+                }
+            });
+            let wheel: f32 = i
+                .events
+                .iter()
+                .map(|e| match e {
+                    egui::Event::MouseWheel { delta, modifiers, .. } if modifiers.command => delta.y,
+                    _ => 0.0,
+                })
+                .sum();
+            let bigger = i.consume_key(Modifiers::COMMAND, Key::Equals) || i.consume_key(Modifiers::COMMAND, Key::Plus) || wheel > 0.0;
+            let smaller = i.consume_key(Modifiers::COMMAND, Key::Minus) || wheel < 0.0;
             (
                 i.consume_key(Modifiers::NONE, Key::F5) || i.consume_key(Modifiers::COMMAND, Key::R),
                 i.consume_key(Modifiers::COMMAND, Key::F),
-                i.consume_key(Modifiers::COMMAND, Key::Equals) || i.consume_key(Modifiers::COMMAND, Key::Plus),
-                i.consume_key(Modifiers::COMMAND, Key::Minus),
+                i32::from(bigger) - i32::from(smaller),
                 i.consume_key(Modifiers::COMMAND, Key::Num0),
+                !modal && !popup && i.consume_key(Modifiers::NONE, Key::Escape),
             )
         });
+        if zoom != 0 || reset {
+            self.step_text(if reset { 0 } else { zoom });
+        }
+        if modal {
+            return;
+        }
         if refresh {
             self.refresh(true);
         }
         if find {
             self.focus_search = true;
         }
-        if bigger || smaller || reset {
-            self.step_text(if reset {
-                0
-            } else if bigger {
-                1
-            } else {
-                -1
+        if escape && !self.query.is_empty() {
+            self.query.clear();
+            self.say_filter_at = Some(Instant::now() + FILTER_SAY_DELAY);
+            // Escape also took the focus out of the box.
+            self.focus_search |= self.search_focused;
+        }
+        if typing || popup {
+            return;
+        }
+        let focused = ctx.memory(|m| m.focused());
+        let at = focused.and_then(|f| self.stops.at.get(&f).copied());
+        if let (Some(f), Some(_)) = (focused, at) {
+            // Else egui moves focus to the widget above or below, a button too.
+            ctx.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    f,
+                    egui::EventFilter {
+                        vertical_arrows: true,
+                        ..Default::default()
+                    },
+                )
             });
         }
-        if typing || self.settings_open {
-            return;
-        }
-        // j/k move between lane headers and rows, only with focus in the list or
-        // on nothing (WCAG 2.1.4, main.ts listKeyApplies); egui's own focus
-        // navigation handles the arrow keys (PORT: spatial, so arrows also stop
-        // on buttons, unlike the web list which only stopped on rows/headers).
-        let focused = ctx.memory(|m| m.focused());
-        let cur = focused.and_then(|f| self.list_ids.get(&f).copied());
-        if focused.is_some() && cur.is_none() {
-            return;
-        }
-        let (down, up) = ctx.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::J), i.consume_key(Modifiers::NONE, Key::K)));
-        if (down || up) && !self.stops.is_empty() {
-            let next = match cur {
+        let applies = |letter| logic::list_key_applies(letter, at.is_some(), focused.is_none(), self.prefs.single_keys);
+        let (letters, arrows) = (applies(true), applies(false));
+        let (down, up) = ctx.input_mut(|i| {
+            let mut key =
+                |letter, arrow| (letters && i.consume_key(Modifiers::NONE, letter)) || (arrows && i.consume_key(Modifiers::NONE, arrow));
+            (key(Key::J, Key::ArrowDown), key(Key::K, Key::ArrowUp))
+        });
+        let last = self.stops.order.len().saturating_sub(1);
+        if (down || up) && !self.stops.order.is_empty() {
+            let next = match at.flatten() {
                 None if down => 0,
-                None => self.stops.len() - 1,
-                Some(i) if down => (i + 1).min(self.stops.len() - 1),
+                None => last,
+                Some(i) if down => (i + 1).min(last),
                 Some(i) => i.saturating_sub(1),
             };
-            let id = self.stops[next];
+            let id = self.stops.order[next];
             ctx.memory_mut(|m| m.request_focus(id));
+        }
+    }
+
+    /// Notes input in the list (see `hold`).
+    fn watch_list_input(&mut self, ctx: &egui::Context) {
+        let in_list = ctx.memory(|m| m.focused()).is_some_and(|f| self.stops.at.contains_key(&f));
+        let (over, moved, pressed, key) = ctx.input(|i| {
+            let key = i
+                .events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. } if *key != Key::F5 && !modifiers.command));
+            (
+                i.pointer.hover_pos().is_some_and(|p| self.list_rect.contains(p)),
+                i.pointer.delta() != egui::Vec2::ZERO,
+                i.pointer.any_pressed(),
+                key,
+            )
+        });
+        let over = over && self.dialog.is_none();
+        if (over && pressed) || (in_list && key) {
+            self.list_input_at = Some(Instant::now());
+        }
+        if !over {
+            self.list_pointer_at = None;
+        } else if moved || self.list_pointer_at.is_none() {
+            self.list_pointer_at = Some(Instant::now());
+        }
+    }
+
+    /// Scrolls to the focused widget when focus has just moved into this scroll area.
+    fn follow_focus(&mut self, ui: &mut egui::Ui, inside: impl Fn(&Self, Id) -> bool) {
+        let focused = ui.memory(|m| m.focused());
+        if focused == self.last_focus {
+            return;
+        }
+        self.last_focus = focused;
+        if let Some(r) = focused.filter(|f| inside(self, *f)).and_then(|f| ui.ctx().read_response(f)) {
+            ui.scroll_to_rect(r.rect, None);
         }
     }
 
@@ -890,32 +1184,56 @@ impl App {
         let t0 = Instant::now();
         let ctx = ui.ctx().clone();
         self.apply_look(&ctx);
+        self.watch_list_input(&ctx);
         self.handle_keys(&ctx);
+        self.icons.poll(&ctx);
+        if self.hold().is_zero() {
+            for id in std::mem::take(&mut self.unpainted) {
+                self.paint(&id);
+            }
+            self.shown_order = order_lanes(&self.ids, |id| self.lane_rank(id), &self.prefs.lane_order, self.prefs.urgent_first);
+        }
+        self.focus_now = self.focus_next.take();
+        // For one more frame egui drops focus from everything outside the closed dialog.
+        if self.focus_back.is_some() && self.dialog.is_none() {
+            if ctx.memory(|m| m.top_modal_layer().is_none()) {
+                ctx.memory_mut(|m| m.request_focus(self.focus_back.take().unwrap()));
+            } else {
+                ctx.request_repaint();
+            }
+        }
+        let modal = self.dialog.is_some();
+        if modal {
+            // egui keeps pointer and keyboard inside the dialog; this also takes
+            // everything behind it away from screen readers (an inert background).
+            ctx.accesskit_node_builder(ui.unique_id(), |n| n.set_hidden());
+        }
         let compact = self.prefs.compact;
         if compact {
             ui.spacing_mut().item_spacing.y = 1.0;
         }
 
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
-        if self.settings_open {
-            egui::Panel::right("settings").resizable(true).default_size(320.0).show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.settings_ui(ui));
-            });
-        }
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         let mut rows = 0;
-        let mut stops = Vec::new();
-        let mut list_ids = HashMap::new();
-        egui::CentralPanel::default().show(ui, |ui| {
-            if compact {
-                ui.spacing_mut().item_spacing.y = 1.0;
-            }
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                rows = self.list_ui(ui, &mut stops, &mut list_ids);
-            });
-        });
-        self.stops = stops;
-        self.list_ids = list_ids;
+        self.list_rect = egui::CentralPanel::default()
+            .show(ui, |ui| {
+                if compact {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                }
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    rows = self.list_ui(ui);
+                    if !modal {
+                        self.follow_focus(ui, |a, id| a.stops.at.contains_key(&id));
+                    }
+                });
+            })
+            .response
+            .rect;
         self.dialogs_ui(&ctx);
+        if self.focus_next.is_some() {
+            ctx.request_repaint();
+        }
 
         let m = &mut self.metrics;
         m.frames += 1;
@@ -930,60 +1248,48 @@ impl App {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             ui.heading("LaunchPilot");
-            let busy = self.refresher.running();
-            let label = if busy { "Refreshing…" } else { "Refresh" };
-            let r = ui
-                .add_enabled(!busy, egui::Button::new(label))
-                .on_hover_text("Re-read every launcher (F5 or Ctrl+R)");
-            if r.clicked() {
+            ui.weak(concat!("v", env!("CARGO_PKG_VERSION"), " (native preview)"));
+            self.stats_ui(ui);
+            // Every optional widget uses up one automatic id when absent, so the
+            // ids (and the focus) of the others do not move.
+            let updatable = self.updatable().count();
+            if updatable > 0 || self.update_all.is_some() {
+                let (text, name) = match &self.update_all {
+                    Some(u) => (u.progress(), u.progress()),
+                    None => (
+                        format!("Update all ({updatable})"),
+                        format!("Update all, {}", plural(updatable, "game")),
+                    ),
+                };
+                let idle = self.update_all.is_none();
+                let b = ui.add_enabled(idle, egui::Button::new(text));
+                b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, idle, &name));
+                self.update_all_btn = Some(b.id);
+                if b.clicked() {
+                    self.confirm_update_all("");
+                }
+            } else {
+                ui.skip_ahead_auto_ids(1);
+                // Focus must not disappear with the button.
+                if let (Some(gone), Some(refresh)) = (self.update_all_btn.take(), self.refresh_btn) {
+                    ui.memory_mut(|m| {
+                        if m.focused() == Some(gone) {
+                            m.request_focus(refresh);
+                        }
+                    });
+                }
+            }
+            // Always enabled: a press during a check queues one more.
+            let refresh = ui.button("Refresh").on_hover_text("Re-read every launcher (F5 or Ctrl+R)");
+            self.refresh_btn = Some(refresh.id);
+            if refresh.clicked() {
                 self.refresh(true);
             }
-            if ui
-                .button("Copy report")
-                .on_hover_text("Copy a Markdown table of every game to the clipboard")
-                .clicked()
-            {
-                let lanes: Vec<(String, Vec<Game>)> = self.ok_results().map(|(_, r)| (r.name.to_string(), r.games.clone())).collect();
-                let failed: Vec<String> = self
-                    .ids
-                    .iter()
-                    .filter(|id| matches!(self.lanes.get(*id), Some(Lane::Error { .. })))
-                    .map(|id| self.label(id))
-                    .collect();
-                let report = view::build_report(
-                    &lanes,
-                    &failed,
-                    |g| self.is_ignored(&view::game_key(g)),
-                    self.prefs.sort,
-                    &view::format_time_ms(now_ms(), now_ms()),
-                );
-                ui.ctx().copy_text(report);
-                self.say("Report copied to the clipboard.");
-            }
-            self.tools_menu(ui);
-            let settings = ui.selectable_label(self.settings_open, "Settings");
+            let settings = ui.button("Settings");
+            self.settings_btn = Some(settings.id);
             if settings.clicked() {
-                self.settings_open = !self.settings_open;
-                self.autostart = self.shell.autostart();
-                self.quiet_edit = [self.prefs.quiet_from.clone(), self.prefs.quiet_to.clone()];
-            }
-            let (available, updating) = self.pending_counts();
-            let games: usize = self.ok_results().map(|(_, r)| r.games.len()).sum();
-            let label = pending_label(available, updating);
-            ui.label(format!(
-                "{} · {}",
-                plural(games, "game"),
-                if label.is_empty() { "no updates".to_string() } else { label }
-            ));
-            let checked = if busy {
-                format!("Checking launchers {}/{}…", self.refresher.settled, self.refresher.total)
-            } else {
-                self.last_checked
-                    .map(|t| format!("Last checked {}", view::rel_time(t, now_ms())))
-                    .unwrap_or_default()
-            };
-            if !checked.is_empty() {
-                ui.weak(checked);
+                self.return_to = Some(settings.id);
+                self.open_settings("first");
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -994,12 +1300,18 @@ impl App {
             );
             search.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::SearchInput, true, "Search games"));
             let mut filter_changed = search.changed();
+            self.search_focused = search.has_focus();
             if std::mem::take(&mut self.focus_search) {
                 search.request_focus();
+                use egui::text::{CCursor, CCursorRange};
+                let mut state = egui::text_edit::TextEditState::load(ui.ctx(), search.id).unwrap_or_default();
+                let all = CCursorRange::two(CCursor::new(0), CCursor::new(self.query.chars().count()));
+                state.cursor.set_char_range(Some(all));
+                state.store(ui.ctx(), search.id);
             }
             for (f, name) in StatusFilter::ALL {
-                let r = ui.selectable_label(self.filter == f, name);
                 let on = self.filter == f;
+                let r = ui.selectable_label(on, name);
                 r.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::Button, true, on, format!("Show {name}")));
                 if r.clicked() {
                     self.filter = f;
@@ -1019,90 +1331,261 @@ impl App {
                     }
                 });
             if before != self.prefs.sort {
+                self.sort_games();
                 self.save_prefs();
+            }
+            if ui
+                .button("Copy report")
+                .on_hover_text("Copy a text report of the list below to the clipboard")
+                .clicked()
+            {
+                self.copy_report(ui.ctx());
             }
         });
         if !self.changes_line.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 ui.label(&self.changes_line);
-                if ui.small_button("Dismiss").clicked() {
+                let b = ui.small_button("Dismiss");
+                b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, "Dismiss the list of changes"));
+                if b.clicked() {
                     self.changes_line.clear();
+                    if let Some(id) = self.refresh_btn {
+                        ui.memory_mut(|m| m.request_focus(id));
+                    }
                 }
             });
         }
-        // Polite live region. That accesskit_windows raises UIA LiveRegionChanged
-        // for it is from its source, not observed with a screen reader.
-        let status = ui.label(if self.status_line.is_empty() { " " } else { &self.status_line });
-        ui.ctx()
-            .accesskit_node_builder(status.id, |n| n.set_live(egui::accesskit::Live::Polite));
         ui.add_space(2.0);
+    }
+
+    /// "12 games · 3 updates · 1 ignored"; only the pending part is coloured.
+    fn stats_ui(&self, ui: &mut egui::Ui) {
+        let games = self.visible_games().count();
+        let ignored = self.ok_results().map(|(_, r)| r.games.len()).sum::<usize>() - games;
+        let (available, updating) = self.pending_counts();
+        let pending = pending_label(available, updating);
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let mut job = egui::text::LayoutJob::default();
+        let mut add = |text: &str, color| job.append(text, 0.0, egui::TextFormat::simple(font.clone(), color));
+        let plain = ui.visuals().text_color();
+        add(&format!("{} · ", plural(games, "game")), plain);
+        let amber = if available > 0 {
+            pending_text(ui.visuals().dark_mode)
+        } else {
+            plain
+        };
+        add(if pending.is_empty() { "no updates" } else { &pending }, amber);
+        if ignored > 0 {
+            add(&format!(" · {ignored} ignored"), plain);
+        }
+        ui.label(job);
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        if self.dialog.is_none() {
+            self.said_ui(ui);
+        }
+        ui.horizontal_wrapped(|ui| {
+            if self.refresher.running() {
+                ui.weak(format!("Checking launchers {}/{}…", self.refresher.settled, self.refresher.total));
+            } else if let Some(t) = self.last_checked {
+                let failed = self.failed_names();
+                let failed = if failed.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · check failed: {}", failed.join(", "))
+                };
+                let exact = view::format_date_time(t / 1000).unwrap_or_default();
+                ui.weak(format!("Last checked {}{failed}", view::rel_time(t, now_ms())))
+                    .on_hover_text(format!("Last check finished {exact}"));
+            }
+            let letters = if self.prefs.single_keys { "J/K or " } else { "" };
+            ui.weak(format!(
+                "{letters}Up/Down move · Enter open · Ctrl+F filter · F5 refresh · Ctrl+/- text size"
+            ));
+        });
+    }
+
+    fn copy_report(&mut self, ctx: &egui::Context) {
+        let lanes: Vec<(String, Vec<Game>)> = self.ok_results().map(|(id, r)| (self.label(id), r.games.clone())).collect();
+        if lanes.iter().all(|(_, g)| g.is_empty()) {
+            self.say("Nothing to copy yet.");
+            return;
+        }
+        let report = view::build_report(
+            &lanes,
+            &self.failed_names(),
+            |g| self.is_ignored(&view::game_key(g)),
+            self.prefs.sort,
+            &view::format_date_time(now_ms() / 1000).unwrap_or_default(),
+        );
+        // PORT: egui does not say whether the clipboard took the text.
+        ctx.copy_text(report);
+        self.say("Library report copied to the clipboard.");
     }
 
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         let mut dirty = false;
-        ui.heading("Settings");
-        ui.label("Theme");
-        ui.horizontal(|ui| {
-            for (t, name) in [(Theme::System, "System"), (Theme::Dark, "Dark"), (Theme::Light, "Light")] {
-                dirty |= ui.radio_value(&mut self.prefs.theme, t, name).changed();
-            }
-        });
-        egui::ComboBox::from_label("Refresh automatically")
+        let refresh = egui::ComboBox::from_label("Auto-refresh every")
             .selected_text(refresh_label(self.prefs.refresh_minutes))
             .show_ui(ui, |ui| {
                 for m in REFRESH_CHOICES {
                     dirty |= ui.selectable_value(&mut self.prefs.refresh_minutes, m, refresh_label(m)).changed();
                 }
             });
-        ui.label("Text size (Ctrl+plus / Ctrl+minus / Ctrl+0)");
+        self.dialog_wants_focus(&refresh.response, "first");
         ui.horizontal_wrapped(|ui| {
+            ui.label("Theme");
+            for (t, name) in [(Theme::System, "System"), (Theme::Dark, "Dark"), (Theme::Light, "Light")] {
+                dirty |= ui.radio_value(&mut self.prefs.theme, t, name).changed();
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Text size");
             for s in TEXT_STEPS {
                 dirty |= ui.selectable_value(&mut self.prefs.text_pct, s, format!("{s} %")).changed();
             }
         });
         dirty |= ui.checkbox(&mut self.prefs.compact, "Compact rows").changed();
+
+        section(ui, "Launcher order");
         dirty |= ui
-            .checkbox(&mut self.prefs.urgent_first, "Launchers with updates or failed checks first")
+            .checkbox(
+                &mut self.prefs.urgent_first,
+                "Keep launchers with updates, then failed checks, at the top",
+            )
             .changed();
-        ui.separator();
+        dirty |= self.order_ui(ui);
+
+        section(ui, "Background");
+        ui.weak("All off by default. These options send nothing anywhere: notifications are local Windows toasts and these choices are stored on this PC only.");
         dirty |= self.background_ui(ui);
-        ui.separator();
-        ui.label("Ignored updates");
-        ui.weak("An ignore covers the update that was pending when you clicked it. It ends once the game is seen up to date, updating or on a new build.");
+
+        section(ui, "Ignored updates");
+        ui.weak("An ignore covers the update that was pending when you clicked it. It ends by itself when LaunchPilot next sees the game up to date, updating or on a different installed build, or when two checks in a row no longer list the game, so a later update shows up again.");
         if self.prefs.ignored.is_empty() {
-            ui.weak("None.");
+            ui.weak("Nothing ignored.");
         }
         let mut restore = None;
+        let mut buttons = Vec::new();
         for (key, e) in &self.prefs.ignored {
-            ui.horizontal(|ui| {
+            ui.scope_builder(line(ui, Id::unique(("restore", key))), |ui| {
                 ui.label(&e.label);
                 let r = ui.small_button("Restore");
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, format!("Stop ignoring {}", e.label)));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, format!("Restore {}", e.label)));
+                buttons.push(r.id);
                 if r.clicked() {
-                    restore = Some(key.clone());
+                    restore = Some((key.clone(), buttons.len() - 1));
                 }
             });
         }
-        if let Some(k) = restore {
+        if let Some((k, i)) = restore {
             self.prefs.ignored.remove(&k);
             dirty = true;
+            // The next Restore button, else the one before, else Close.
+            match buttons.get(i + 1).or(i.checked_sub(1).and_then(|i| buttons.get(i))) {
+                Some(id) => ui.memory_mut(|m| m.request_focus(*id)),
+                None => self.dialog_focus = Some("close"),
+            }
         }
-        ui.separator();
-        if ui.button("Close settings").clicked() {
-            self.settings_open = false;
+
+        section(ui, "Library");
+        ui.weak("Built from the last check; nothing is sent anywhere. The JSON holds launcher, game id, name, status and build only: no folder paths, sizes or play times.");
+        ui.horizontal_wrapped(|ui| {
+            let disk = ui.button("Disk usage…");
+            self.dialog_wants_focus(&disk, "disk");
+            if disk.clicked() {
+                self.open_disk();
+            }
+            if ui.button("Copy library as JSON").clicked() {
+                self.copy_library(ui.ctx());
+            }
+            let compare = ui.button("Compare with another PC…");
+            self.dialog_wants_focus(&compare, "compare");
+            if compare.clicked() {
+                self.open_dialog(Dialog::Compare(None), "first");
+            }
+        });
+
+        section(ui, "Leftover folders");
+        ui.weak("Lists folders in your Steam libraries that no installed game points to, with their size. It only lists them: LaunchPilot never deletes anything.");
+        let leftovers = ui.button("Find leftover folders…");
+        self.dialog_wants_focus(&leftovers, "leftovers");
+        if leftovers.clicked() {
+            self.open_leftovers();
+        }
+
+        section(ui, "Network and privacy");
+        ui.weak(dialogs::NETWORK_TEXT);
+
+        section(ui, "Keyboard shortcuts");
+        dirty |= ui.checkbox(&mut self.prefs.single_keys, "Single-key shortcuts").changed();
+        ui.weak("Off: J and K do nothing. The arrow keys still work once focus is in the list (Tab gets there).");
+        let list_keys = if self.prefs.single_keys {
+            "J / K or Down / Up: next / previous launcher or game, with focus in the list (J / K also when nothing has focus)"
+        } else {
+            "Down / Up: next / previous launcher or game, with focus in the list"
+        };
+        for line in [
+            "Ctrl+F: focus the filter box",
+            "F5 or Ctrl+R: refresh now",
+            "Ctrl+Plus / Ctrl+Minus / Ctrl+0: larger / smaller / normal text",
+            "Ctrl+mouse wheel: larger / smaller text",
+            list_keys,
+            "Enter: open or close a launcher; on a game, move to its buttons",
+            "Esc: close a dialog, or clear the filter",
+        ] {
+            ui.label(format!("• {line}"));
+        }
+        if ui.button("Show the introduction again").clicked() {
+            self.open_intro();
         }
         if dirty {
             self.save_prefs();
         }
     }
 
+    /// Up / Down buttons for the launcher order. True if it changed.
+    fn order_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        let saved = &self.prefs.lane_order;
+        let known = saved.iter().filter(|id| self.ids.contains(id));
+        let order: Vec<String> = known.chain(self.ids.iter().filter(|id| !saved.contains(id))).cloned().collect();
+        let mut moved = None;
+        for (i, id) in order.iter().enumerate() {
+            let name = self.label(id);
+            ui.scope_builder(line(ui, Id::unique(("order", id))), |ui| {
+                let button = |ui: &mut egui::Ui, text: &str, dir: i32, on: bool| {
+                    let b = ui.add_enabled(on, egui::Button::new(text).small());
+                    let label = format!("Move {name} {}", text.to_lowercase());
+                    b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, on, &label));
+                    (b.clicked().then_some(dir), b.id)
+                };
+                let (up, up_id) = button(ui, "Up", -1, i > 0);
+                let (down, down_id) = button(ui, "Down", 1, i + 1 < order.len());
+                ui.label(&name);
+                if let Some(dir) = up.or(down) {
+                    moved = Some((id.clone(), dir));
+                    // At an end this button is disabled now: go on with its partner.
+                    let at = i as i32 + dir;
+                    if at == 0 || at + 1 == order.len() as i32 {
+                        let partner = if dir < 0 { down_id } else { up_id };
+                        ui.memory_mut(|m| m.request_focus(partner));
+                    }
+                }
+            });
+        }
+        let Some((id, dir)) = moved else { return false };
+        self.prefs.lane_order = logic::move_lane(&order, &id, dir);
+        self.say(format!("{} moved {}", self.label(&id), if dir < 0 { "up" } else { "down" }));
+        true
+    }
+
     /// Tray, notifications, autostart and quiet hours. True if prefs changed.
     fn background_ui(&mut self, ui: &mut egui::Ui) -> bool {
         let mut dirty = false;
-        ui.label("In the background");
         let (mut tray, mut notify, mut autostart) = (self.settings.tray, self.settings.notify, self.autostart);
         if ui
-            .checkbox(&mut tray, "Show tray icon and keep running in the tray when closed")
+            .checkbox(&mut tray, "Show tray icon & keep running in tray when closed")
             .changed()
         {
             let r = self.set_tray(tray);
@@ -1152,7 +1635,7 @@ impl App {
             ui.colored_label(error_color(ui), text);
         }
         ui.weak(
-            "Notifications appear only while the window is hidden or unfocused. Quiet hours follow this PC's clock; an update found during them is notified at the first check after they end, if it is still pending. With the tray icon off, Start with Windows opens the normal window instead.",
+            "No notification is shown while the window is visible and focused. Quiet hours follow this PC's clock; an update found during them is notified when they end, if it is still pending. They can be set only while \"Notify me\" is on. With the tray icon off, Start with Windows opens the normal window instead.",
         );
         if !self.shell_error.is_empty() {
             ui.colored_label(error_color(ui), &self.shell_error);
@@ -1174,274 +1657,6 @@ impl App {
             _ => 2,
         }
     }
-
-    /// Returns the number of rows drawn.
-    fn list_ui(&mut self, ui: &mut egui::Ui, stops: &mut Vec<Id>, list_ids: &mut HashMap<Id, usize>) -> usize {
-        let shown: Vec<String> = self
-            .ids
-            .iter()
-            .filter(|id| !matches!(self.lanes.get(*id), Some(Lane::Absent) | None))
-            .cloned()
-            .collect();
-        let order = order_lanes(&shown, |id| self.lane_rank(id), &self.prefs.lane_order, self.prefs.urgent_first);
-        let filtering = self.filtering();
-        let query = self.query.trim().to_string();
-        let mut rows = 0;
-        let mut any_match = false;
-        let mut matching = 0;
-        for id in &order {
-            let lane = self.lanes.get(id).cloned().unwrap_or(Lane::Loading);
-            let (result, stale): (Option<ProviderResult>, Option<(String, LastGood)>) = match &lane {
-                Lane::Ok { result, .. } => (Some(result.clone()), None),
-                Lane::Error {
-                    message, last: Some(l), ..
-                } => (Some(l.result.clone()), Some((message.clone(), l.clone()))),
-                _ => (None, None),
-            };
-            let name = self.label(id);
-            let mut games: Vec<Game> = result.as_ref().map(|r| r.games.clone()).unwrap_or_default();
-            games.sort_by(|a, b| view::compare_games(a, b, self.prefs.sort));
-            let visible: Vec<&Game> = games
-                .iter()
-                .filter(|g| view::matches(g, &name, self.is_ignored(&view::game_key(g)), &query, self.filter))
-                .collect();
-            if filtering && visible.is_empty() {
-                continue;
-            }
-            any_match = true;
-            matching += visible.len();
-            let (available, updating) = count_pending(games.iter().filter(|g| !self.is_ignored(&view::game_key(g))).map(|g| g.status));
-            let mut header = name.clone();
-            match &lane {
-                Lane::Loading => header.push_str(" · checking…"),
-                Lane::Ok { checked_at, .. } => {
-                    let p = pending_label(available, updating);
-                    header.push_str(&format!(
-                        " · {} · data from {}",
-                        if p.is_empty() { plural(games.len(), "game") } else { p },
-                        view::format_time_ms(*checked_at, now_ms())
-                    ));
-                }
-                Lane::Error { failed_at, last, .. } => {
-                    header.push_str(&format!(" · check failed {}", view::format_time_ms(*failed_at, now_ms())));
-                    if let Some(l) = last {
-                        header.push_str(&format!(" · data from {}", view::format_time_ms(l.checked_at, now_ms())));
-                    }
-                }
-                Lane::Absent => {}
-            }
-            let default_open = stale.is_some() || available + updating > 0 || matches!(lane, Lane::Error { .. });
-            // Forced every frame: egui's own default_open is read only once, while the
-            // lane is still Loading, so it would keep a lane with updates closed. The
-            // default is fixed at the first real answer, so ignoring the last update
-            // does not snap the lane shut under the user's pointer. PORT: the web app
-            // recomputes this default on every render (main.ts renderLane).
-            if !matches!(lane, Lane::Loading) {
-                self.open_state.entry(id.clone()).or_insert(default_open);
-            }
-            let open = filtering || self.open_state.get(id).copied().unwrap_or(default_open);
-            let hdr = egui::CollapsingHeader::new(RichText::new(header).strong())
-                .id_salt(("lane", id.as_str()))
-                .open(Some(open));
-            // The header goes before its rows in the j/k order; its id is known after show().
-            let at = stops.len();
-            stops.push(Id::NULL);
-            let resp = hdr.show(ui, |ui| {
-                let mut n = 0;
-                match &lane {
-                    Lane::Loading => {
-                        ui.weak("Checking…");
-                    }
-                    Lane::Error { message, retrying, last: None, .. } => {
-                        ui.colored_label(error_color(ui), format!("Check failed: {message}"));
-                        let b = retry_button(ui, *retrying, id, &name);
-                        list_ids.insert(b.id, at);
-                        if b.clicked() {
-                            self.retry(id);
-                        }
-                    }
-                    _ => {}
-                }
-                if let Some((message, _)) = &stale {
-                    let retrying = matches!(lane, Lane::Error { retrying: true, .. });
-                    ui.colored_label(
-                        error_color(ui),
-                        format!("Check failed: {message}. Showing the list from the last check that worked; statuses may be out of date and are left out of Update and Ignore."),
-                    );
-                    let b = retry_button(ui, retrying, id, &name);
-                    list_ids.insert(b.id, at);
-                    if b.clicked() {
-                        self.retry(id);
-                    }
-                }
-                if let Some(r) = &result {
-                    if r.games.is_empty() {
-                        ui.weak(if view::DETECT_ONLY.contains(&r.id) { "Launcher detected. LaunchPilot cannot list its games." } else { "No games installed." });
-                    }
-                    for g in &visible {
-                        let ignored = self.is_ignored(&view::game_key(g));
-                        self.row_ui(ui, g, r, &name, ignored, stale.is_some(), stops, list_ids);
-                        n += 1;
-                    }
-                }
-                n
-            });
-            stops[at] = resp.header_response.id;
-            list_ids.insert(resp.header_response.id, at);
-            rows += resp.body_returned.unwrap_or(0);
-            if !filtering && resp.header_response.clicked() {
-                self.open_state.insert(id.clone(), resp.openness < 0.5);
-            }
-        }
-        let mut empty_text = String::new();
-        if filtering && !any_match {
-            empty_text = if query.is_empty() {
-                "No games with this status.".to_string()
-            } else {
-                format!("No games match \"{query}\".")
-            };
-            ui.label(&empty_text);
-        } else if self.first_pass_done && shown.is_empty() {
-            ui.label(format!(
-                "No supported launcher was found on this PC. LaunchPilot looked for: {}.",
-                self.ids.join(", ")
-            ));
-            if ui.button("Look again").clicked() {
-                self.refresh(true);
-            }
-        }
-        self.filter_result = (matching, empty_text);
-        rows
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn row_ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        g: &Game,
-        r: &ProviderResult,
-        launcher_name: &str,
-        ignored: bool,
-        stale: bool,
-        stops: &mut Vec<Id>,
-        list_ids: &mut HashMap<Id, usize>,
-    ) {
-        let key = view::game_key(g);
-        let at = stops.len();
-        let mut buttons: Vec<Id> = Vec::new();
-        // egui keeps focus by widget id, and automatic ids are positional. Without
-        // fixed ids, a refresh that adds or removes a row or a button would leave
-        // focus on another game's Update or Launch (review r7 M2). So each row has
-        // its own explicit id (`push_id` is not enough: it still mixes in the
-        // position), and every optional widget below uses up one id when absent.
-        let row_scope = egui::UiBuilder::new()
-            .scope_id(Id::unique(("row", &key)))
-            .layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true));
-        ui.scope_builder(row_scope, |ui| {
-            status_chip(ui, g);
-            // The row's focus stop (j/k); its accessible name summarises the row.
-            let row = ui.add(egui::Button::selectable(false, RichText::new(&g.name).strong()).frame(false));
-            let summary = format!("{}, {}, {}", g.name, status_label(g.status), launcher_name);
-            row.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::ListItem, true, &summary));
-            if row.gained_focus() {
-                row.scroll_to_me(None);
-            }
-            stops.push(row.id);
-            // `extend`: a label that breaks across lines would use more than one id.
-            if ignored {
-                ui.add(egui::Label::new(RichText::new("Ignored").weak()).extend()).on_hover_text("Left out of the counts and notifications");
-            } else {
-                ui.skip_ahead_auto_ids(1);
-            }
-            if let Some(s) = view::size_text(g) {
-                ui.add(egui::Label::new(RichText::new(s).weak()).extend());
-            } else {
-                ui.skip_ahead_auto_ids(1);
-            }
-            let busy = self.busy_actions.contains(&key);
-            if !ignored && !stale && g.status == UpdateStatus::UpdateAvailable && r.can_update {
-                let request = view::update_is_request(g.launcher);
-                let b = ui.add_enabled(!busy, egui::Button::new(if request { "Update" } else { "Open launcher" }));
-                let aria = if request { format!("Update {}: asks {launcher_name} to verify it", g.name) } else { format!("Open {launcher_name} to update {}", g.name) };
-                b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, !busy, &aria));
-                buttons.push(b.id);
-                if b.clicked() {
-                    self.run_action(g, launcher_name, true);
-                }
-            } else {
-                ui.skip_ahead_auto_ids(1);
-            }
-            if !ignored && !stale && g.status == UpdateStatus::UpdateAvailable {
-                let b = ui.button("Ignore").on_hover_text("Leave this update out of the counts and notifications. It ends when the game is next seen up to date or on a new build.");
-                b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, format!("Ignore this update of {}", g.name)));
-                buttons.push(b.id);
-                if b.clicked() {
-                    self.prefs.ignored.insert(key.clone(), IgnoredEntry { label: format!("{} ({launcher_name})", g.name), build: g.installed_build.clone() });
-                    self.say(format!("Ignoring this update of \"{}\". Restore it in the lane or in Settings.", g.name));
-                    self.save_prefs();
-                }
-            } else {
-                ui.skip_ahead_auto_ids(1);
-            }
-            if ignored {
-                let b = ui.button("Restore");
-                b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, format!("Stop ignoring {}", g.name)));
-                buttons.push(b.id);
-                if b.clicked() {
-                    self.prefs.ignored.remove(&key);
-                    self.save_prefs();
-                }
-            } else {
-                ui.skip_ahead_auto_ids(1);
-            }
-            if r.can_launch {
-                let b = ui.add_enabled(!busy, egui::Button::new("Launch"));
-                b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, !busy, format!("Launch {}", g.name)));
-                buttons.push(b.id);
-                if b.clicked() {
-                    self.run_action(g, launcher_name, false);
-                }
-            }
-            // Enter on the row moves to its first button (web handleListKeys).
-            if row.clicked() {
-                if let Some(&b) = buttons.first() {
-                    ui.ctx().memory_mut(|m| m.request_focus(b));
-                }
-            }
-            list_ids.extend(buttons.iter().chain([&row.id]).map(|id| (*id, at)));
-        });
-        let parts = view::sub_line(g, r.can_update, now_ms() / 1000);
-        if !parts.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(24.0);
-                for (i, p) in parts.iter().enumerate() {
-                    if i > 0 {
-                        ui.weak("·");
-                    }
-                    let l = ui.weak(&p.text);
-                    if let Some(t) = p.tip {
-                        l.on_hover_text(t);
-                    }
-                }
-            });
-        }
-        if let Some(why) = view::reason_line(g) {
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(24.0);
-                ui.weak(why);
-            });
-        }
-        if let Some(m) = self.row_msgs.get(&key) {
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(24.0);
-                if m.is_error {
-                    ui.colored_label(error_color(ui), &m.text);
-                } else {
-                    ui.label(&m.text);
-                }
-            });
-        }
-    }
 }
 
 fn refresh_label(m: u32) -> String {
@@ -1449,6 +1664,58 @@ fn refresh_label(m: u32) -> String {
         "Off".into()
     } else {
         format!("{m} minutes")
+    }
+}
+
+/// Like `ui.horizontal_wrapped`, with a fixed id. Without the height egui would
+/// centre the widgets in all the space that is left.
+fn line(ui: &egui::Ui, id: Id) -> egui::UiBuilder {
+    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    egui::UiBuilder::new()
+        .scope_id(id)
+        .max_rect(egui::Rect::from_min_size(ui.available_rect_before_wrap().min, size))
+        .layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true))
+}
+
+/// Section heading of the Settings dialog.
+fn section(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(12.0);
+    ui.separator();
+    let r = ui.strong(text);
+    ui.ctx()
+        .accesskit_node_builder(r.id, |n| n.set_role(egui::accesskit::Role::Heading));
+}
+
+/// `std::thread::spawn` ends the process when Windows refuses a thread.
+fn spawn(f: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    std::thread::Builder::new()
+        .spawn(f)
+        .map(drop)
+        .map_err(|e| format!("could not start a worker thread: {e}"))
+}
+
+/// Asks a launcher and waits for the answer, but not forever: a call behind an
+/// unanswered UAC prompt never returns. Call from a worker thread.
+fn act(action: &Action, launcher: &str, game_id: &str, update: bool) -> Result<(), String> {
+    let (tx, rx) = channel();
+    let (action, launcher, game_id) = (action.clone(), launcher.to_string(), game_id.to_string());
+    spawn(move || {
+        let _ = tx.send(action(&launcher, &game_id, update));
+    })?;
+    rx.recv_timeout(ACTION_TIMEOUT).unwrap_or_else(|_| {
+        Err(format!(
+            "no answer after {} s (the launcher may still act on it)",
+            ACTION_TIMEOUT.as_secs()
+        ))
+    })
+}
+
+/// Colour of "3 updates" in the toolbar and lane headers.
+fn pending_text(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(255, 200, 110)
+    } else {
+        Color32::from_rgb(130, 70, 0)
     }
 }
 
@@ -1462,17 +1729,6 @@ fn error_text(dark: bool) -> Color32 {
     } else {
         Color32::from_rgb(170, 20, 20)
     }
-}
-
-fn retry_button(ui: &mut egui::Ui, retrying: bool, launcher: &str, name: &str) -> egui::Response {
-    let scope = egui::UiBuilder::new().scope_id(Id::unique(("retry", launcher)));
-    let b = ui
-        .scope_builder(scope, |ui| {
-            ui.add_enabled(!retrying, egui::Button::new(if retrying { "Retrying…" } else { "Retry" }))
-        })
-        .inner;
-    b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, !retrying, format!("Retry {name}")));
-    b
 }
 
 /// (fill, text) of a status chip, at least 4.5:1 in both themes (tested below).
@@ -1560,7 +1816,7 @@ mod ui_tests {
                 calls.lock().unwrap().push(format!("{l}:{g}:{update}"));
                 Ok(())
             }),
-            persist: false,
+            ..Backend::offline()
         }
     }
 
@@ -1650,7 +1906,9 @@ mod ui_tests {
             settings,
             events,
         };
-        let app = App::new(backend, prefs, shell, Arc::new(|| {}));
+        let mut app = App::new(backend, prefs, shell, Arc::new(|| {}));
+        // Most tests are about rows, so the "up to date" part starts open.
+        app.rest_open.insert("steam".into(), true);
         // Same order as eframe: logic (tick), then ui.
         let mut h = Harness::new_ui_state(
             |ui, app: &mut App| {
@@ -1669,6 +1927,42 @@ mod ui_tests {
         assert!(h.state().first_pass_done, "fake refresh did not finish");
         h.run();
         (h, desk, tx)
+    }
+
+    fn last_said(h: &Harness<'static, App>) -> String {
+        h.state().said.last().map_or(String::new(), |m| m.text.clone())
+    }
+
+    /// The texts of the live region, joined.
+    fn all_said(h: &Harness<'static, App>) -> String {
+        h.state().said.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("|")
+    }
+
+    /// Focus it and press Enter; also for controls that are scrolled out of view.
+    fn press(h: &mut Harness<'static, App>, label: &str) {
+        h.get_by_label(label).focus();
+        h.run();
+        h.key_press(Key::Enter);
+        h.run();
+    }
+
+    /// The node or one around it is hidden: screen readers skip it.
+    fn hidden_from_readers(h: &Harness<'static, App>, label: &str) -> bool {
+        use egui_kittest::kittest::NodeT;
+        let node = h.get_by_label(label);
+        let mut n = Some(node.accesskit_node());
+        while let Some(x) = n {
+            if x.is_hidden() {
+                return true;
+            }
+            n = x.parent();
+        }
+        false
+    }
+
+    fn click(h: &mut Harness<'static, App>, label: &str) {
+        h.get_by_label(label).click();
+        h.run();
     }
 
     /// Steps the UI until `done`, for results that arrive from worker threads.
@@ -1757,7 +2051,7 @@ mod ui_tests {
                 })
             }),
             action: Arc::new(|_, _, _| panic!("no action may start")),
-            persist: false,
+            ..Backend::offline()
         }
     }
 
@@ -1813,7 +2107,7 @@ mod ui_tests {
                 })
             }),
             action: Arc::new(|_, _, _| panic!("no action may start")),
-            persist: false,
+            ..Backend::offline()
         };
         let mut h = harness_with(backend);
         h.get_by_label("Retry GOG Galaxy").click();
@@ -1821,47 +2115,478 @@ mod ui_tests {
         assert!(h.state().refresher.busy());
         h.key_press(Key::F5);
         h.run();
-        assert!(!h.state().status_line.contains("Refreshing"), "nothing is being refreshed yet");
+        assert!(!all_said(&h).contains("Refreshing"), "nothing is being refreshed yet");
         let before = h.state().last_pass_started;
         release.send(()).unwrap();
         until(&mut h, "the queued pass", |a| !a.refresher.busy() && a.last_pass_started != before);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3, "first pass, retry, queued pass");
-        assert!(h.state().status_line.starts_with("Refresh finished."), "{}", h.state().status_line);
+        assert!(last_said(&h).starts_with("Refresh finished."), "{}", last_said(&h));
         // A retry alone: the unchanged error is still spoken.
         h.get_by_label("Retry GOG Galaxy").click();
         h.run_steps(2);
         until(&mut h, "the retry", |a| !a.refresher.busy());
-        assert_eq!(h.state().status_line, "GOG Galaxy: check failed again: config locked");
+        assert_eq!(last_said(&h), "GOG Galaxy: check failed again: config locked");
     }
 
     #[test]
-    fn the_same_message_twice_still_changes_the_live_region() {
+    fn messages_queue_up_and_clear_themselves() {
         let mut h = harness(Arc::default());
-        h.state_mut().say("Report copied to the clipboard.");
-        let first = h.state().status_line.clone();
-        h.state_mut().say("Report copied to the clipboard.");
-        assert_ne!(h.state().status_line, first);
-        assert_eq!(h.state().status_line.trim(), first);
+        h.state_mut().said.clear();
+        for text in ["Same", "Same", "Other"] {
+            h.state_mut().say(text);
+        }
+        h.run();
+        // The second one is a new live node, and none replaced another.
+        assert_eq!(h.get_all_by_label("Same").count(), 2);
+        h.get_by_label("Other");
+        for m in &mut h.state_mut().said {
+            m.until = Instant::now();
+        }
+        h.run();
+        assert!(h.query_by_label("Other").is_none());
     }
 
+    /// Everything behind an open dialog is gone for keyboard and screen readers.
     #[test]
-    fn a_tools_window_is_announced_takes_focus_and_escape_returns_it() {
+    fn a_dialog_is_modal_and_escape_gives_the_focus_back() {
         let mut h = harness(Arc::default());
-        h.get_by_label("Tools").click();
+        click(&mut h, "Settings");
+        h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Settings");
+        assert!(h.get_by_label("Auto-refresh every").is_focused());
+        assert!(hidden_from_readers(&h, "Copy report") && hidden_from_readers(&h, "Launch Dota 2"));
+        assert!(!hidden_from_readers(&h, "Auto-refresh every"));
+        // Tab goes round inside; the list keys and shortcuts do nothing.
+        let layer = h.ctx.memory(|m| m.top_modal_layer()).unwrap();
+        for _ in 0..60 {
+            h.key_press(Key::Tab);
+            h.run();
+            let f = h.ctx.memory(|m| m.focused()).expect("focus stays somewhere");
+            assert_eq!(h.ctx.read_response(f).unwrap().layer_id, layer);
+        }
+        let before = h.state().last_pass_started;
+        h.key_press(Key::F5);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::F);
         h.run();
-        h.get_by_label("Compare libraries…").click();
+        assert_eq!(h.state().last_pass_started, before);
+        // Messages are spoken from inside the dialog.
+        h.state_mut().say("Said meanwhile");
         h.run();
-        assert!(h.state().status_line.contains("Compare libraries"), "{}", h.state().status_line);
-        assert!(h.get_by_label("Library JSON from the other PC").is_focused());
-        h.get_by_label("Library JSON from the other PC").type_text("nope");
-        h.run();
-        h.get_by_label("Compare").click();
-        h.run();
-        assert!(h.state().status_line.contains("not valid JSON"), "{}", h.state().status_line);
+        h.get_by_label("Said meanwhile");
         h.key_press(Key::Escape);
         h.run();
         assert!(h.state().dialog.is_none());
-        assert!(h.get_by_label("Tools").is_focused());
+        assert!(h.get_by_label("Settings").is_focused());
+        h.get_by_label("Said meanwhile");
+    }
+
+    #[test]
+    fn dialogs_opened_from_settings_go_back_to_their_button() {
+        let mut h = harness(Arc::default());
+        click(&mut h, "Settings");
+        for (button, title, inside) in [
+            ("Disk usage…", "Disk usage", "Close"),
+            (
+                "Compare with another PC…",
+                "Compare with another PC",
+                "Library JSON from the other PC",
+            ),
+            ("Find leftover folders…", "Leftover folders", "Close"),
+        ] {
+            // Not click(): most of Settings is scrolled out of view.
+            h.get_by_label(button).focus();
+            h.run();
+            h.key_press(Key::Enter);
+            h.run();
+            h.get_by_role_and_label(egui::accesskit::Role::Dialog, title);
+            let focused = h.ctx.memory(|m| m.focused()).unwrap();
+            let name = h.get_all_by_label(inside).any(|n| {
+                use egui_kittest::kittest::NodeT;
+                n.accesskit_node().is_focused()
+            });
+            assert!(name, "{title}: focus is on {focused:?}");
+            h.key_press(Key::Escape);
+            h.run();
+            h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Settings");
+            assert!(h.get_by_label(button).is_focused(), "{button}");
+        }
+    }
+
+    #[test]
+    fn compare_explains_bad_input_and_keeps_a_huge_paste_out_of_the_text_field() {
+        let mut h = harness(Arc::default());
+        h.state_mut().open_dialog(Dialog::Compare(None), "first");
+        h.run();
+        let field = "Library JSON from the other PC";
+        h.get_all_by_label(field).last().unwrap().type_text("nope");
+        h.run();
+        click(&mut h, "Compare");
+        assert!(last_said(&h).contains("not valid JSON"), "{}", last_said(&h));
+        h.event(egui::Event::Paste("x".repeat(logic::MAX_LIBRARY_CHARS + 1)));
+        h.run();
+        assert!(h.query_by_label(field).is_none());
+        assert!(h.get_by_label("Compare").is_focused());
+        h.key_press(Key::Enter);
+        h.run();
+        assert!(last_said(&h).contains("more than 2 MB"), "{}", last_said(&h));
+        h.state_mut().compare_text = r#"{"format":"launchpilot-library","version":1,"games":[{"launcher":"steam","id":"730","name":"Counter-Strike 2","status":"up_to_date","build":"2"},{"launcher":"epic","id":"x","name":"Fortnite"}]}"#.into();
+        h.run();
+        click(&mut h, "Compare");
+        h.get_by_label("Counter-Strike 2 (Steam): 1 here, 2 there");
+        h.get_by_label("Fortnite (Epic Games)");
+        h.get_by_label("Dota 2 (Steam)");
+    }
+
+    #[test]
+    fn leftovers_report_a_failure_and_drop_a_late_answer() {
+        let backend = Backend {
+            leftovers: Arc::new(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                Vec::new()
+            }),
+            ..fake(Arc::default())
+        };
+        let mut h = harness_with(backend);
+        h.state_mut().open_leftovers();
+        h.run_steps(2);
+        h.state_mut().load_deadline = Some(Instant::now());
+        h.run();
+        h.get_all_by_label("Could not look for leftovers: timed out after 30 s")
+            .next()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        h.run();
+        assert!(matches!(h.state().dialog, Some(Dialog::Leftovers(Some(Err(_))))));
+        h.state_mut().open_leftovers();
+        until(&mut h, "the search", |a| matches!(a.dialog, Some(Dialog::Leftovers(Some(Ok(_))))));
+        assert!(last_said(&h).starts_with("Nothing found."));
+    }
+
+    #[test]
+    fn the_introduction_starts_on_its_title_and_a_held_enter_does_not_close_it() {
+        let mut h = harness(Arc::default());
+        click(&mut h, "Settings");
+        h.get_by_label("Show the introduction again").focus();
+        h.run();
+        h.key_down(Key::Enter);
+        h.run();
+        h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Welcome to LaunchPilot");
+        for _ in 0..5 {
+            h.key_down(Key::Enter); // auto-repeat
+            h.run();
+        }
+        assert!(matches!(h.state().dialog, Some(Dialog::Intro)));
+        assert!(!h.state().prefs.intro_seen);
+        h.key_up(Key::Enter);
+        h.run();
+        h.key_press(Key::Enter);
+        h.run();
+        assert!(h.state().dialog.is_none() && h.state().prefs.intro_seen);
+        assert!(h.get_by_label("Settings").is_focused());
+    }
+
+    #[test]
+    fn enter_held_on_a_row_does_not_press_its_first_button() {
+        let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+        let mut h = harness(calls.clone());
+        h.get_by_label("Dota 2, Up to date, Steam").focus();
+        h.run();
+        for _ in 0..5 {
+            h.key_down(Key::Enter);
+            h.run();
+        }
+        assert!(h.get_by_label("Launch Dota 2").is_focused());
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn launcher_order_moves_are_spoken_and_keep_the_focus() {
+        let mut h = harness(Arc::default());
+        click(&mut h, "Settings");
+        h.get_by_label("Move Epic Games up").focus();
+        h.run();
+        h.key_press(Key::Enter);
+        h.run();
+        assert_eq!(h.state().prefs.lane_order, ["epic", "steam", "gog"]);
+        assert_eq!(last_said(&h), "Epic Games moved up");
+        // Up is disabled at the top; focus goes to Down.
+        assert!(h.get_by_label("Move Epic Games down").is_focused());
+    }
+
+    /// Steam, GOG (its page) and EA (only opened), each with an update.
+    fn updates(calls: Arc<Mutex<Vec<String>>>, ea_fails: bool) -> Backend {
+        Backend {
+            ids: Arc::new(|| ["steam", "gog", "ea"].map(String::from).to_vec()),
+            fetch: Arc::new(|id: &str| {
+                let id = ["steam", "gog", "ea"].into_iter().find(|x| *x == id)?;
+                let game = |n: &str| Game {
+                    launcher: id,
+                    id: n.into(),
+                    name: format!("{id} {n}"),
+                    status: UpdateStatus::UpdateAvailable,
+                    update_bytes_total: (id == "steam").then_some(1024),
+                    ..Default::default()
+                };
+                Some(ProviderResult {
+                    id,
+                    name: id,
+                    games: vec![game("1"), game("2")],
+                    running: false,
+                    can_launch: false,
+                    can_update: true,
+                    error: None,
+                    notice: None,
+                })
+            }),
+            action: Arc::new(move |l, g, update| {
+                calls.lock().unwrap().push(format!("{l}:{g}:{update}"));
+                if ea_fails && l == "ea" {
+                    Err("not found".into())
+                } else {
+                    Ok(())
+                }
+            }),
+            space: Arc::new(|items| SpaceReport {
+                drives: vec![core::DriveSpace {
+                    drive: "D:".into(),
+                    required_bytes: 2048,
+                    unknown_size: 0,
+                    games: 2,
+                    free_bytes: Some(1024),
+                }],
+                unplaced: items.len() - 2,
+            }),
+            ..Backend::offline()
+        }
+    }
+
+    #[test]
+    fn update_all_asks_first_and_opens_each_launcher_only_once() {
+        let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+        let mut h = harness_with(updates(calls.clone(), true));
+        h.state_mut().prefs.ignored.insert(
+            "steam:2".into(),
+            IgnoredEntry {
+                label: "steam 2".into(),
+                build: None,
+            },
+        );
+        h.run();
+        click(&mut h, "Update all, 5 games");
+        until(&mut h, "free space", |a| {
+            matches!(a.dialog, Some(Dialog::UpdateAll { space: Some(_), .. }))
+        });
+        h.get_by_label("Send 1 request and open 2 launchers for 5 games?");
+        h.get_by_label_contains("Steam: 1 game. LaunchPilot asks Steam to verify each one");
+        h.get_by_label_contains("EA app: 2 games. LaunchPilot only opens EA app; you start the updates there.");
+        h.get_by_label("Known download size: 1 KB (1 of 5 games); size unknown for 4 games.");
+        assert!(
+            h.get_all_by_label_contains("Not enough free space: D: needs at least 2 KB but has 1 KB free")
+                .count()
+                >= 1
+        );
+        assert!(h.get_by_label("Cancel").is_focused(), "the safe button has focus");
+        h.key_press(Key::Enter);
+        h.run();
+        assert!(h.state().dialog.is_none() && calls.lock().unwrap().is_empty());
+        assert!(h.get_by_label("Update all, 5 games").is_focused());
+        click(&mut h, "Update all, 5 games");
+        let before = h.state().last_pass_started;
+        press(&mut h, "Send and open"); // not a click: the free space line may still move it
+        until(&mut h, "Update all", |a| {
+            a.update_all.is_none() && a.last_pass_started != before && !a.refresher.busy()
+        });
+        assert_eq!(*calls.lock().unwrap(), ["steam:1:true", "gog::true", "ea::true"]);
+        let said = all_said(&h);
+        assert!(
+            said.contains("Requests sent for 1 game; opened GOG Galaxy: start those updates there; 2 failed (EA app: not found; the other reasons are on their rows). Statuses below come from the launchers."),
+            "{said}"
+        );
+        assert_eq!(h.state().row_msgs["gog:2"].text, "Opened GOG Galaxy. Update \"gog 2\" there.");
+        assert!(h.state().row_msgs["ea:1"].is_error);
+        assert!(!h.state().row_msgs.contains_key("steam:2"), "ignored");
+    }
+
+    #[test]
+    fn update_all_asks_again_when_the_list_changed_meanwhile() {
+        use UpdateStatus::*;
+        let games: Games = Arc::new(Mutex::new(vec![("A", UpdateAvailable), ("B", UpToDate)]));
+        let mut h = harness_with(changing(games.clone())); // any action panics
+        click(&mut h, "Update all, 1 game");
+        games.lock().unwrap()[1].1 = UpdateAvailable;
+        refresh_and_wait(&mut h);
+        click(&mut h, "Send requests");
+        h.get_by_label("The list changed after this dialog opened. Send 2 requests for 2 games?");
+        games.lock().unwrap().clear();
+        refresh_and_wait(&mut h);
+        click(&mut h, "Send requests");
+        assert!(h.state().dialog.is_none() && h.state().update_all.is_none());
+        assert!(last_said(&h).starts_with("Nothing left to update"));
+    }
+
+    #[test]
+    fn update_all_from_the_tray_only_opens_the_confirmation() {
+        let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (mut h, _desk, tx) = harness_shell(fake(calls.clone()), Prefs::default(), NOTIFY);
+        click(&mut h, "Settings");
+        tx.send(ShellEvent::UpdateAll).unwrap();
+        h.run();
+        assert_eq!(h.state().window_request, Some(WindowRequest::Show));
+        h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Update all?");
+        h.key_press(Key::Escape);
+        h.run();
+        h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Settings");
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_up_to_date_part_starts_closed_below_pending_updates() {
+        let mut h = harness(Arc::default());
+        h.state_mut().rest_open.clear();
+        h.run();
+        assert!(h.query_by_label("Dota 2, Up to date, Steam").is_none());
+        h.get_by_label("Counter-Strike 2, Update available, Steam");
+        click(&mut h, "1 up to date");
+        h.get_by_label("Dota 2, Up to date, Steam");
+        assert!(h.state().rest_open["steam"]);
+        // A filter opens it for its matches, without changing the choice.
+        click(&mut h, "1 up to date");
+        click(&mut h, "Show Up to date");
+        h.get_by_label("Dota 2, Up to date, Steam");
+        assert!(!h.state().rest_open["steam"]);
+    }
+
+    #[test]
+    fn launchers_without_games_can_be_opened_and_missing_ones_are_named() {
+        let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+        let base = fake(calls.clone());
+        let fetch = base.fetch.clone();
+        let backend = Backend {
+            ids: Arc::new(|| ["steam", "epic", "riot"].map(String::from).to_vec()),
+            fetch: Arc::new(move |id: &str| {
+                let mut r = fetch("steam")?;
+                match id {
+                    "steam" => r.notice = Some("Libraries on network drives are not read.".into()),
+                    "riot" => (r.id, r.name, r.games) = ("riot", "Riot Client", vec![]),
+                    _ => return None,
+                }
+                Some(r)
+            }),
+            ..base
+        };
+        let mut h = harness_with(backend);
+        h.get_by_label("Libraries on network drives are not read.");
+        h.get_by_label("detected; LaunchPilot can't read this launcher's game list");
+        click(&mut h, "Open Riot Client");
+        until(&mut h, "the action", |a| a.busy_actions.is_empty());
+        assert_eq!(*calls.lock().unwrap(), ["riot::true"]);
+        click(&mut h, "Not found on this PC (1)");
+        h.get_by_label_contains("Epic Games. LaunchPilot looked for");
+    }
+
+    #[test]
+    fn icons_are_read_once_and_only_for_rows_that_are_shown() {
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen = asked.clone();
+        let backend = Backend {
+            icon: Arc::new(move |l, g| {
+                seen.lock().unwrap().push(format!("{l}:{}", g.unwrap_or("-")));
+                Some(IconPixels {
+                    width: 1,
+                    height: 1,
+                    bgra: vec![0, 0, 255, 0],
+                })
+            }),
+            ..fake(Arc::default())
+        };
+        let mut h = harness_with(backend);
+        h.state_mut().rest_open.clear();
+        until(&mut h, "icons", |_| asked.lock().unwrap().len() >= 2);
+        let before = asked.lock().unwrap().clone();
+        assert!(before.contains(&"steam:-".to_string()) && before.contains(&"steam:730".to_string()));
+        h.run();
+        let now = asked.lock().unwrap().clone();
+        assert_eq!(now.iter().collect::<BTreeSet<_>>().len(), now.len(), "asked twice: {now:?}");
+    }
+
+    /// Rows must not move under the pointer or while the keyboard is in the list.
+    #[test]
+    fn a_refresh_waits_while_the_user_is_in_the_list() {
+        use UpdateStatus::*;
+        let games: Games = Arc::new(Mutex::new(vec![("B", UpToDate)]));
+        let mut h = harness_with(changing(games.clone()));
+        h.state_mut().open_state.insert("steam".into(), true);
+        h.run();
+        h.get_by_label("Launch B").hover();
+        h.run();
+        *games.lock().unwrap() = vec![("A", UpToDate), ("B", UpToDate)];
+        refresh_and_wait(&mut h);
+        assert!(h.query_by_label("Launch A").is_none());
+        assert!(h.state().next_wake() <= POINTER_HOLD);
+        h.event(egui::Event::PointerGone);
+        h.run();
+        h.get_by_label("Launch A");
+    }
+
+    #[test]
+    fn escape_clears_the_filter_and_keeps_the_focus_in_the_box() {
+        let mut h = harness(Arc::default());
+        h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+        h.run();
+        h.get_by_label("Search games").type_text("dota");
+        h.run();
+        assert!(h.query_by_label("Launch Counter-Strike 2").is_none());
+        h.key_press(Key::Escape);
+        h.run();
+        assert_eq!(h.state().query, "");
+        assert!(h.get_by_label("Search games").is_focused());
+        h.get_by_label("Launch Counter-Strike 2");
+    }
+
+    #[test]
+    fn ignoring_moves_focus_to_the_next_row_and_restoring_keeps_it() {
+        use UpdateStatus::*;
+        let games: Games = Arc::new(Mutex::new(vec![("A", UpdateAvailable), ("B", UpdateAvailable)]));
+        let mut h = harness_with(changing(games));
+        for (name, then) in [("A", "Update B: asks Steam to verify it"), ("B", "")] {
+            h.get_by_label(&format!("Ignore this update of {name}")).focus();
+            h.run();
+            h.key_press(Key::Enter);
+            h.run();
+            if then.is_empty() {
+                assert!(h.get_by_label_contains("Steam\n").is_focused(), "no row left: the lane header");
+            } else {
+                assert!(h.get_by_label(then).is_focused());
+            }
+        }
+        h.get_by_label("Restore A: stop ignoring its update").focus();
+        h.run();
+        h.key_press(Key::Enter);
+        h.run();
+        assert!(h.get_by_label("Update A: asks Steam to verify it").is_focused());
+    }
+
+    /// Review r7 L7: "missing in two checks" means two checks of that launcher.
+    #[test]
+    fn a_retry_of_another_launcher_does_not_end_an_ignore() {
+        let ignored = [(
+            "steam:gone".to_string(),
+            IgnoredEntry {
+                label: "Gone".into(),
+                build: None,
+            },
+        )];
+        let prefs = Prefs {
+            ignored: ignored.into(),
+            ..Default::default()
+        };
+        let (mut h, _desk, _tx) = harness_shell(fake(Arc::default()), prefs, Settings::default());
+        for _ in 0..3 {
+            click(&mut h, "Retry GOG Galaxy");
+            until(&mut h, "the retry", |a| !a.refresher.busy());
+        }
+        assert!(h.state().prefs.ignored.contains_key("steam:gone"));
+        refresh_and_wait(&mut h);
+        assert!(!h.state().prefs.ignored.contains_key("steam:gone"));
     }
 
     const NOTIFY: Settings = Settings { tray: true, notify: true };
@@ -1871,30 +2596,25 @@ mod ui_tests {
         let (mut h, desk, _tx) = harness_shell(fake(Arc::default()), Prefs::default(), Settings::default());
         h.get_by_label("Settings").click();
         h.run();
-        let tray = "Show tray icon and keep running in the tray when closed";
-        h.get_by_label(tray).click();
-        h.run();
+        let tray = "Show tray icon & keep running in tray when closed";
+        press(&mut h, tray);
         assert!(desk.lock().unwrap().tray);
         assert_eq!(desk.lock().unwrap().saved, [Settings { tray: true, notify: false }]);
         // The tooltip starts from the real count, not from "unknown".
         assert_eq!(desk.lock().unwrap().tooltip, "LaunchPilot - 1 update available");
-        h.get_by_label("Start with Windows (minimized to tray)").click();
-        h.run();
+        press(&mut h, "Start with Windows (minimized to tray)");
         assert!(desk.lock().unwrap().autostart && h.state().autostart);
-        h.get_by_label(tray).click();
-        h.run();
+        press(&mut h, tray);
         assert!(!desk.lock().unwrap().tray && !h.state().settings.tray);
         // A failed save leaves no icon behind and says why.
         desk.lock().unwrap().fail_save = true;
-        h.get_by_label(tray).click();
-        h.run();
+        press(&mut h, tray);
         assert!(!desk.lock().unwrap().tray && !h.state().settings.tray);
-        assert!(h.state().status_line.contains("disk full"));
+        assert!(last_said(&h).contains("disk full"));
         // A tray that cannot be built is not saved as on.
         desk.lock().unwrap().fail_save = false;
         desk.lock().unwrap().fail_tray = true;
-        h.get_by_label(tray).click();
-        h.run();
+        press(&mut h, tray);
         assert!(!h.state().settings.tray);
         assert!(h.state().shell_error.contains("no taskbar"));
         assert!(
@@ -1910,13 +2630,10 @@ mod ui_tests {
         h.get_by_label("Settings").click();
         h.run();
         let quiet = "Quiet hours: no notifications between these times";
-        h.get_by_label(quiet).click();
-        h.run();
+        press(&mut h, quiet);
         assert!(!h.state().prefs.quiet_on, "disabled while notifications are off");
-        h.get_by_label("Notify me when a new update is found").click();
-        h.run();
-        h.get_by_label(quiet).click();
-        h.run();
+        press(&mut h, "Notify me when a new update is found");
+        press(&mut h, quiet);
         assert!(h.state().prefs.quiet_on);
         let field = "Quiet hours start, HH:MM";
         h.get_by_label(field).focus();
@@ -2091,6 +2808,26 @@ mod ui_tests {
     }
 
     #[test]
+    fn a_held_toast_is_shown_after_quiet_hours_without_a_refresh() {
+        use UpdateStatus::*;
+        let games: Games = Arc::new(Mutex::new(vec![("A", UpToDate)]));
+        let quiet = Prefs {
+            quiet_on: true,
+            ..Default::default()
+        };
+        let (mut h, desk) = hidden(&games, quiet, NOTIFY);
+        desk.lock().unwrap().minutes = 23 * 60;
+        games.lock().unwrap()[0].1 = UpdateAvailable;
+        refresh_and_wait(&mut h);
+        desk.lock().unwrap().minutes = 9 * 60;
+        h.run();
+        assert!(desk.lock().unwrap().toasts.is_empty(), "looked at once a minute");
+        h.state_mut().toasts_checked = Instant::now().checked_sub(HELD_TOASTS_EVERY).unwrap();
+        h.run();
+        assert_eq!(desk.lock().unwrap().toasts, ["A: update available"]);
+    }
+
+    #[test]
     fn a_held_toast_survives_a_failed_check_of_its_launcher() {
         use UpdateStatus::*;
         let games: Games = Arc::new(Mutex::new(vec![("A", UpToDate)]));
@@ -2146,9 +2883,26 @@ mod ui_tests {
         h.get_by_label("Update Counter-Strike 2: asks Steam to verify it");
         h.get_by_label("Ignore this update of Counter-Strike 2");
         h.get_by_label("Launch Dota 2");
-        h.get_by_label_contains("Check failed: config locked");
+        h.get_by_label_contains("GOG Galaxy: check failed at");
         h.get_by_label("Retry GOG Galaxy");
         assert!(h.query_by_label_contains("Epic").is_none(), "an absent launcher has no lane");
+    }
+
+    /// A row is one line and its details, not a share of the free space.
+    #[test]
+    fn rows_are_compact() {
+        let mut h = harness(Arc::default());
+        let row = |h: &Harness<'static, App>, name: &str| h.get_by_label(name).rect();
+        let (top, launch) = (
+            row(&h, "Counter-Strike 2, Update available, Steam"),
+            row(&h, "Launch Counter-Strike 2"),
+        );
+        let next = row(&h, "Dota 2, Up to date, Steam");
+        assert!((top.center().y - launch.center().y).abs() < 2.0, "{top:?} {launch:?}");
+        assert!(next.top() - top.top() < 90.0, "{top:?} {next:?}");
+        click(&mut h, "Settings");
+        let (a, b) = (row(&h, "Move Steam down"), row(&h, "Move GOG Galaxy down"));
+        assert!(b.top() - a.top() < 60.0, "{a:?} {b:?}");
     }
 
     #[test]
@@ -2182,8 +2936,9 @@ mod ui_tests {
         h.get_by_label("Ignore this update of Counter-Strike 2").click();
         h.run();
         assert!(h.state().prefs.ignored.contains_key("steam:730"));
-        h.get_by_label("2 games · no updates");
-        h.get_by_label("Stop ignoring Counter-Strike 2").click();
+        h.get_by_label("1 game · no updates · 1 ignored");
+        h.get_by_label("Counter-Strike 2, Update available, Steam, ignored");
+        h.get_by_label("Restore Counter-Strike 2: stop ignoring its update").click();
         h.run();
         assert!(h.state().prefs.ignored.is_empty());
     }
@@ -2210,19 +2965,36 @@ mod ui_tests {
         h.run();
         h.key_press(Key::J);
         h.run();
-        let focused = h.state().stops.iter().position(|id| h.ctx.memory(|m| m.focused()) == Some(*id));
+        let focused = h
+            .state()
+            .stops
+            .order
+            .iter()
+            .position(|id| h.ctx.memory(|m| m.focused()) == Some(*id));
         assert_eq!(focused, Some(1), "second stop (first row) has focus");
         h.key_press(Key::K);
         h.run();
-        let focused = h.state().stops.iter().position(|id| h.ctx.memory(|m| m.focused()) == Some(*id));
+        let focused = h
+            .state()
+            .stops
+            .order
+            .iter()
+            .position(|id| h.ctx.memory(|m| m.focused()) == Some(*id));
         assert_eq!(focused, Some(0));
         // From a button inside a row, j moves on from that row.
         h.get_by_label("Launch Counter-Strike 2").focus();
         h.run();
         h.key_press(Key::J);
         h.run();
+        h.key_press(Key::ArrowDown);
+        h.run();
+        // Past the "1 up to date" header; the arrows stop on headers and rows only.
         let dota = h.get_by_label("Dota 2, Up to date, Steam");
         assert!(dota.is_focused());
+        h.state_mut().prefs.single_keys = false;
+        h.key_press(Key::K);
+        h.run();
+        assert!(h.get_by_label("Dota 2, Up to date, Steam").is_focused(), "single keys are off");
         // Focus on a toolbar control: single letters do nothing (WCAG 2.1.4).
         h.get_by_label("Copy report").focus();
         h.run();

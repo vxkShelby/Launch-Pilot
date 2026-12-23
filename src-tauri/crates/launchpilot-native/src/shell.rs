@@ -37,6 +37,8 @@ pub enum ShellEvent {
     /// Left click on the tray icon: hide a visible window, else open it.
     Toggle,
     Refresh,
+    /// Opens the window with the Update all confirmation; never starts updates.
+    UpdateAll,
     Quit,
 }
 
@@ -222,6 +224,7 @@ mod win {
                 let event = match ev.id.as_ref() {
                     "open" => ShellEvent::Open,
                     "refresh" => ShellEvent::Refresh,
+                    "update_all" => ShellEvent::UpdateAll,
                     "quit" => ShellEvent::Quit,
                     _ => return,
                 };
@@ -247,11 +250,11 @@ mod win {
                 return Ok(());
             }
             self.tray = None;
-            // The Tauri app's "Update all…" is missing: this front end has no Update all.
             let item = |id: &str, text: &str| MenuItem::with_id(id, text, true, None);
             let menu = Menu::with_items(&[
                 &item("open", "Open LaunchPilot"),
                 &item("refresh", "Refresh now"),
+                &item("update_all", "Update all…"),
                 &item("quit", "Quit"),
             ])
             .map_err(|e| e.to_string())?;
