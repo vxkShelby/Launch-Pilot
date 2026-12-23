@@ -77,8 +77,8 @@ shown.
 ## Privacy & support
 
 No accounts, no telemetry, no analytics. LaunchPilot does send some requests, and they are not
-anonymous about your library: on every refresh, GOG receives the product id of each installed GOG
-game, and Modrinth receives the project id of each file in your Modrinth-pack PrismLauncher
+anonymous about your library: on a refresh, GOG receives the product id of each installed GOG
+game (a good answer is reused for 10 minutes per game), and Modrinth receives the project id of each file in your Modrinth-pack PrismLauncher
 instances together with the instance's Minecraft version and loader. Blizzard receives the product
 code and region of each installed Battle.net game (a good answer is reused for 10 minutes per game). GitHub is asked for the latest
 PrismLauncher release and for a newer LaunchPilot. [PRIVACY.md](PRIVACY.md) lists every request and

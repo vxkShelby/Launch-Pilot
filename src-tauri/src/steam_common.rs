@@ -8,6 +8,7 @@
 // the Steam client itself on every launch).
 // library_paths(): parses <SteamPath>/steamapps/libraryfolders.vdf, which
 // lists every Steam library folder as a numbered block with a "path" key.
+use crate::providers::Game;
 use crate::vdf;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -20,7 +21,8 @@ pub struct Manifest {
     pub steamapps: PathBuf,
     /// Appid from the file name (known even when the content does not parse).
     pub file_appid: String,
-    /// The `AppState` block; `None` when the file could not be read/parsed.
+    /// The `AppState` block; `None` when the file could not be read/parsed or
+    /// names another appid than the file name (two rows with one id, R11 L8).
     pub state: Option<HashMap<String, vdf::Value>>,
 }
 
@@ -74,7 +76,8 @@ fn scan_manifests(libraries: &[PathBuf]) -> Vec<Manifest> {
                 .and_then(|mut root| match root.remove("AppState") {
                     Some(vdf::Value::Block(b)) => Some(b),
                     _ => None,
-                });
+                })
+                .filter(|s| s.get("appid").and_then(|v| v.as_str()).is_none_or(|id| id == appid));
             out.push(Manifest {
                 steamapps: steamapps.clone(),
                 file_appid: appid.to_string(),
@@ -85,6 +88,14 @@ fn scan_manifests(libraries: &[PathBuf]) -> Vec<Manifest> {
     out
 }
 
+/// One row per id: the same game can have a manifest in two libraries (one
+/// left behind by a move or a re-attached drive). Keeps the newest.
+pub fn unique_rows(mut games: Vec<Game>) -> Vec<Game> {
+    games.sort_by(|a, b| a.id.cmp(&b.id).then(b.last_updated.cmp(&a.last_updated)));
+    games.dedup_by(|a, b| a.id == b.id);
+    games
+}
+
 pub fn steam_path() -> Option<PathBuf> {
     let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
     let key = hkcu.open_subkey("Software\\Valve\\Steam").ok()?;
@@ -92,7 +103,38 @@ pub fn steam_path() -> Option<PathBuf> {
     Some(PathBuf::from(path.replace('/', "\\")))
 }
 
+/// Steam's library folders that LaunchPilot reads. Same local-drive rule as
+/// the other providers (review R11 L1): a library on a share or network drive
+/// is skipped, so a refresh never opens an SMB connection or hangs on a dead
+/// server. `skipped_libraries_notice` tells the user (review R12 L3).
 pub fn library_paths(steam_path: &Path) -> Vec<PathBuf> {
+    let mut paths = listed_libraries(steam_path);
+    paths.retain(|p| crate::providers::not_local_reason(p).is_none());
+    paths
+}
+
+/// "2 Steam libraries are not shown: ..." for libraries `library_paths` skips.
+pub fn skipped_libraries_notice(steam_path: &Path) -> Option<String> {
+    let reasons: Vec<&str> = listed_libraries(steam_path)
+        .iter()
+        .filter_map(|p| crate::providers::not_local_reason(p))
+        .collect();
+    skipped_notice(reasons)
+}
+
+fn skipped_notice(mut reasons: Vec<&str>) -> Option<String> {
+    let count = reasons.len();
+    reasons.sort_unstable();
+    reasons.dedup();
+    let what = match count {
+        0 => return None,
+        1 => "1 Steam library is not shown: it".to_string(),
+        n => format!("{n} Steam libraries are not shown: each"),
+    };
+    Some(format!("{what} {}. LaunchPilot reads local drives only", reasons.join(" or ")))
+}
+
+fn listed_libraries(steam_path: &Path) -> Vec<PathBuf> {
     let vdf_path = steam_path.join("steamapps").join("libraryfolders.vdf");
     let Ok(content) = crate::providers::read_text_capped(&vdf_path) else {
         return vec![steam_path.to_path_buf()];
@@ -115,10 +157,6 @@ pub fn library_paths(steam_path: &Path) -> Vec<PathBuf> {
     if paths.is_empty() {
         paths.push(steam_path.to_path_buf());
     }
-    // Same local-drive rule as the other providers (review R11 L1): a library
-    // on a share or network drive is skipped, so a refresh never opens an SMB
-    // connection or hangs on a dead server.
-    paths.retain(|p| p.to_str().is_some_and(crate::providers::is_local_drive_path));
     paths
 }
 
@@ -171,7 +209,17 @@ mod tests {
         )
         .unwrap();
         let listed = library_paths(&steam);
+        let notice = skipped_libraries_notice(&steam);
         std::fs::remove_dir_all(&steam).unwrap();
+        assert_eq!(
+            notice.as_deref(),
+            Some("1 Steam library is not shown: it is on a network share. LaunchPilot reads local drives only")
+        );
+        assert_eq!(
+            skipped_notice(vec!["is b", "is a", "is b"]).as_deref(),
+            Some("3 Steam libraries are not shown: each is a or is b. LaunchPilot reads local drives only")
+        );
+        assert_eq!(skipped_notice(vec![]), None);
         assert_eq!(no_vdf, vec![steam.clone()]);
         assert_eq!(wrong_root, vec![steam.clone()]);
         // The share is dropped; the local library is kept (in `/` spelling).
@@ -193,6 +241,29 @@ mod tests {
         let ids: Vec<_> = found.iter().map(|m| (m.file_appid.as_str(), m.state.is_some())).collect();
         assert_eq!(ids, vec![("10", true), ("11", false), ("12", false)]);
         assert_eq!(found[0].get("appid"), Some("10"));
+    }
+
+    #[test]
+    fn manifest_appid_must_match_its_file_name() {
+        let lib = temp("appid_mismatch");
+        let file = lib.join("steamapps").join("appmanifest_730.acf");
+        std::fs::write(&file, "\"AppState\" { \"appid\" \"440\" \"name\" \"x\" }").unwrap();
+        let found = scan_manifests(std::slice::from_ref(&lib));
+        std::fs::remove_dir_all(&lib).unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(found[0].state.is_none());
+    }
+
+    #[test]
+    fn one_game_in_two_libraries_gives_the_newest_row() {
+        let row = |id: &str, last_updated| Game {
+            id: id.into(),
+            last_updated,
+            ..Game::default()
+        };
+        let rows = unique_rows(vec![row("730", Some(1)), row("440", None), row("730", Some(2)), row("730", None)]);
+        let rows: Vec<_> = rows.iter().map(|g| (g.id.as_str(), g.last_updated)).collect();
+        assert_eq!(rows, [("440", None), ("730", Some(2))]);
     }
 
     #[test]

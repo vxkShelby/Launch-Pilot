@@ -31,6 +31,23 @@ screen reader or voice control was used.
   on this PC" has the same arrow as the other sections, and the top and bottom
   bars use the normal text font.
 
+### Security
+- Age of the Ring, the Wargaming Game Center fallback and the Riot Client are
+  only started when the program and its folder belong to you, Administrators,
+  SYSTEM or TrustedInstaller and no other single account can write to them.
+  Otherwise Open / Update shows an error that says why. This stops a program
+  planted by another standard account in a folder of its own. It gives **no
+  protection** in a folder that Everyone, Users or Authenticated Users can
+  write to: LaunchPilot still starts the program there, because normal
+  installs on a data drive look like that (both Age of the Ring and Game
+  Center on the test machine do). SECURITY.md lists this, and which harmless
+  installs are refused (for example files from an earlier Windows
+  installation).
+  UNVERIFIED: Open and Update were not clicked, no second Windows account was
+  tried, and Riot was not installed.
+- Links to launchers are limited to the five schemes LaunchPilot uses
+  (`steam`, `goggalaxy`, `origin2`, `uplay`, `battlenet`).
+
 ### Fixes
 - Accessibility: the spoken names of the "Open launcher" and row "Restore"
   buttons now start with the text on the button, and the name of Update all
@@ -53,6 +70,35 @@ screen reader or voice control was used.
 - A launcher with an empty list now says "no installed games found" instead of
   "game list read: no installed games": for Epic, an unreadable folder also
   gives an empty list.
+- **Privacy:** GOG build checks reuse a good answer for 10 minutes instead of
+  asking again on every refresh. While GOG cannot be reached, an answer up to
+  6 hours old is used and the row says how old it is, and the lookups stop
+  after the first group of 8 that gets no answer, so a refresh without a
+  connection no longer waits for every game. UNVERIFIED against the live GOG
+  server; tested with made-up answers.
+- Steam: a manifest whose app id differs from its file name is ignored, and a
+  game with a manifest in two libraries is listed once (the most recently
+  updated one), so two rows can no longer share one id. "Leftovers" reports no
+  install folders for a library that holds such a mismatched manifest.
+- Error messages also hide the Windows user name when it has non-English
+  letters in a different case (`Émile` / `émile`).
+- Without a usable `APPDATA` folder, settings and the crash log are no longer
+  written to the current folder; saving a setting shows an error instead.
+- Epic Games: the "changed its library format" message now needs the newer
+  launcher's library file (`installations.jsonl`), not just its folder, so a
+  leftover folder no longer brings it up. It is also shown when that file is
+  newer than every old manifest, instead of a list that may be out of date.
+  UNVERIFIED on a real install of the newer launcher.
+- Steam: when a library is skipped because it is on a network drive or a drive
+  that is not connected, the Steam section says so. UNVERIFIED: not seen in the
+  running app.
+- Starting a program from a network drive is still refused, but the message now
+  says why (for example "it is on a network share") instead of "not a local
+  path".
+- Riot Client, Age of the Ring and the Wargaming fallback on a removable drive:
+  Open now says "it is on a removable drive" instead of "not found", and Age of
+  the Ring's section is shown again there. They are still not started.
+  UNVERIFIED on a real removable drive.
 
 ### Documentation
 - SUPPORT and the in-app text now say that mod checks cover only PrismLauncher

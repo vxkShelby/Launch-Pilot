@@ -56,20 +56,20 @@ impl Shell {
     }
 }
 
-fn settings_path() -> PathBuf {
-    crate::data_dir().join("settings.json")
+fn settings_path() -> Option<PathBuf> {
+    Some(crate::data_dir()?.join("settings.json"))
 }
 
 /// A missing or corrupt file means defaults (everything off).
 pub fn load() -> Settings {
-    std::fs::read_to_string(settings_path())
-        .ok()
+    settings_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
 }
 
 fn save(s: &Settings) -> Result<(), String> {
-    let path = settings_path();
+    let path = settings_path().ok_or("settings not saved: the APPDATA folder is not set")?;
     let dir = path.parent().ok_or("no settings directory")?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     // Write-then-rename so a crash mid-write can't leave a truncated file.
