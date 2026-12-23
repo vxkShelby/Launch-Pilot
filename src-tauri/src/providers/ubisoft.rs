@@ -92,7 +92,7 @@ impl UbisoftProvider {
                 ..Game::default()
             });
         }
-        games
+        steam_common::unique_rows(games)
     }
 
     /// Re-finds a Steam-installed game's own install folder by appid, for

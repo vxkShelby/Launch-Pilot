@@ -73,17 +73,47 @@ they break one of these boundaries:
 
 ## Known residual risks
 
-- **Launch paths another account on the PC can plant (UNVERIFIED on a real
-  multi-user PC).** Three launch targets do not come from an admin-only
-  source: Age of the Ring (`<fixed drive>:\AgeoftheRing\AotR_Launcher.exe`),
-  the Wargaming Game Center fallback when no `wgc://` handler is registered
+- **Launch paths another account on the PC can write to.** Three launch
+  targets do not come from an admin-only source: Age of the Ring
+  (`<fixed drive>:\AgeoftheRing\AotR_Launcher.exe`), the Wargaming Game Center
+  fallback when no `wgc://` handler is registered
   (`<fixed drive>:\Wargaming.net\GameCenter\wgc.exe`), and the Riot Client path
-  from `%ProgramData%\Riot Games\RiotClientInstalls.json`. On a PC with a
-  second, untrusted Windows account, that account can usually create such a
-  folder in a drive root or in `ProgramData`, and clicking Open / Update in
-  LaunchPilot would then start its program as you. LaunchPilot limits this:
-  only fixed drives are searched (no USB sticks, no network drives), and these
-  three paths are never handed to the UAC elevation prompt. It does not check
-  who owns the file. No registry source for the Riot Client path was used,
-  because Riot was not installed on the test machine and the key could not be
-  confirmed. On a single-user PC this is not reachable.
+  from `%ProgramData%\Riot Games\RiotClientInstalls.json`. Another Windows
+  account on the same PC can usually create such a folder. On a PC without a
+  second, untrusted account none of this is reachable.
+
+  **What is checked.** Nothing on a removable or network drive is started from
+  these three (Age of the Ring on a removable drive is still listed), these
+  paths are never handed to the UAC elevation prompt, and before the start LaunchPilot reads
+  the owner and permissions of the exe and of the folder it is in. It refuses,
+  with an error message, when
+  - either is not owned by you, Administrators, SYSTEM or TrustedInstaller
+    (so a program another standard account put there is not started), or
+  - either gives write access to a single other account, or to a group other
+    than the broad built-in ones below, or
+  - the owner or permissions cannot be read.
+
+  **What is not protected.** Write access for Everyone, Authenticated Users,
+  Users, INTERACTIVE, app packages and Windows services is accepted. Windows
+  gives Authenticated Users "modify" on every folder created in the root of a
+  data drive, and Game Center's own folder gives Everyone full control (both
+  seen on the test machine), so refusing that would refuse normal installs. In
+  such a folder another account can still overwrite the real exe in place
+  (the owner does not change) or add a DLL next to it, and LaunchPilot does
+  not notice. Folders above the exe's own folder are not checked, nor is the
+  moment between the check and the start. To close this, install into a folder
+  only administrators can write to, or remove the broad write permission from
+  the launcher's folder.
+
+  **Installs that are refused although they are fine:** files that belong to
+  an account of an earlier Windows installation or to another person who
+  installed the launcher without administrator rights, and drives without
+  permissions (FAT32/exFAT, UNVERIFIED). Start those launchers yourself, or
+  take ownership of the folder.
+
+  A planted Age of the Ring folder on an earlier drive letter is still listed,
+  its icon is still read, and it hides a real install on a later drive; only
+  the start is refused. The Wargaming path from the registered `wgc://`
+  handler and the exes other launchers register are not checked this way.
+  UNVERIFIED: no planted folder from a real second account was tried, and Riot
+  was not installed on the test machine.

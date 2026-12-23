@@ -26,6 +26,7 @@
 // just falls back to honest Unknown rather than blocking the dashboard.
 // trigger_update deep-links into Galaxy via its own registered
 // goggalaxy:// protocol, focused on the game's page.
+use super::battlenet::{age_text, versions_cached, VersionsCache};
 use super::{Game, LauncherProvider, UpdateStatus};
 use serde::Deserialize;
 
@@ -100,6 +101,61 @@ fn status_against_default_branch(installed: Option<&str>, builds: Option<&[Strin
 /// host, so an unbounded thread-per-game burst only added TLS handshakes.
 const MAX_CONCURRENT_LOOKUPS: usize = 8;
 
+/// Why a lookup gave no build list.
+#[derive(Debug)]
+enum LookupError {
+    /// No answer from the server (offline, dead route, timeout).
+    NoAnswer,
+    /// The server answered with something unusable (e.g. a delisted product).
+    BadAnswer,
+}
+
+/// A build list and, when it is an old answer used because asking again
+/// failed, its age. `None` = no list.
+type BuildsAnswer = Option<(Vec<String>, Option<std::time::Duration>)>;
+
+/// Build list per product id, in order. Good answers are reused like
+/// Battle.net's (10 minutes, up to 6 hours when GOG cannot be reached). Once
+/// every request of a batch went unanswered, the rest is not asked in this
+/// refresh (review R11 L3); cached answers are still used.
+fn lookup_builds(
+    ids: &[&str],
+    cache: &VersionsCache<Vec<String>>,
+    fetch: impl Fn(&str) -> Result<Vec<String>, LookupError> + Sync,
+) -> Vec<BuildsAnswer> {
+    let mut out = Vec::with_capacity(ids.len());
+    let mut offline = false;
+    let fetch = &fetch;
+    for batch in ids.chunks(MAX_CONCURRENT_LOOKUPS) {
+        // (answer, whether the server answered; None = not asked)
+        let results: Vec<(BuildsAnswer, Option<bool>)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = batch
+                .iter()
+                .map(|id| {
+                    scope.spawn(move || {
+                        let mut answered = None;
+                        let builds = versions_cached(cache, id, || {
+                            if offline {
+                                return Err(String::new());
+                            }
+                            let result = fetch(id);
+                            answered = Some(!matches!(result, Err(LookupError::NoAnswer)));
+                            result.map_err(|e| format!("{e:?}"))
+                        });
+                        (builds.ok(), answered)
+                    })
+                })
+                .collect();
+            // A panicked lookup becomes "unknown", never a missing game.
+            handles.into_iter().map(|h| h.join().unwrap_or((None, None))).collect()
+        });
+        let any = |state| results.iter().any(|(_, answered)| *answered == Some(state));
+        offline |= any(false) && !any(true);
+        out.extend(results.into_iter().map(|(builds, _)| builds));
+    }
+    out
+}
+
 /// GOG's `INSTALLDATE` value (`2025-10-20 22:19:49`) passed through only if
 /// it has exactly that shape. It is machine-local wall-clock time with no
 /// timezone: on the reference machine it reads ~1 minute after the game
@@ -117,15 +173,17 @@ fn valid_install_date(s: &str) -> Option<String> {
 
 impl GogProvider {
     /// OUTBOUND REQUEST. Sends: one HTTPS GET to content-system.gog.com per
-    /// installed GOG game, on every refresh, with that game's public GOG
-    /// product id in the URL path (plus, as with any request, the user's IP
+    /// installed GOG game with that game's public GOG product id in the URL
+    /// path, on a refresh, unless a good answer under 10 minutes old is kept
+    /// in memory (plus, as with any request, the user's IP
     /// address and reqwest's default headers). No account, cookie, token,
     /// machine id or other local data is sent.
-    fn default_builds(client: &reqwest::blocking::Client, product_id: &str) -> Option<Vec<String>> {
-        super::uri_safe_id(product_id).ok()?; // id goes into the URL path
+    fn default_builds(client: &reqwest::blocking::Client, product_id: &str) -> Result<Vec<String>, LookupError> {
+        super::uri_safe_id(product_id).map_err(|_| LookupError::BadAnswer)?; // id goes into the URL path
         let url = format!("https://content-system.gog.com/products/{product_id}/os/windows/builds?generation=2");
-        let resp: BuildsResponse = client.get(url).send().ok()?.error_for_status().ok()?.json().ok()?;
-        Some(default_branch_builds(resp))
+        let resp = client.get(url).send().map_err(|_| LookupError::NoAnswer)?;
+        let builds: BuildsResponse = resp.error_for_status().and_then(|r| r.json()).map_err(|_| LookupError::BadAnswer)?;
+        Ok(default_branch_builds(builds))
     }
 }
 
@@ -207,24 +265,20 @@ impl LauncherProvider for GogProvider {
         // rather than a thread and a fresh client per game (process-wide,
         // shared with Battle.net).
         let client = super::http_client();
-        let mut latest: Vec<Option<Vec<String>>> = Vec::with_capacity(entries.len());
-        for batch in entries.chunks(MAX_CONCURRENT_LOOKUPS) {
-            let results: Vec<Option<Vec<String>>> = std::thread::scope(|scope| {
-                let handles: Vec<_> = batch
-                    .iter()
-                    .map(|entry| scope.spawn(move || client.and_then(|c| Self::default_builds(c, &entry.id))))
-                    .collect();
-                // A panicked lookup becomes "unknown", never a missing game.
-                handles.into_iter().map(|h| h.join().unwrap_or(None)).collect()
-            });
-            latest.extend(results);
-        }
+        static CACHE: VersionsCache<Vec<String>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+        let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+        let latest = lookup_builds(&ids, &CACHE, |id| Self::default_builds(client.ok_or(LookupError::NoAnswer)?, id));
 
         let games = entries
             .into_iter()
             .zip(latest)
             .map(|(entry, builds)| {
-                let (status, status_reason) = status_against_default_branch(entry.build_id.as_deref(), builds.as_deref());
+                let list = builds.as_ref().map(|(b, _)| b.as_slice());
+                let (status, mut status_reason) = status_against_default_branch(entry.build_id.as_deref(), list);
+                if let Some((_, Some(age))) = &builds {
+                    let stale = format!("GOG check failed; compared with GOG's answer from {} ago", age_text(*age));
+                    status_reason = Some(status_reason.map_or(stale.clone(), |r| format!("{r} ({stale})")));
+                }
                 Game {
                     launcher: "gog",
                     status,
@@ -380,6 +434,52 @@ mod tests {
             latest_default_branch_build(builds(r#"{"items":[{"build_id":"9","branch":"beta"}]}"#)),
             None
         );
+    }
+
+    /// Runs `lookup_builds` and returns the answers and the ids asked for.
+    fn lookup(
+        ids: &[&str],
+        cache: &VersionsCache<Vec<String>>,
+        answer: impl Fn(&str) -> Result<Vec<String>, LookupError> + Sync,
+    ) -> (Vec<BuildsAnswer>, usize) {
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let answers = lookup_builds(ids, cache, |id| {
+            asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            answer(id)
+        });
+        (answers, asked.into_inner())
+    }
+
+    #[test]
+    fn offline_lookups_stop_after_the_first_batch_and_still_use_the_cache() {
+        use std::time::{Duration, Instant};
+        let ids: Vec<String> = (0..30).map(|i| i.to_string()).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let cache: VersionsCache<Vec<String>> = VersionsCache::default();
+        let hour_ago = Instant::now().checked_sub(Duration::from_secs(3600)).unwrap();
+        cache.lock().unwrap().insert("29".into(), (hour_ago, vec!["old".into()]));
+        let (answers, asked) = lookup(&ids, &cache, |_| Err(LookupError::NoAnswer));
+        assert_eq!((answers.len(), asked), (30, MAX_CONCURRENT_LOOKUPS));
+        assert!(answers[..29].iter().all(Option::is_none));
+        let (builds, age) = answers[29].clone().unwrap();
+        assert_eq!(builds, ["old"]);
+        assert!(age.unwrap() >= Duration::from_secs(3600));
+    }
+
+    #[test]
+    fn unusable_answers_do_not_stop_the_other_lookups() {
+        let ids: Vec<String> = (0..20).map(|i| i.to_string()).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let cache = VersionsCache::default();
+        let (answers, asked) = lookup(&ids, &cache, |id| match id.parse::<u32>().unwrap() {
+            0..8 => Err(LookupError::BadAnswer), // a whole batch of delisted games
+            8 => Err(LookupError::NoAnswer),     // one timeout among good answers
+            _ => Ok(vec![id.to_string()]),
+        });
+        assert_eq!(asked, 20);
+        assert_eq!(answers[19], Some((vec!["19".to_string()], None)));
+        // Good answers are kept, failures are asked again.
+        assert_eq!(lookup(&ids, &cache, |_| Err(LookupError::BadAnswer)).1, 9);
     }
 
     #[test]

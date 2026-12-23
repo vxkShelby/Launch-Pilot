@@ -61,6 +61,7 @@ interface ProviderResult {
   can_launch: boolean;
   can_update: boolean;
   error: string | null;
+  notice: string | null;
 }
 
 // One entry per launcher id. "absent" = provider_data resolved null (not installed).
@@ -942,6 +943,13 @@ function buildLauncherSection(launcher: string, result: ProviderResult, staleErr
     text.textContent = `Check failed: ${staleErr.message}. Showing the list from the last check that worked; statuses may be out of date and are left out of the counts and Update all.`;
     banner.append(text, buildRetryButton(launcher, staleErr));
     body.appendChild(banner);
+  }
+
+  if (result.notice) {
+    const notice = document.createElement("div");
+    notice.className = "lane-banner muted";
+    notice.textContent = result.notice;
+    body.appendChild(notice);
   }
 
   if (needsUpdate.length > 0) {

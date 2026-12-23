@@ -6,16 +6,22 @@ mod shell;
 mod steam_common;
 mod vdf;
 
-/// `%APPDATA%\LaunchPilot` (crash log, settings.json).
-pub(crate) fn data_dir() -> std::path::PathBuf {
-    std::env::var("APPDATA")
-        .map(|p| std::path::PathBuf::from(p).join("LaunchPilot"))
-        .unwrap_or_else(|_| std::path::PathBuf::from("."))
+/// `%APPDATA%\LaunchPilot` (crash log, settings.json). `None` without a usable
+/// `APPDATA`: nothing is written then, instead of into the working directory
+/// (System32 for an autostart, review R11 L8).
+pub(crate) fn data_dir() -> Option<std::path::PathBuf> {
+    data_dir_in(std::env::var_os("APPDATA")?.into())
+}
+
+fn data_dir_in(appdata: std::path::PathBuf) -> Option<std::path::PathBuf> {
+    appdata.is_absolute().then(|| appdata.join("LaunchPilot"))
 }
 
 /// Appends one line to `%APPDATA%\LaunchPilot\crash.log` (best effort).
 fn log_crash(line: &str) {
-    let dir = data_dir();
+    let Some(dir) = data_dir() else {
+        return;
+    };
     let _ = std::fs::create_dir_all(&dir);
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -165,6 +171,13 @@ mod tests {
         assert!(!super::suppress_fatal_box(true, true));
         assert!(!super::suppress_fatal_box(false, false));
         assert!(!super::suppress_fatal_box(true, false));
+    }
+
+    #[test]
+    fn data_dir_is_never_relative() {
+        assert_eq!(super::data_dir_in("C:\\A".into()), Some("C:\\A\\LaunchPilot".into()));
+        assert_eq!(super::data_dir_in("".into()), None);
+        assert_eq!(super::data_dir_in("rel".into()), None);
     }
 
     /// Review R11 H1: without this flag an old signed installer can be served
