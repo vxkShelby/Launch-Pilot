@@ -23,7 +23,7 @@ mod dialogs;
 mod list;
 mod update_all;
 use dialogs::{Dialog, Loaded};
-use list::{Icons, Stops};
+use list::{DrawnRow, Icons, Stops};
 use update_all::{AllMsg, UpdateAll};
 
 /// Same as `ACTION_TIMEOUT_MS` in main.ts.
@@ -171,6 +171,9 @@ pub struct App {
     shown: BTreeMap<String, Lane>,
     shown_order: Vec<String>,
     unpainted: BTreeSet<String>,
+    /// Game key -> how its row was last drawn.
+    drawn_rows: HashMap<String, DrawnRow>,
+    drawn_compact: bool,
     list_input_at: Option<Instant>,
     list_pointer_at: Option<Instant>,
     list_rect: egui::Rect,
@@ -284,6 +287,8 @@ impl App {
             shown: BTreeMap::new(),
             shown_order: Vec::new(),
             unpainted: BTreeSet::new(),
+            drawn_rows: HashMap::new(),
+            drawn_compact: false,
             list_input_at: None,
             list_pointer_at: None,
             list_rect: egui::Rect::NOTHING,
@@ -1206,6 +1211,10 @@ impl App {
             ctx.accesskit_node_builder(ui.unique_id(), |n| n.set_hidden());
         }
         let compact = self.prefs.compact;
+        if self.drawn_compact != compact {
+            self.drawn_compact = compact;
+            self.drawn_rows.clear();
+        }
         if compact {
             ui.spacing_mut().item_spacing.y = 1.0;
         }
@@ -3061,15 +3070,71 @@ mod ui_tests {
         }
     }
 
+    /// Rows out of view keep their place, their name and their focus stop.
+    #[test]
+    fn rows_out_of_view_are_not_laid_out_but_stay_reachable() {
+        let mut h = harness_with(thousand());
+        let name = |i: u32| format!("Game {i:04}, Update available, Steam");
+        assert!(h.query_by_label("Launch Game 0001").is_some());
+        assert!(h.query_by_label("Launch Game 0900").is_none(), "not laid out");
+        assert_eq!(h.get_all_by_label_contains(", Update available, Steam").count(), 1000);
+        // The same places as with every row drawn.
+        let places = |h: &Harness<'static, App>| [1, 500, 999].map(|i| h.get_by_label(&name(i)).rect().center().y);
+        let short = places(&h);
+        h.state_mut().drawn_rows.clear();
+        h.run_steps(1);
+        assert!(h.query_by_label("Launch Game 0900").is_some(), "all drawn once");
+        for (a, b) in short.into_iter().zip(places(&h)) {
+            assert!((a - b).abs() < 15.0, "{a} {b}");
+        }
+        h.run();
+        // Focus on a row far away (list keys, a screen reader) scrolls to it and draws it.
+        h.get_by_label(&name(900)).focus();
+        h.run();
+        assert!(h.get_by_label(&name(900)).is_focused());
+        assert!(h.state().list_rect.contains(h.get_by_label("Launch Game 0900").rect().center()));
+        h.key_press(Key::J);
+        h.run();
+        assert!(h.get_by_label(&name(901)).is_focused());
+        // Tab goes to that row's own buttons.
+        h.key_press(Key::Tab);
+        h.run();
+        assert!(h.get_by_label("Update Game 0901: asks Steam to verify it").is_focused());
+        // Scrolled away with the wheel, the button keeps the focus.
+        h.get_by_label(&name(901)).hover();
+        h.event(egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Wheel,
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 5000.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(60);
+        let button = h.get_by_label("Update Game 0901: asks Steam to verify it");
+        assert!(!h.state().list_rect.contains(button.rect().center()), "scrolled out of view");
+        assert!(button.is_focused());
+        assert!(h.query_by_label("Launch Game 0900").is_none());
+        // A screen reader's click on a far row goes to its first button, as on any row.
+        h.get_by_label(&name(500)).click_accesskit();
+        h.run_steps(10);
+        assert!(h.get_by_label("Update Game 0500: asks Steam to verify it").is_focused());
+    }
+
     /// Measurement, not a check: `cargo test frame_time -- --ignored --nocapture`.
     /// Time spent in `App::ui`, without egui's own layout pass end and painting.
     #[test]
     #[ignore = "prints timings"]
     fn frame_time_with_1000_rows() {
         let mut h = harness_with(thousand());
-        for round in 0..3 {
+        for round in 0..6 {
             let before = h.state().metrics.ui_time;
-            h.run_steps(30);
+            for _ in 0..30 {
+                // Odd rounds: every row laid out, for comparison.
+                if round % 2 == 1 {
+                    h.state_mut().drawn_rows.clear();
+                }
+                h.run_steps(1);
+            }
             let t = h.state().metrics.ui_time - before;
             eprintln!("FRAME round {round}: {:.2} ms", t.as_secs_f64() * 1000.0 / 30.0);
         }

@@ -89,12 +89,34 @@ impl Icons {
     }
 }
 
+/// Rows this far outside the view are still drawn in full.
+const ROW_MARGIN: f32 = 200.0;
+
+/// What is needed to stand in for a row that is out of view.
+pub(super) struct DrawnRow {
+    height: f32,
+    /// The row's own focus stop, then its buttons.
+    ids: Vec<Id>,
+}
+
 /// What the rows of one lane have in common.
 struct LaneInfo<'a> {
     result: &'a ProviderResult,
     name: &'a str,
     /// The latest check failed; these are the games of an older one.
     stale: bool,
+}
+
+/// The accessible name of a row.
+fn row_name(g: &Game, lane: &LaneInfo, ignored: bool) -> String {
+    let mut name = format!("{}, {}, {}", g.name, status_label(g.status), lane.name);
+    if ignored {
+        name.push_str(", ignored");
+    }
+    if lane.stale {
+        name.push_str(", from an older check");
+    }
+    name
 }
 
 /// A group with a role and name for screen readers.
@@ -454,16 +476,57 @@ impl App {
 
     fn rows_ui(&mut self, ui: &mut egui::Ui, games: &[&Game], lane: &LaneInfo, ignored: bool) {
         for (i, g) in games.iter().enumerate() {
+            let key = view::game_key(g);
+            if self.stand_in(ui, g, &key, lane, ignored) {
+                continue;
+            }
             let neighbour = games.get(i + 1).or(i.checked_sub(1).and_then(|i| games.get(i)));
-            self.row_ui(ui, g, lane, ignored, neighbour.map(|g| view::game_key(g)));
+            let top = ui.cursor().top();
+            let ids = self.row_ui(ui, g, lane, ignored, neighbour.map(|g| view::game_key(g)));
+            let row = DrawnRow {
+                height: ui.cursor().top() - top - ui.spacing().item_spacing.y,
+                ids,
+            };
+            self.drawn_rows.insert(key, row);
         }
     }
 
-    fn row_ui(&mut self, ui: &mut egui::Ui, g: &Game, lane: &LaneInfo, ignored: bool, neighbour: Option<String>) {
+    /// A row out of view: only its space and its focus stop, with the same id and
+    /// name as the real one, so the list keys, Tab and screen readers still find
+    /// it. False if the row has to be drawn: in or near the view, never drawn yet
+    /// (height and ids unknown), with a message, or holding the focus.
+    // shortcut: a height is measured again only when the row is next drawn, so after a refresh or
+    // a new window width the scroll bar can be slightly off; measure all again if that shows.
+    fn stand_in(&mut self, ui: &mut egui::Ui, g: &Game, key: &str, lane: &LaneInfo, ignored: bool) -> bool {
+        let Some(row) = self.drawn_rows.get(key) else { return false };
+        let size = egui::vec2(ui.available_width(), row.height);
+        let rect = egui::Rect::from_min_size(ui.cursor().min, size);
+        let focused = ui.memory(|m| m.focused());
+        if ui.clip_rect().expand(ROW_MARGIN).intersects(rect)
+            || self.row_msgs.contains_key(key)
+            || focused.is_some_and(|f| row.ids.contains(&f))
+            || self.focus_now.as_ref().is_some_and(|(_, k)| k == key)
+        {
+            return false;
+        }
+        let id = row.ids[0];
+        ui.allocate_space(size);
+        let r = ui.interact(rect, id, egui::Sense::click());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::ListItem, true, row_name(g, lane, ignored)));
+        // Only a screen reader can click here: draw the row, then go to its first button.
+        if r.clicked() {
+            self.focus_next = Some((g.launcher.into(), key.into()));
+        }
+        self.stops.push(id);
+        true
+    }
+
+    fn row_ui(&mut self, ui: &mut egui::Ui, g: &Game, lane: &LaneInfo, ignored: bool, neighbour: Option<String>) -> Vec<Id> {
         let key = view::game_key(g);
         let (r, launcher_name) = (lane.result, lane.name);
         let pending = !ignored && !lane.stale && g.status == UpdateStatus::UpdateAvailable;
-        let mut buttons: Vec<Id> = Vec::new();
+        // The row's focus stop, then its buttons.
+        let mut ids: Vec<Id> = Vec::new();
         // egui keeps focus by widget id, and automatic ids are positional. Without
         // fixed ids, a refresh that adds or removes a row or a button would leave
         // focus on another game's Update or Launch (review r7 M2). So each row has
@@ -474,15 +537,9 @@ impl App {
             status_chip(ui, g);
             // The row's focus stop; its accessible name summarises the row.
             let row = ui.add(egui::Button::selectable(false, RichText::new(&g.name).strong()).frame(false));
-            let mut summary = format!("{}, {}, {}", g.name, status_label(g.status), launcher_name);
-            if ignored {
-                summary.push_str(", ignored");
-            }
-            if lane.stale {
-                summary.push_str(", from an older check");
-            }
-            row.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::ListItem, true, &summary));
+            row.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::ListItem, true, row_name(g, lane, ignored)));
             let stop = self.stops.push(row.id);
+            ids.push(row.id);
             // `extend`: a label that breaks across lines would use more than one id.
             if ignored {
                 ui.add(egui::Label::new(RichText::new("Ignored").weak()).extend())
@@ -515,7 +572,7 @@ impl App {
                 };
                 let b = ui.add_enabled(!busy, egui::Button::new(text)).on_hover_text(tip);
                 b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, !busy, &name));
-                buttons.push(b.id);
+                ids.push(b.id);
                 if b.clicked() {
                     self.run_action(g, launcher_name, Ask::Update);
                 }
@@ -525,7 +582,7 @@ impl App {
             if pending {
                 let b = ui.button("Ignore").on_hover_text("Leave this update out of the counts, notifications and Update all. It ends when the game is next seen up to date or on a new build.");
                 b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, format!("Ignore this update of {}", g.name)));
-                buttons.push(b.id);
+                ids.push(b.id);
                 if b.clicked() {
                     let entry = IgnoredEntry {
                         label: format!("{} ({launcher_name})", g.name),
@@ -546,7 +603,7 @@ impl App {
             if ignored {
                 let b = ui.button("Restore");
                 b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, format!("Restore {}: stop ignoring its update", g.name)));
-                buttons.push(b.id);
+                ids.push(b.id);
                 if b.clicked() {
                     self.prefs.ignored.remove(&key);
                     self.save_prefs();
@@ -558,7 +615,7 @@ impl App {
             if r.can_launch {
                 let b = ui.add_enabled(!busy, egui::Button::new("Launch"));
                 b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, !busy, format!("Launch {}", g.name)));
-                buttons.push(b.id);
+                ids.push(b.id);
                 if b.clicked() {
                     self.run_action(g, launcher_name, Ask::Launch);
                 }
@@ -569,10 +626,10 @@ impl App {
                 self.focus_now = None;
             }
             if row.clicked() || wanted {
-                let id = *buttons.first().unwrap_or(&row.id);
+                let id = *ids.get(1).unwrap_or(&row.id);
                 ui.memory_mut(|m| m.request_focus(id));
             }
-            self.stops.at.extend(buttons.iter().map(|id| (*id, Some(stop))));
+            self.stops.at.extend(ids.iter().map(|id| (*id, Some(stop))));
         });
         let parts = view::sub_line(g, r.can_update, now_ms() / 1000);
         let details = |ui: &mut egui::Ui| {
@@ -603,6 +660,7 @@ impl App {
             });
         }
         self.row_msg_ui(ui, &key);
+        ids
     }
 
     fn row_msg_ui(&self, ui: &mut egui::Ui, key: &str) {
