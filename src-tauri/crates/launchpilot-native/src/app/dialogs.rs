@@ -518,7 +518,7 @@ impl App {
             None => {}
             Some(Err(e)) => {
                 let color = error_color(ui);
-                live_label(ui, RichText::new(e).color(color));
+                live_label(ui, RichText::new(e.as_str()).color(color));
             }
             Some(Ok(c)) => {
                 live_label(ui, &c.summary);

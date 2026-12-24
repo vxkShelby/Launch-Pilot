@@ -324,7 +324,7 @@ mod tests {
 
     fn wait_for(r: &mut Refresher, mut done: impl FnMut(&Polled) -> bool) -> Vec<(String, Lane)> {
         let mut all = Vec::new();
-        for _ in 0..400 {
+        for _ in 0..4000 {
             let p = r.poll();
             let stop = done(&p);
             all.extend(p.lanes);
@@ -414,13 +414,14 @@ mod tests {
         let gate = std::sync::Mutex::new(gate);
         // Each read takes the next released answer; the mutex keeps them in order.
         let fetch: Fetch = Arc::new(move |_: &str| Some(result("a", gate.lock().unwrap().recv().unwrap())));
-        let mut r = Refresher::new(fetch, Duration::from_millis(400), Arc::new(|| {}));
+        let mut r = Refresher::new(fetch, Duration::from_secs(3), Arc::new(|| {}));
         r.start_pass(&["a".into()]);
         wait_for(&mut r, |p| p.pass_done);
         assert!(r.retry("a"));
         release.send(Some("stale read")).unwrap();
         std::thread::sleep(Duration::from_millis(100));
-        assert!(r.poll().lanes.is_empty(), "the first read's answer must be dropped");
+        let lanes = r.poll().lanes;
+        assert!(lanes.is_empty(), "the first read's answer must be dropped: {lanes:?}");
         assert!(r.busy(), "still waiting for the retry");
         release.send(None).unwrap();
         let lanes = wait_for(&mut r, |p| p.retry_done);

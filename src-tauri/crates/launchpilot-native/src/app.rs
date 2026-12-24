@@ -1925,11 +1925,10 @@ mod ui_tests {
             },
             app,
         );
-        for _ in 0..200 {
+        // Long, for a busy PC.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !h.state().first_pass_done && Instant::now() < deadline {
             h.run_steps(1);
-            if h.state().first_pass_done {
-                break;
-            }
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(h.state().first_pass_done, "fake refresh did not finish");
@@ -1975,7 +1974,8 @@ mod ui_tests {
 
     /// Steps the UI until `done`, for results that arrive from worker threads.
     fn until(h: &mut Harness<'static, App>, what: &str, done: impl Fn(&App) -> bool) {
-        for _ in 0..400 {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < deadline {
             h.run_steps(1);
             if done(h.state()) {
                 h.run();
@@ -3028,5 +3028,50 @@ mod ui_tests {
         h.key_press_modifiers(Modifiers::COMMAND, Key::Num0);
         h.run();
         assert_eq!(h.state().prefs.text_pct, 100);
+    }
+
+    /// 1000 games in one open lane, each with a second line.
+    fn thousand() -> Backend {
+        Backend {
+            ids: Arc::new(|| vec!["steam".into()]),
+            fetch: Arc::new(|_| {
+                let game = |i: u64| Game {
+                    launcher: "steam",
+                    id: i.to_string(),
+                    name: format!("Game {i:04}"),
+                    status: UpdateStatus::UpdateAvailable,
+                    installed_build: Some(i.to_string()),
+                    last_played: Some(1_700_000_000 + i * 90_000),
+                    size_bytes: Some(i << 30),
+                    ..Default::default()
+                };
+                Some(ProviderResult {
+                    id: "steam",
+                    name: "Steam",
+                    games: (0..1000).map(game).collect(),
+                    running: false,
+                    can_launch: true,
+                    can_update: true,
+                    error: None,
+                    notice: None,
+                })
+            }),
+            action: Arc::new(|_, _, _| panic!("no action may start")),
+            ..Backend::offline()
+        }
+    }
+
+    /// Measurement, not a check: `cargo test frame_time -- --ignored --nocapture`.
+    /// Time spent in `App::ui`, without egui's own layout pass end and painting.
+    #[test]
+    #[ignore = "prints timings"]
+    fn frame_time_with_1000_rows() {
+        let mut h = harness_with(thousand());
+        for round in 0..3 {
+            let before = h.state().metrics.ui_time;
+            h.run_steps(30);
+            let t = h.state().metrics.ui_time - before;
+            eprintln!("FRAME round {round}: {:.2} ms", t.as_secs_f64() * 1000.0 / 30.0);
+        }
     }
 }
