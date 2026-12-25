@@ -412,7 +412,9 @@ impl App {
         };
         if app.settings.tray {
             if let Err(e) = app.shell.show_tray(true, &tooltip(None)) {
-                launchpilot_core::log_crash(&format!("native: tray: {e}"));
+                if app.backend.persist {
+                    launchpilot_core::log_crash(&format!("native: tray: {e}"));
+                }
                 app.shell_error =
                     format!("The tray icon could not be created: {e}. Closing the window closes LaunchPilot until it is there.");
             }
