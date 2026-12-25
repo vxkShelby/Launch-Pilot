@@ -21,6 +21,7 @@ mod contrast;
 mod prefs;
 mod refresh;
 mod shell;
+mod theme;
 mod updater;
 mod view;
 

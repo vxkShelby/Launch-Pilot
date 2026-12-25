@@ -3,6 +3,7 @@
 //! file, tray/toast text, the HKCU Run entry). Used by the Tauri app
 //! (`src-tauri`) and the native app (`crates/launchpilot-native`).
 
+pub mod art;
 pub mod commands;
 pub mod fatal;
 pub mod ini;

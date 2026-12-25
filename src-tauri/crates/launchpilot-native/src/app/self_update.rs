@@ -158,7 +158,7 @@ impl App {
             }
             let possible = self.backend.install.is_some();
             let on = possible && !self.self_update.installing && self.update_all.is_none();
-            if add_button(ui, on, egui::Button::new("Install & restart")).clicked() {
+            if theme::button(ui, on, egui::Button::new("Install & restart")).clicked() {
                 self.install_self_update();
             }
             if !possible {

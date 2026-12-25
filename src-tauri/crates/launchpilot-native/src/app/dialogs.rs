@@ -23,23 +23,30 @@ pub(super) enum Dialog {
     Leftovers(Option<Result<Vec<Leftover>, String>>),
     Disk(Option<Result<SpaceReport, String>>),
     Compare(Option<Result<Compared, String>>),
+    /// Recent changes.
+    History,
     UpdateAll {
-        games: Vec<Game>,
-        note: &'static str,
+        choice: Choice,
         space: Option<Result<SpaceReport, String>>,
     },
 }
 
 impl Dialog {
-    fn title(&self) -> &'static str {
-        match self {
+    /// Also its id: one title, one kind of dialog.
+    fn title(&self) -> String {
+        let title = match self {
             Dialog::Settings => "Settings",
             Dialog::Intro => "Welcome to LaunchPilot",
             Dialog::Leftovers(_) => "Leftover folders",
             Dialog::Disk(_) => "Disk usage",
             Dialog::Compare(_) => "Compare with another PC",
-            Dialog::UpdateAll { .. } => "Update all?",
-        }
+            Dialog::History => "Recent changes",
+            Dialog::UpdateAll { choice, .. } => match &choice.scope {
+                View::Launcher(id) => return format!("Update all in {}?", view::launcher_label(id)),
+                _ => "Update all?",
+            },
+        };
+        title.into()
     }
 }
 
@@ -111,7 +118,7 @@ impl App {
         self.load_deadline = None;
         match &mut self.dialog {
             Some(Dialog::Leftovers(slot @ None)) => *slot = Some(Err(e)),
-            Some(Dialog::Disk(slot @ None) | Dialog::UpdateAll { space: slot @ None, .. }) => *slot = Some(Err(e)),
+            Some(Dialog::Disk(slot @ None) | Dialog::UpdateAll { space: slot, .. }) => *slot = Some(Err(e)),
             _ => {}
         }
     }
@@ -151,13 +158,21 @@ impl App {
             }
             match (l, &mut self.dialog) {
                 (Loaded::Leftovers(v), Some(Dialog::Leftovers(slot @ None))) => *slot = Some(Ok(v)),
-                (Loaded::Space(r), Some(Dialog::Disk(slot @ None) | Dialog::UpdateAll { space: slot @ None, .. })) => *slot = Some(Ok(r)),
+                (Loaded::Space(r), Some(Dialog::Disk(slot @ None) | Dialog::UpdateAll { space: slot, .. })) => *slot = Some(Ok(r)),
                 _ => continue,
             }
             self.load_deadline = None;
         }
         if self.load_deadline.is_some_and(|t| Instant::now() >= t) {
             self.load_failed(format!("timed out after {} s", LEFTOVERS_TIMEOUT.as_secs()));
+        }
+    }
+
+    /// "" without hidden launchers, else "`text`: names."
+    fn hidden_note(&self, text: &str) -> String {
+        match self.hidden_names() {
+            n if n.is_empty() => String::new(),
+            n => format!("{text}: {}.", n.join(", ")),
         }
     }
 
@@ -182,8 +197,9 @@ impl App {
         }
         ctx.copy_text(library_json(&games));
         self.say(format!(
-            "Library copied as JSON ({}; names, ids, status and build only, no folder paths).",
-            plural(games.len(), "game")
+            "Library copied as JSON ({}; names, ids, status and build only, no folder paths).{}",
+            plural(games.len(), "game"),
+            self.hidden_note(" Hidden launchers are left out")
         ));
     }
 
@@ -208,16 +224,16 @@ impl App {
         let screen = ctx.content_rect();
         let mut close = false;
         let mut go = false;
-        let modal = egui::Modal::new(Id::unique(("dialog", title))).show(ctx, |ui| {
+        let modal = egui::Modal::new(Id::unique(("dialog", &title))).show(ctx, |ui| {
             let area = ui
                 .stack()
                 .iter()
                 .find(|s| s.kind() == Some(egui::UiKind::Modal))
                 .map(|s| s.unique_id);
             ui.set_width((screen.width() - 48.0).clamp(200.0, 560.0));
-            let heading = ui.add(egui::Label::new(RichText::new(title).heading()).sense(egui::Sense::focusable_noninteractive()));
-            ctx.accesskit_node_builder(heading.id, |n| n.set_role(egui::accesskit::Role::Heading));
-            if matches!(dialog, Dialog::Intro) {
+            let heading = ui.add(egui::Label::new(RichText::new(&title).heading()).sense(egui::Sense::focusable_noninteractive()));
+            mark_heading(&heading, &title);
+            if matches!(dialog, Dialog::Intro | Dialog::History) {
                 // The dialog opens at its top, not scrolled to the button; Enter closes it from there.
                 self.dialog_wants_focus(&heading, "first");
                 close |= heading.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
@@ -232,25 +248,26 @@ impl App {
                         Dialog::Leftovers(found) => self.leftovers_ui(ui, found.as_ref()),
                         Dialog::Disk(report) => self.disk_ui(ui, report.as_ref()),
                         Dialog::Compare(result) => self.compare_ui(ui, result),
-                        Dialog::UpdateAll { games, note, space } => {
-                            let text = self.confirm_text(games, note);
-                            confirm_ui(ui, &text, space.as_ref());
-                        }
+                        Dialog::History => self.history_ui(ui),
+                        Dialog::UpdateAll { choice, space } => self.confirm_ui(ui, choice, space.as_ref()),
                     }
                     self.follow_focus(ui, |a, id| !a.dialog_actions.contains(&id));
                 });
             ui.separator();
             self.said_ui(ui);
             // Fixed ids: a new message above must not take the focus from Close.
-            ui.scope_builder(line(ui, Id::unique(("dialog actions", title))), |ui| {
+            ui.scope_builder(line(ui, Id::unique(("dialog actions", &title))), |ui| {
                 let button = |ui: &mut egui::Ui, text: &str| ui.button(text);
                 let mut actions = Vec::new();
                 match &dialog {
-                    Dialog::UpdateAll { games, note, .. } => {
+                    Dialog::UpdateAll { choice, .. } => {
                         // Cancel first: it is what a stray Enter would press.
                         let cancel = button(ui, "Cancel");
                         self.dialog_wants_focus(&cancel, "first");
-                        let run = button(ui, self.confirm_text(games, note).go);
+                        let games = choice.selected();
+                        let go_text = self.confirm_text(&games, choice.games.len()).go;
+                        let run = theme::primary(ui, go_text);
+                        let run = theme::button(ui, !games.is_empty(), run);
                         close |= cancel.clicked();
                         go = run.clicked();
                         actions.extend([cancel.id, run.id]);
@@ -270,6 +287,16 @@ impl App {
                                 }
                                 actions.push(all.id);
                             }
+                            Dialog::History if !self.prefs.history.is_empty() => {
+                                let clear = button(ui, "Clear");
+                                if clear.clicked() {
+                                    self.prefs.history.clear();
+                                    self.save_prefs();
+                                    self.say("Recent changes cleared.");
+                                    self.dialog_focus = Some("close");
+                                }
+                                actions.push(clear.id);
+                            }
                             _ => ui.skip_ahead_auto_ids(1),
                         }
                         let done = button(ui, if matches!(other, Dialog::Intro) { "Got it" } else { "Close" });
@@ -283,7 +310,7 @@ impl App {
             if let Some(area) = area {
                 let bounds = node_bounds(ui.min_rect());
                 ctx.accesskit_node_builder(area, |n| {
-                    n.set_label(title);
+                    n.set_label(title.as_str());
                     n.set_modal();
                     n.set_bounds(bounds);
                 });
@@ -305,12 +332,13 @@ impl App {
             Dialog::Leftovers(_) => self.open_settings("leftovers"),
             Dialog::Disk(_) => self.open_settings("disk"),
             Dialog::Compare(_) => self.open_settings("compare"),
-            Dialog::Settings => {}
+            Dialog::Settings | Dialog::History => {}
             Dialog::Intro => {
                 self.prefs.intro_seen = true;
                 self.save_prefs();
             }
-            Dialog::UpdateAll { games, .. } => {
+            Dialog::UpdateAll { choice, .. } => {
+                self.choice_at = None;
                 match self.under.take() {
                     None => {}
                     // Its answer may have come while it was covered: read again.
@@ -319,7 +347,7 @@ impl App {
                     Some(d) => self.open_dialog(d, "close"),
                 }
                 if go {
-                    self.run_update_all(games);
+                    self.run_update_all(choice);
                     if self.update_all.is_some() {
                         // The Update all button is disabled while it runs.
                         self.return_to = self.refresh_btn;
@@ -378,7 +406,7 @@ impl App {
                 return;
             }
             Some(Err(e)) => {
-                let color = error_color(ui);
+                let color = theme::of(ui).error;
                 live_label(ui, RichText::new(format!("Could not look for leftovers: {e}")).color(color));
                 return;
             }
@@ -435,13 +463,17 @@ impl App {
             };
             ui.label(format!("{}: {size}{extra}", self.label(&r.launcher)));
         }
+        let hidden = self.hidden_note("Hidden, not read");
+        if !hidden.is_empty() {
+            ui.label(hidden);
+        }
         section(ui, "Steam libraries per drive");
         match report {
             None => {
                 ui.label("Reading free space…");
             }
             Some(Err(e)) => {
-                ui.colored_label(error_color(ui), format!("Could not read the drives: {e}"));
+                ui.colored_label(theme::of(ui).error, format!("Could not read the drives: {e}"));
             }
             Some(Ok(rep)) => {
                 if rep.drives.is_empty() && rep.unplaced == 0 {
@@ -516,7 +548,7 @@ impl App {
         match result {
             None => {}
             Some(Err(e)) => {
-                let color = error_color(ui);
+                let color = theme::of(ui).error;
                 live_label(ui, RichText::new(e.as_str()).color(color));
             }
             Some(Ok(c)) => {
@@ -543,17 +575,73 @@ impl App {
         }
     }
 
+    fn confirm_ui(&mut self, ui: &mut egui::Ui, choice: &mut Choice, space: Option<&Result<SpaceReport, String>>) {
+        if choice.changed {
+            ui.strong("The list changed after this dialog opened. Check it again.");
+        }
+        let games = choice.selected();
+        let text = self.confirm_text(&games, choice.games.len());
+        ui.label(&text.ask);
+        ui.weak("Most recently played first; games without a known date come last, by name.");
+        for g in &choice.games {
+            let key = view::game_key(g);
+            let mut on = choice.chosen.contains(&key);
+            let mut sub = vec![self.label(g.launcher)];
+            if let Some(d) = g.last_played.and_then(view::format_date) {
+                sub.push(format!("Last played {d}"));
+            }
+            sub.push(match g.update_bytes_total {
+                Some(b) => format!("{} to download", format_size(Some(b))),
+                None => "Download size unknown".into(),
+            });
+            ui.scope_builder(line(ui, Id::unique(("choice", &key))), |ui| {
+                let r = ui.checkbox(&mut on, &g.name);
+                let name = format!("{}, {}", g.name, sub.join(", "));
+                r.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::CheckBox, true, on, &name));
+                ui.weak(sub.join(" · "));
+                if r.changed() {
+                    if on {
+                        choice.chosen.insert(key);
+                    } else {
+                        choice.chosen.remove(&key);
+                    }
+                    self.choice_changed();
+                }
+            });
+        }
+        ui.add_space(6.0);
+        for l in &text.launchers {
+            ui.label(format!("• {l}"));
+        }
+        if !text.size.is_empty() {
+            ui.label(&text.size);
+        }
+        if !games.is_empty() {
+            // After a tick the old lines stay, disabled, until the new ones are here.
+            ui.scope(|ui| {
+                if self.choice_at.is_some() {
+                    ui.disable();
+                }
+                space_ui(ui, space);
+            });
+        }
+        ui.weak("Only Steam takes a request for a specific game; other launchers are opened once and you start the updates there. What happens next is up to each launcher, which may also update games you left out.");
+    }
+
     fn compare(&self) -> Result<Compared, String> {
         let here = self.library_entries();
         let there = parse_library(self.compare_text.trim())?;
-        let d = compare_libraries(&here, &there);
+        let read = |g: &&LibraryEntry| !self.prefs.hidden.contains(&g.launcher);
+        let comparable: Vec<LibraryEntry> = there.iter().filter(read).cloned().collect();
+        let d = compare_libraries(&here, &comparable);
         let who = |g: &LibraryEntry| format!("{} ({})", g.name, view::launcher_label(&g.launcher));
         let build = |g: &LibraryEntry| g.build.clone().unwrap_or_default();
         Ok(Compared {
             summary: format!(
-                "This PC: {}. Other PC: {}.",
+                "This PC: {}. Other PC: {}.{}",
                 plural(here.len(), "game"),
-                plural(there.len(), "game")
+                plural(there.len(), "game"),
+                self.hidden_note(" Hidden on this PC, so not compared")
             ),
             lists: [
                 ("Only on this PC".into(), d.only_here.iter().map(who).collect(), "None."),
@@ -605,12 +693,8 @@ fn short_of_space(r: &SpaceReport) -> String {
     )
 }
 
-fn confirm_ui(ui: &mut egui::Ui, text: &update_all::Confirm, space: Option<&Result<SpaceReport, String>>) {
-    ui.label(&text.ask);
-    for l in &text.launchers {
-        ui.label(format!("• {l}"));
-    }
-    ui.label(&text.size);
+/// What the drives have room for.
+fn space_ui(ui: &mut egui::Ui, space: Option<&Result<SpaceReport, String>>) {
     // If the check fails, free space is just not shown; the size above still holds.
     if let Some(Ok(r)) = space {
         for d in &r.drives {
@@ -638,9 +722,8 @@ fn confirm_ui(ui: &mut egui::Ui, text: &update_all::Confirm, space: Option<&Resu
         }
         let warning = short_of_space(r);
         if !warning.is_empty() {
-            let color = error_color(ui);
+            let color = theme::of(ui).error;
             live_label(ui, RichText::new(warning).color(color));
         }
     }
-    ui.weak("Only Steam takes a request for a specific game; other launchers are opened once and you start the updates there. What happens next is up to each launcher.");
 }

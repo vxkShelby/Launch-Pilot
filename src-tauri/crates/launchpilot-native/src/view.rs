@@ -30,15 +30,19 @@ pub fn game_key(g: &Game) -> String {
 pub enum StatusFilter {
     #[default]
     All,
+    /// What the Overview lists; not one of the choices.
     Pending,
+    UpdateAvailable,
+    Updating,
     UpToDate,
     Unknown,
 }
 
 impl StatusFilter {
-    pub const ALL: [(StatusFilter, &'static str); 4] = [
+    pub const CHOICES: [(StatusFilter, &'static str); 5] = [
         (StatusFilter::All, "All"),
-        (StatusFilter::Pending, "Needs update"),
+        (StatusFilter::UpdateAvailable, "Update available"),
+        (StatusFilter::Updating, "Updating"),
         (StatusFilter::UpToDate, "Up to date"),
         (StatusFilter::Unknown, "Unknown"),
     ];
@@ -75,6 +79,8 @@ pub fn matches(g: &Game, launcher_name: &str, ignored: bool, query: &str, filter
         StatusFilter::All => true,
         _ if ignored => false,
         StatusFilter::Pending => matches!(g.status, UpdateStatus::UpdateAvailable | UpdateStatus::Updating),
+        StatusFilter::UpdateAvailable => g.status == UpdateStatus::UpdateAvailable,
+        StatusFilter::Updating => g.status == UpdateStatus::Updating,
         StatusFilter::UpToDate => g.status == UpdateStatus::UpToDate,
         StatusFilter::Unknown => g.status == UpdateStatus::Unknown,
     }
@@ -354,10 +360,12 @@ fn md_cell(s: &str) -> String {
 }
 
 /// "Copy report": Markdown table of every game of the lanes read OK (web `buildReport`).
-/// `lanes` = (launcher name, games) of good reads; `failed` = names of lanes whose check failed.
+/// `lanes` = (launcher name, games) of good reads; `failed` = names of lanes whose check failed;
+/// `hidden` = names of the launchers the user hid.
 pub fn build_report(
     lanes: &[(String, Vec<Game>)],
     failed: &[String],
+    hidden: &[String],
     is_ignored: impl Fn(&Game) -> bool,
     sort: SortMode,
     generated: &str,
@@ -406,6 +414,12 @@ pub fn build_report(
     if !failed.is_empty() {
         lines.extend([String::new(), format!("Not included (latest check failed): {}.", failed.join(", "))]);
     }
+    if !hidden.is_empty() {
+        lines.extend([
+            String::new(),
+            format!("Not included (hidden in LaunchPilot, not checked): {}.", hidden.join(", ")),
+        ]);
+    }
     lines.join("\n") + "\n"
 }
 
@@ -418,13 +432,15 @@ mod tests {
         let r = build_report(
             &[("Steam".into(), vec![g])],
             &["GOG Galaxy".into()],
+            &["Epic Games".into()],
             |_| false,
             SortMode::Name,
             "now",
         );
         assert!(r.contains("| Steam | A\\|B \\*C\\* | Up to date | — | — |"), "{r}");
         assert!(r.contains("x\\_y"));
-        assert!(r.ends_with("Not included (latest check failed): GOG Galaxy.\n"));
+        assert!(r.contains("Not included (latest check failed): GOG Galaxy.\n"));
+        assert!(r.ends_with("Not included (hidden in LaunchPilot, not checked): Epic Games.\n"));
     }
 
     use super::*;
@@ -447,6 +463,8 @@ mod tests {
             matches(&g, "Steam", false, "steam", StatusFilter::All),
             "launcher name is searchable"
         );
+        assert!(matches(&g, "Steam", false, "", StatusFilter::UpdateAvailable));
+        assert!(!matches(&g, "Steam", false, "", StatusFilter::Updating));
         assert!(!matches(&g, "Steam", false, "", StatusFilter::UpToDate));
         assert!(!matches(&g, "Steam", true, "", StatusFilter::Pending));
         assert!(matches(&g, "Steam", true, "", StatusFilter::All));

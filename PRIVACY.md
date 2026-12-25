@@ -109,6 +109,18 @@ PC (`steamapps\workshop\appworkshop_<appid>.acf`), data the last check already
 loaded, and free space per drive. Text pasted into Compare is only read in the
 window and is not saved.
 
+**Covers (native app, not released yet).** For installed Steam games the native
+app shows pictures that Steam has already cached on this PC. It reads them from
+`<Steam>\appcache\librarycache\<appid>\` and from nowhere else, keeps the ones
+on screen in memory only, and never downloads, copies or changes them. A game
+whose picture is not in that folder, and every game of another launcher, is
+shown without one. This adds **no network request** and stores nothing.
+
+The native app keeps its preferences in `%APPDATA%\LaunchPilot\native-ui.json`:
+the same kinds of settings as in the table above, plus the launchers you chose to
+hide and the latest 200 entries of **Recent changes** (game name, what changed,
+and when a check noticed it), which you can clear in that dialog.
+
 ## Changes to this policy
 
 Any change to what LaunchPilot sends or stores is listed in

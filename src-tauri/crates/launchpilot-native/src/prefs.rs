@@ -4,9 +4,9 @@
 //! the WebView2 profile and is NOT migrated (UNVERIFIED whether it could be
 //! read without WebView2; not attempted).
 
-use launchpilot_core::logic::{parse_clock, IgnoredEntry, StoredSnapshot};
+use launchpilot_core::logic::{parse_clock, HistoryEntry, IgnoredEntry, StoredSnapshot, MAX_HISTORY};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "snake_case")]
@@ -43,6 +43,24 @@ impl SortMode {
     }
 }
 
+/// How the game list is laid out.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Density {
+    #[default]
+    Comfortable,
+    Compact,
+    Tiles,
+}
+
+impl Density {
+    pub const ALL: [(Density, &'static str); 3] = [
+        (Density::Comfortable, "Comfortable rows"),
+        (Density::Compact, "Compact rows"),
+        (Density::Tiles, "Tiles"),
+    ];
+}
+
 /// Same choices as the web UI (`REFRESH_CHOICES`, `ZOOM_STEPS`).
 pub const REFRESH_CHOICES: [u32; 4] = [0, 15, 30, 60];
 pub const TEXT_STEPS: [u32; 6] = [100, 110, 125, 150, 175, 200];
@@ -54,13 +72,20 @@ pub struct Prefs {
     pub refresh_minutes: u32,
     /// Text size in percent, 100..=200.
     pub text_pct: u32,
+    pub density: Density,
+    /// Read from files older than `density`, never written.
+    #[serde(skip_serializing)]
     pub compact: bool,
     pub sort: SortMode,
     pub urgent_first: bool,
     pub lane_order: Vec<String>,
+    /// Launchers the user hid: not checked, listed or counted.
+    pub hidden: BTreeSet<String>,
     /// key `launcher:gameId`.
     pub ignored: BTreeMap<String, IgnoredEntry>,
     pub last_seen: Option<StoredSnapshot>,
+    /// What changed between checks, newest first.
+    pub history: Vec<HistoryEntry>,
     /// Quiet hours: toasts are held from `quiet_from` until `quiet_to` ("HH:MM").
     pub quiet_on: bool,
     pub quiet_from: String,
@@ -77,12 +102,15 @@ impl Default for Prefs {
             theme: Theme::System,
             refresh_minutes: 30,
             text_pct: 100,
+            density: Density::Comfortable,
             compact: false,
             sort: SortMode::Name,
             urgent_first: true,
             lane_order: Vec::new(),
+            hidden: BTreeSet::new(),
             ignored: BTreeMap::new(),
             last_seen: None,
+            history: Vec::new(),
             quiet_on: false,
             quiet_from: "22:00".into(),
             quiet_to: "08:00".into(),
@@ -96,6 +124,10 @@ impl Prefs {
     /// Out-of-range values from a hand-edited file are clamped, not trusted.
     pub fn sanitized(mut self) -> Self {
         self.text_pct = self.text_pct.clamp(100, 200);
+        if std::mem::take(&mut self.compact) && self.density == Density::Comfortable {
+            self.density = Density::Compact;
+        }
+        self.history.truncate(MAX_HISTORY);
         if !REFRESH_CHOICES.contains(&self.refresh_minutes) {
             self.refresh_minutes = 30;
         }
@@ -137,6 +169,8 @@ mod tests {
         let q: Prefs = serde_json::from_str(r#"{"quiet_on": true, "quiet_from": "25:00", "quiet_to": "07:00"}"#).unwrap();
         let q = q.sanitized();
         assert_eq!((q.quiet_on, q.quiet_from.as_str(), q.quiet_to.as_str()), (false, "22:00", "08:00"));
+        let old: Prefs = serde_json::from_str(r#"{"compact": true}"#).unwrap();
+        assert_eq!(old.sanitized().density, Density::Compact);
         let round: Prefs = serde_json::from_str(&serde_json::to_string(&Prefs::default()).unwrap()).unwrap();
         assert_eq!(round, Prefs::default());
     }

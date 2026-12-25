@@ -25,6 +25,9 @@ base64 = "0.23"
 minisign-verify = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 semver = "1"
+# Decodes and shrinks covers. eframe already brings this crate with its png feature;
+# jpeg adds zune-jpeg and zune-core to this program (both were in Cargo.lock).
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 # glow (OpenGL) instead of the default wgpu: smaller exe; accesskit for UI Automation;
 # clipboard for Copy report and text-field paste.
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow"] }

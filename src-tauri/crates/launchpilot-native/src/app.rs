@@ -2,32 +2,37 @@
 //! Behaviour follows src/main.ts v0.9.7; differences are marked `PORT:`.
 
 use crate::contrast::{self, Palette};
-use crate::prefs::{self, Prefs, SortMode, Theme, REFRESH_CHOICES, TEXT_STEPS};
+use crate::prefs::{self, Density, Prefs, SortMode, Theme, REFRESH_CHOICES, TEXT_STEPS};
 use crate::refresh::{now_ms, Lane, Refresher, PROVIDER_TIMEOUT};
 use crate::shell::{Shell, ShellEvent, ShellParts};
+use crate::theme;
 use crate::view::{self, StatusFilter};
-use eframe::egui::{self, Color32, Id, Key, Modifiers, RichText};
+use eframe::egui::{self, Id, Key, Modifiers, RichText};
 use launchpilot_core::commands::{self as core, IconPixels, PendingItem, ProviderResult, SpaceReport};
 use launchpilot_core::leftovers::Leftover;
 use launchpilot_core::logic::{
-    self, changes_text, count_pending, diff_pending, diff_snapshots, ignore_verdict, keep_failed_lanes, order_lanes, pending_label, plural,
-    status_label, IgnoreVerdict, IgnoredEntry, PendingGame, SnapEntry, Snapshot, StoredSnapshot,
+    self, add_to_history, changes_text, count_pending, diff_pending, diff_snapshots, ignore_verdict, keep_failed_lanes, order_lanes,
+    pending_label, plural, status_label, without_launchers, IgnoreVerdict, IgnoredEntry, PendingGame, SnapEntry, Snapshot, StoredSnapshot,
 };
 use launchpilot_core::providers::{Game, UpdateStatus};
 use launchpilot_core::shell::{toast_body, tooltip, Settings};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod covers;
 mod dialogs;
 mod list;
 mod self_update;
 mod update_all;
+mod views;
+use covers::{Covers, ReadArt};
 use dialogs::{Dialog, Loaded};
 use list::{DrawnRow, Icons, Stops};
 use self_update::{CheckUpdate, InstallUpdate, SelfUpdate};
-use update_all::{AllMsg, UpdateAll};
+use update_all::{AllMsg, Choice, UpdateAll};
+use views::View;
 
 /// Same as `ACTION_TIMEOUT_MS` in main.ts.
 const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
@@ -39,15 +44,10 @@ const SAID_FOR: Duration = Duration::from_secs(10);
 /// after the pointer last moved over it (web `REORDER_QUIET_MS`, `POINTER_HOLD_MS`).
 const INPUT_HOLD: Duration = Duration::from_secs(1);
 const POINTER_HOLD: Duration = Duration::from_secs(15);
+/// The key hints in the bottom bar need this much room.
+const HINT_FROM: f32 = 480.0;
 /// Toasts held back by quiet hours are looked at again this often.
 const HELD_TOASTS_EVERY: Duration = Duration::from_secs(60);
-/// Secondary text per theme. egui's default (text colour at 60 % alpha) is
-/// under 3:1; these are at least 4.5:1 on the panel (WCAG 1.4.3, tested below).
-const WEAK_TEXT: [(egui::Theme, Color32); 2] = [
-    (egui::Theme::Dark, Color32::from_gray(165)),
-    (egui::Theme::Light, Color32::from_gray(85)),
-];
-
 pub type Fetch = Arc<dyn Fn(&str) -> Option<ProviderResult> + Send + Sync>;
 pub type Action = Arc<dyn Fn(&str, &str, bool) -> Result<(), String> + Send + Sync>;
 
@@ -63,6 +63,8 @@ pub struct Backend {
     pub action: Action,
     /// (launcher, game id or None for the launcher itself).
     pub icon: ReadIcon,
+    /// (launcher, game id, which picture): the file from the launcher's cache.
+    pub art: ReadArt,
     pub space: Space,
     pub leftovers: Arc<dyn Fn() -> Vec<Leftover> + Send + Sync>,
     /// Is there a newer LaunchPilot?
@@ -86,6 +88,7 @@ impl Backend {
                 }
             }),
             icon: Arc::new(|l, g| g.map_or_else(|| core::launcher_icon(l), |g| core::game_icon(l, g))),
+            art: Arc::new(launchpilot_core::art::game_art),
             space: Arc::new(core::update_space),
             leftovers: Arc::new(launchpilot_core::leftovers::find),
             check_update: Arc::new(crate::updater::check),
@@ -101,6 +104,7 @@ impl Backend {
             fetch: Arc::new(|_| None),
             action: Arc::new(|_, _, _| Ok(())),
             icon: Arc::new(|_, _| None),
+            art: Arc::new(|_, _, _| None),
             space: Arc::new(|_| SpaceReport {
                 drives: Vec::new(),
                 unplaced: 0,
@@ -175,6 +179,10 @@ pub struct App {
     backend: Backend,
     refresher: Refresher,
     pub prefs: Prefs,
+    view: View,
+    /// Every launcher LaunchPilot knows, also the hidden ones.
+    all_ids: Vec<String>,
+    /// The ones that are read.
     ids: Vec<String>,
     lanes: BTreeMap<String, Lane>,
     /// What the list shows: `lanes`, except for answers held back in `unpainted`
@@ -184,16 +192,20 @@ pub struct App {
     unpainted: BTreeSet<String>,
     /// Game key -> how its row was last drawn.
     drawn_rows: HashMap<String, DrawnRow>,
-    drawn_compact: bool,
+    drawn_density: Density,
     list_input_at: Option<Instant>,
     list_pointer_at: Option<Instant>,
     list_rect: egui::Rect,
     /// Launchers read successfully since the last `prune_ignored`.
     fresh_reads: BTreeSet<String>,
     open_state: HashMap<String, bool>,
+    /// Lanes the user closed or opened on the Overview.
+    overview_open: HashMap<String, bool>,
+    not_found_open: bool,
     /// Open state of a lane's "up to date" part, once the user chose.
     rest_open: HashMap<String, bool>,
     icons: Icons,
+    covers: Covers,
     query: String,
     filter: StatusFilter,
     /// Polite live region: every message is its own line, so none replaces
@@ -249,6 +261,11 @@ pub struct App {
     /// When to speak the filter result (typing has paused).
     say_filter_at: Option<Instant>,
     focus_search: bool,
+    /// Focus the sidebar entry of the current view, or this status filter.
+    focus_nav: bool,
+    focus_chip: Option<StatusFilter>,
+    /// The next frame shows the list from its top.
+    scroll_top: bool,
     search_focused: bool,
     refresh_btn: Option<Id>,
     settings_btn: Option<Id>,
@@ -270,6 +287,10 @@ pub struct App {
     /// Text pasted into "Compare with another PC".
     compare_text: String,
     update_all: Option<UpdateAll>,
+    /// Hidden launchers, for a running Update all.
+    skip: Arc<Mutex<BTreeSet<String>>>,
+    /// When to read the drives again for a changed choice of games.
+    choice_at: Option<Instant>,
     self_update: SelfUpdate,
     all_tx: Sender<AllMsg>,
     all_rx: Receiver<AllMsg>,
@@ -294,24 +315,31 @@ impl App {
         let (load_tx, load_rx) = channel();
         let (all_tx, all_rx) = channel();
         let icons = Icons::new(backend.icon.clone(), wake.clone());
+        let covers = Covers::new(backend.art.clone(), wake.clone());
+        let skip = Arc::new(Mutex::new(prefs.hidden.clone()));
         let mut app = App {
             backend,
             refresher,
             prefs,
+            view: View::default(),
+            all_ids: Vec::new(),
             ids: Vec::new(),
             lanes: BTreeMap::new(),
             shown: BTreeMap::new(),
             shown_order: Vec::new(),
             unpainted: BTreeSet::new(),
             drawn_rows: HashMap::new(),
-            drawn_compact: false,
+            drawn_density: Density::default(),
             list_input_at: None,
             list_pointer_at: None,
             list_rect: egui::Rect::NOTHING,
             fresh_reads: BTreeSet::new(),
             open_state: HashMap::new(),
+            overview_open: HashMap::new(),
+            not_found_open: false,
             rest_open: HashMap::new(),
             icons,
+            covers,
             query: String::new(),
             filter: StatusFilter::All,
             said: Vec::new(),
@@ -351,6 +379,9 @@ impl App {
             filter_result: (0, String::new()),
             say_filter_at: None,
             focus_search: false,
+            focus_nav: false,
+            focus_chip: None,
+            scroll_top: false,
             search_focused: false,
             refresh_btn: None,
             settings_btn: None,
@@ -365,6 +396,8 @@ impl App {
             dialog_actions: Vec::new(),
             compare_text: String::new(),
             update_all: None,
+            skip,
+            choice_at: None,
             self_update: SelfUpdate::default(),
             all_tx,
             all_rx,
@@ -449,7 +482,8 @@ impl App {
             self.queued_by_user |= user_started;
             return;
         }
-        self.ids = (self.backend.ids)();
+        self.all_ids = (self.backend.ids)();
+        self.apply_hidden();
         for id in &self.ids {
             self.lanes.entry(id.clone()).or_insert(Lane::Loading);
             self.shown.entry(id.clone()).or_insert(Lane::Loading);
@@ -532,7 +566,10 @@ impl App {
     pub fn tick(&mut self) {
         let polled = self.refresher.poll();
         for (id, lane) in polled.lanes {
-            self.set_lane(id, lane);
+            // Hidden while it was read: the answer is dropped.
+            if self.ids.contains(&id) {
+                self.set_lane(id, lane);
+            }
         }
         if polled.pass_done || polled.retry_done {
             self.finish_pass(polled.pass_done);
@@ -583,6 +620,7 @@ impl App {
         self.row_msgs.retain(|_, m| m.until > Instant::now());
         self.said.retain(|m| m.until > Instant::now());
         self.poll_dialogs();
+        self.poll_choice();
         self.poll_update_all();
         self.poll_self_update();
         if !self.held_toasts.is_empty() && self.toasts_checked.elapsed() >= HELD_TOASTS_EVERY {
@@ -592,7 +630,7 @@ impl App {
             self.say_filter_at = None;
             self.say(logic::filter_announcement(
                 self.filter_result.0,
-                self.filtering(),
+                self.filtering() || self.view != View::All,
                 &self.filter_result.1,
             ));
         }
@@ -782,7 +820,10 @@ impl App {
         if let Some(t) = self.refresher.next_deadline() {
             d = d.min(t);
         }
-        for t in [self.refresh_at, self.say_filter_at, self.exit_at].into_iter().flatten() {
+        for t in [self.refresh_at, self.say_filter_at, self.choice_at, self.exit_at]
+            .into_iter()
+            .flatten()
+        {
             d = d.min(t.saturating_duration_since(Instant::now()));
         }
         if let Some(m) = self
@@ -809,7 +850,7 @@ impl App {
     }
 
     fn filtering(&self) -> bool {
-        !self.query.trim().is_empty() || self.filter != StatusFilter::All
+        !self.query.trim().is_empty() || self.active_filter() != StatusFilter::All
     }
 
     fn ok_results(&self) -> impl Iterator<Item = (&String, &ProviderResult)> {
@@ -873,6 +914,7 @@ impl App {
             return;
         }
         self.first_pass_done = true;
+        self.covers.look_again();
         let now = now_ms();
         self.last_checked = Some(now);
         if self.metrics.first_pass_ms.is_none() {
@@ -976,19 +1018,25 @@ impl App {
             self.snapshot_from_earlier_session = true;
         }
         let next = self.take_snapshot(now);
-        let prev = self.last_snapshot.take();
+        let hidden = |id: &str| self.prefs.hidden.contains(id);
+        let prev = self.last_snapshot.as_ref().map(|s| without_launchers(s, hidden));
         let stored = keep_failed_lanes(prev.as_ref(), next.clone());
         self.last_snapshot = Some(stored.clone());
         self.prefs.last_seen = Some(stored);
         let earlier = std::mem::take(&mut self.snapshot_from_earlier_session);
+        let changes = prev.as_ref().map(|prev| {
+            diff_snapshots(
+                &prev.games,
+                &next.games,
+                |l| prev.ok.iter().any(|x| x == l) && next.ok.iter().any(|x| x == l),
+                |k| self.prefs.ignored.contains_key(k),
+            )
+        });
+        let changes = changes.unwrap_or_default();
+        add_to_history(&mut self.prefs.history, &changes, now);
         self.save_prefs();
         let Some(prev) = prev else { return String::new() };
-        let text = changes_text(&diff_snapshots(
-            &prev.games,
-            &next.games,
-            |l| prev.ok.iter().any(|x| x == l) && next.ok.iter().any(|x| x == l),
-            |k| self.prefs.ignored.contains_key(k),
-        ));
+        let text = changes_text(&changes);
         if !text.is_empty() {
             let when = view::format_time_ms(prev.at, now);
             self.changes_line = if earlier {
@@ -1049,22 +1097,9 @@ impl App {
         if self.look != Some(contrast) {
             self.look = Some(contrast);
             contrast::set(ctx, contrast);
-            ctx.request_repaint(); // this frame's `Ui` still has the old style
-            for (theme, weak) in WEAK_TEXT {
-                ctx.style_mut_of(theme, |s| {
-                    s.spacing.scroll = Default::default();
-                    if let Some(p) = contrast {
-                        s.visuals = p.visuals();
-                        // The scroll bar must not fade into the background.
-                        s.spacing.scroll.dormant_handle_opacity = 1.0;
-                        s.spacing.scroll.active_handle_opacity = 1.0;
-                        s.spacing.scroll.interact_handle_opacity = 1.0;
-                    } else {
-                        s.visuals = theme.default_visuals();
-                        s.visuals.weak_text_color = Some(weak);
-                    }
-                });
-            }
+            theme::apply(ctx, contrast);
+            ctx.request_repaint(); // what is behind this frame's `Ui` has the old colour
+            self.drawn_rows.clear(); // measured with the old style
         }
         let z = self.prefs.text_pct as f32 / 100.0;
         if (ctx.zoom_factor() - z).abs() > f32::EPSILON {
@@ -1150,6 +1185,7 @@ impl App {
         }
         let focused = ctx.memory(|m| m.focused());
         let at = focused.and_then(|f| self.stops.at.get(&f).copied());
+        let tiles = self.prefs.density == Density::Tiles;
         if let (Some(f), Some(_)) = (focused, at) {
             // Else egui moves focus to the widget above or below, a button too.
             ctx.memory_mut(|m| {
@@ -1157,6 +1193,7 @@ impl App {
                     f,
                     egui::EventFilter {
                         vertical_arrows: true,
+                        horizontal_arrows: tiles,
                         ..Default::default()
                     },
                 )
@@ -1164,20 +1201,28 @@ impl App {
         }
         let applies = |letter| logic::list_key_applies(letter, at.is_some(), focused.is_none(), self.prefs.single_keys);
         let (letters, arrows) = (applies(true), applies(false));
-        let (down, up) = ctx.input_mut(|i| {
-            let mut key =
-                |letter, arrow| (letters && i.consume_key(Modifiers::NONE, letter)) || (arrows && i.consume_key(Modifiers::NONE, arrow));
-            (key(Key::J, Key::ArrowDown), key(Key::K, Key::ArrowUp))
+        let (down, up, next, back) = ctx.input_mut(|i| {
+            let mut key = |on, key| on && i.consume_key(Modifiers::NONE, key);
+            let (down, up) = (key(arrows, Key::ArrowDown), key(arrows, Key::ArrowUp));
+            let next = key(letters, Key::J) | key(arrows && tiles, Key::ArrowRight);
+            (down, up, next, key(letters, Key::K) | key(arrows && tiles, Key::ArrowLeft))
         });
-        let last = self.stops.order.len().saturating_sub(1);
-        if (down || up) && !self.stops.order.is_empty() {
-            let next = match at.flatten() {
-                None if down => 0,
+        let order = &self.stops.order;
+        let last = order.len().saturating_sub(1);
+        let forward = down || next;
+        if (forward || up || back) && !order.is_empty() {
+            let to = match at.flatten() {
+                None if forward => 0,
                 None => last,
-                Some(i) if down => (i + 1).min(last),
+                // Tiles: to the one below or above, not to the next one.
+                Some(i) if tiles && (down || up) => {
+                    let place = |id: &Id| ctx.read_response(*id).map_or((0.0, 0.0), |r| (r.rect.left(), r.rect.top()));
+                    logic::row_step(&order.iter().map(place).collect::<Vec<_>>(), i, down)
+                }
+                Some(i) if forward => (i + 1).min(last),
                 Some(i) => i.saturating_sub(1),
             };
-            let id = self.stops.order[next];
+            let id = order[to];
             ctx.memory_mut(|m| m.request_focus(id));
         }
     }
@@ -1220,19 +1265,26 @@ impl App {
         }
     }
 
+    fn reorder(&mut self) {
+        self.shown_order = order_lanes(&self.ids, |id| self.lane_rank(id), &self.prefs.lane_order, self.prefs.urgent_first);
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let t0 = Instant::now();
         let ctx = ui.ctx().clone();
         self.apply_look(&ctx);
+        ui.set_style(ctx.style_of(ctx.theme())); // it was made before the look changed
         self.watch_list_input(&ctx);
         self.handle_keys(&ctx);
         self.icons.poll(&ctx);
+        self.covers.poll(&ctx);
         if self.hold().is_zero() {
             for id in std::mem::take(&mut self.unpainted) {
                 self.paint(&id);
             }
-            self.shown_order = order_lanes(&self.ids, |id| self.lane_rank(id), &self.prefs.lane_order, self.prefs.urgent_first);
+            self.reorder();
         }
+        self.check_view();
         self.focus_now = self.focus_next.take();
         // For one more frame egui drops focus from everything outside the closed dialog.
         if self.focus_back.is_some() && self.dialog.is_none() {
@@ -1248,34 +1300,58 @@ impl App {
             // everything behind it away from screen readers (an inert background).
             ctx.accesskit_node_builder(ui.unique_id(), |n| n.set_hidden());
         }
-        let compact = self.prefs.compact;
-        if self.drawn_compact != compact {
-            self.drawn_compact = compact;
+        let density = self.prefs.density;
+        if self.drawn_density != density {
+            self.drawn_density = density;
             self.drawn_rows.clear();
         }
-        if compact {
-            ui.spacing_mut().item_spacing.y = 1.0;
-        }
 
-        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        let width = if ui.available_width() < theme::NARROW {
+            theme::SIDEBAR_NARROW
+        } else {
+            theme::SIDEBAR
+        };
+        let side = egui::Panel::left("sidebar").resizable(false).exact_size(width);
+        side.frame(theme::sidebar(ui)).show(ui, |ui| self.sidebar_ui(ui));
+        egui::Panel::top("top bar").frame(theme::bar(ui)).show(ui, |ui| {
+            self.top_bar(ui);
+            if self.view != View::Overview {
+                self.toolbar(ui);
+            }
+        });
+        egui::Panel::bottom("status")
+            .frame(theme::bar(ui))
+            .show(ui, |ui| self.status_bar(ui));
         let mut rows = 0;
+        self.stops = Stops::default();
         self.list_rect = egui::CentralPanel::default()
+            .frame(theme::page(ui))
             .show(ui, |ui| {
-                if compact {
-                    ui.spacing_mut().item_spacing.y = 1.0;
+                let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                if std::mem::take(&mut self.scroll_top) {
+                    area = area.vertical_scroll_offset(0.0);
                 }
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                area.show(ui, |ui| {
+                    if self.view == View::Overview {
+                        self.overview_ui(ui);
+                        if self.has_toolbar() {
+                            self.toolbar(ui);
+                        }
+                    }
+                    if density == Density::Compact {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                    }
                     rows = self.list_ui(ui);
                     if !modal {
-                        self.follow_focus(ui, |a, id| a.stops.at.contains_key(&id));
+                        self.follow_focus(ui, |a, id| a.stops.at.contains_key(&id) || a.stops.near.contains(&id));
                     }
                 });
             })
             .response
             .rect;
         self.dialogs_ui(&ctx);
-        focus_ring(&ctx);
+        self.covers.end_frame();
+        theme::focus_ring(&ctx);
         if self.focus_next.is_some() {
             ctx.request_repaint();
         }
@@ -1287,140 +1363,6 @@ impl App {
         if m.first_frame_ms.is_none() {
             m.first_frame_ms = m.start.map(|s| s.elapsed().as_millis());
         }
-    }
-
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.heading("LaunchPilot");
-            ui.weak(concat!("v", env!("CARGO_PKG_VERSION"), " (native preview)"));
-            self.stats_ui(ui);
-            // Every optional widget uses up one automatic id when absent, so the
-            // ids (and the focus) of the others do not move.
-            let updatable = self.updatable().count();
-            if updatable > 0 || self.update_all.is_some() {
-                let (text, name) = match &self.update_all {
-                    Some(u) => (u.progress(), u.progress()),
-                    None => (
-                        format!("Update all ({updatable})"),
-                        format!("Update all, {}", plural(updatable, "game")),
-                    ),
-                };
-                let idle = self.update_all.is_none() && !self.self_update.installing;
-                let b = add_button(ui, idle, egui::Button::new(text));
-                b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, idle, &name));
-                self.update_all_btn = Some(b.id);
-                if b.clicked() {
-                    self.confirm_update_all("");
-                }
-            } else {
-                ui.skip_ahead_auto_ids(1);
-                // Focus must not disappear with the button.
-                if let (Some(gone), Some(refresh)) = (self.update_all_btn.take(), self.refresh_btn) {
-                    ui.memory_mut(|m| {
-                        if m.focused() == Some(gone) {
-                            m.request_focus(refresh);
-                        }
-                    });
-                }
-            }
-            // Always enabled: a press during a check queues one more.
-            let refresh = ui.button("Refresh").on_hover_text("Re-read every launcher (F5 or Ctrl+R)");
-            self.refresh_btn = Some(refresh.id);
-            if refresh.clicked() {
-                self.refresh(true);
-            }
-            let settings = ui.button("Settings");
-            self.settings_btn = Some(settings.id);
-            if settings.clicked() {
-                self.return_to = Some(settings.id);
-                self.open_settings("first");
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            let search = ui.add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("Search games (Ctrl+F)")
-                    .desired_width(220.0),
-            );
-            search.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::SearchInput, true, "Search games"));
-            let mut filter_changed = search.changed();
-            self.search_focused = search.has_focus();
-            if std::mem::take(&mut self.focus_search) {
-                search.request_focus();
-                use egui::text::{CCursor, CCursorRange};
-                let mut state = egui::text_edit::TextEditState::load(ui.ctx(), search.id).unwrap_or_default();
-                let all = CCursorRange::two(CCursor::new(0), CCursor::new(self.query.chars().count()));
-                state.cursor.set_char_range(Some(all));
-                state.store(ui.ctx(), search.id);
-            }
-            for (f, name) in StatusFilter::ALL {
-                let on = self.filter == f;
-                let r = ui.selectable_label(on, name);
-                r.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::Button, true, on, format!("Show {name}")));
-                if r.clicked() {
-                    self.filter = f;
-                    filter_changed = true;
-                }
-            }
-            if filter_changed {
-                self.say_filter_at = Some(Instant::now() + FILTER_SAY_DELAY);
-            }
-            let before = self.prefs.sort;
-            // from_label gives the combo its accessible name ("Sort").
-            egui::ComboBox::from_label("Sort")
-                .selected_text(self.prefs.sort.label())
-                .show_ui(ui, |ui| {
-                    for (m, name) in SortMode::ALL {
-                        ui.selectable_value(&mut self.prefs.sort, m, name);
-                    }
-                });
-            if before != self.prefs.sort {
-                self.sort_games();
-                self.save_prefs();
-            }
-            if ui
-                .button("Copy report")
-                .on_hover_text("Copy a text report of the list below to the clipboard")
-                .clicked()
-            {
-                self.copy_report(ui.ctx());
-            }
-        });
-        self.self_update_ui(ui);
-        if !self.changes_line.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(&self.changes_line);
-                let b = ui.small_button("Dismiss");
-                b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, "Dismiss the list of changes"));
-                if b.clicked() {
-                    self.changes_line.clear();
-                    if let Some(id) = self.refresh_btn {
-                        ui.memory_mut(|m| m.request_focus(id));
-                    }
-                }
-            });
-        }
-        ui.add_space(2.0);
-    }
-
-    /// "12 games · 3 updates · 1 ignored"; only the pending part is coloured.
-    fn stats_ui(&self, ui: &mut egui::Ui) {
-        let games = self.visible_games().count();
-        let ignored = self.ok_results().map(|(_, r)| r.games.len()).sum::<usize>() - games;
-        let (available, updating) = self.pending_counts();
-        let pending = pending_label(available, updating);
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let mut job = egui::text::LayoutJob::default();
-        let mut add = |text: &str, color| job.append(text, 0.0, egui::TextFormat::simple(font.clone(), color));
-        let plain = ui.visuals().text_color();
-        add(&format!("{} · ", plural(games, "game")), plain);
-        let amber = if available > 0 { pending_color(ui) } else { plain };
-        add(if pending.is_empty() { "no updates" } else { &pending }, amber);
-        if ignored > 0 {
-            add(&format!(" · {ignored} ignored"), plain);
-        }
-        ui.label(job);
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -1441,9 +1383,17 @@ impl App {
                 ui.weak(format!("Last checked {}{failed}", view::rel_time(t, now_ms())))
                     .on_hover_text(format!("Last check finished {exact}"));
             }
+            if ui.available_width() < HINT_FROM {
+                return; // Settings has the full list
+            }
             let letters = if self.prefs.single_keys { "J/K or " } else { "" };
+            let arrows = if self.prefs.density == Density::Tiles {
+                "arrows"
+            } else {
+                "Up/Down"
+            };
             ui.weak(format!(
-                "{letters}Up/Down move · Enter open · Ctrl+F filter · F5 refresh · Ctrl+/- text size"
+                "{letters}{arrows} move · Enter open · Ctrl+F filter · F5 refresh · Ctrl+/- text size"
             ));
         });
     }
@@ -1457,6 +1407,7 @@ impl App {
         let report = view::build_report(
             &lanes,
             &self.failed_names(),
+            &self.hidden_names(),
             |g| self.is_ignored(&view::game_key(g)),
             self.prefs.sort,
             &view::format_date_time(now_ms() / 1000).unwrap_or_default(),
@@ -1488,15 +1439,21 @@ impl App {
                 dirty |= ui.selectable_value(&mut self.prefs.text_pct, s, format!("{s} %")).changed();
             }
         });
-        dirty |= ui.checkbox(&mut self.prefs.compact, "Compact rows").changed();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Game list layout");
+            for (d, name) in Density::ALL {
+                dirty |= ui.radio_value(&mut self.prefs.density, d, name).changed();
+            }
+        });
 
-        section(ui, "Launcher order");
+        section(ui, "Launchers");
         dirty |= ui
             .checkbox(
                 &mut self.prefs.urgent_first,
                 "Keep launchers with updates, then failed checks, at the top",
             )
             .changed();
+        ui.weak("A hidden launcher is not checked and nothing is looked up online for it. It leaves the lists, counts, Update all and notifications until you show it again; All games names it as hidden.");
         dirty |= self.order_ui(ui);
 
         section(ui, "Background");
@@ -1574,6 +1531,7 @@ impl App {
             "Ctrl+Plus / Ctrl+Minus / Ctrl+0: larger / smaller / normal text",
             "Ctrl+mouse wheel: larger / smaller text",
             list_keys,
+            "Right / Left: next / previous game in the Tiles layout, where Down / Up go to the row below / above",
             "Enter: open or close a launcher; on a game, move to its buttons",
             "Esc: close a dialog, or clear the filter",
         ] {
@@ -1587,24 +1545,38 @@ impl App {
         }
     }
 
-    /// Up / Down buttons for the launcher order. True if it changed.
+    /// Up, Down and Hide or Show per launcher. True if the order changed.
     fn order_ui(&mut self, ui: &mut egui::Ui) -> bool {
         let saved = &self.prefs.lane_order;
-        let known = saved.iter().filter(|id| self.ids.contains(id));
-        let order: Vec<String> = known.chain(self.ids.iter().filter(|id| !saved.contains(id))).cloned().collect();
-        let mut moved = None;
+        let known = saved.iter().filter(|id| self.all_ids.contains(id));
+        let order: Vec<String> = known.chain(self.all_ids.iter().filter(|id| !saved.contains(id))).cloned().collect();
+        let (mut moved, mut hide) = (None, None);
         for (i, id) in order.iter().enumerate() {
             let name = self.label(id);
             ui.scope_builder(line(ui, Id::unique(("order", id))), |ui| {
                 let button = |ui: &mut egui::Ui, text: &str, dir: i32, on: bool| {
-                    let b = add_button(ui, on, egui::Button::new(text).small());
+                    let b = theme::button(ui, on, egui::Button::new(text).small());
                     let label = format!("Move {name} {}", text.to_lowercase());
                     b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, on, &label));
                     (b.clicked().then_some(dir), b.id)
                 };
                 let (up, up_id) = button(ui, "Up", -1, i > 0);
                 let (down, down_id) = button(ui, "Down", 1, i + 1 < order.len());
+                let hidden = self.prefs.hidden.contains(id);
+                let b = ui.small_button(if hidden { "Show" } else { "Hide" });
+                let label = if hidden {
+                    format!("Show {name} again")
+                } else {
+                    format!("Hide {name}")
+                };
+                b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, &label));
+                if b.clicked() {
+                    hide = Some((id.clone(), !hidden));
+                }
                 ui.label(&name);
+                if hidden {
+                    ui.weak("Hidden");
+                }
                 if let Some(dir) = up.or(down) {
                     moved = Some((id.clone(), dir));
                     // At an end this button is disabled now: go on with its partner.
@@ -1615,6 +1587,9 @@ impl App {
                     }
                 }
             });
+        }
+        if let Some((id, on)) = hide {
+            self.set_hidden(&id, on);
         }
         let Some((id, dir)) = moved else { return false };
         self.prefs.lane_order = logic::move_lane(&order, &id, dir);
@@ -1677,13 +1652,13 @@ impl App {
                 "Enter times as HH:MM, for example 22:00. Until then {} to {} stays set.",
                 self.prefs.quiet_from, self.prefs.quiet_to
             );
-            ui.colored_label(error_color(ui), text);
+            ui.colored_label(theme::of(ui).error, text);
         }
         ui.weak(
             "No notification is shown while the window is visible and focused. Quiet hours follow this PC's clock; an update found during them is notified when they end, if it is still pending. They can be set only while \"Notify me\" is on. With the tray icon off, Start with Windows opens the normal window instead.",
         );
         if !self.shell_error.is_empty() {
-            ui.colored_label(error_color(ui), &self.shell_error);
+            ui.colored_label(theme::of(ui).error, &self.shell_error);
         }
         dirty
     }
@@ -1737,9 +1712,17 @@ fn node_bounds(r: egui::Rect) -> egui::accesskit::Rect {
 fn section(ui: &mut egui::Ui, text: &str) {
     ui.add_space(12.0);
     ui.separator();
-    let r = ui.strong(text);
-    ui.ctx()
-        .accesskit_node_builder(r.id, |n| n.set_role(egui::accesskit::Role::Heading));
+    mark_heading(&ui.strong(text), text);
+}
+
+/// Makes a label a heading for screen readers. A label's text is its value; a
+/// heading's name is its label, so it would have none without this.
+fn mark_heading(r: &egui::Response, text: &str) {
+    r.ctx.accesskit_node_builder(r.id, |n| {
+        n.set_role(egui::accesskit::Role::Heading);
+        n.set_label(text);
+        n.clear_value();
+    });
 }
 
 /// `std::thread::spawn` ends the process when Windows refuses a thread.
@@ -1766,107 +1749,32 @@ fn act(action: &Action, launcher: &str, game_id: &str, update: bool) -> Result<(
     })
 }
 
-/// `ui.add_enabled` that shows a disabled button in GrayText in a contrast theme.
-fn add_button(ui: &mut egui::Ui, enabled: bool, button: egui::Button<'_>) -> egui::Response {
-    let Some(p) = contrast::of(ui.ctx()).filter(|_| !enabled) else {
-        return ui.add_enabled(enabled, button);
-    };
-    let before = ui.visuals().clone();
-    p.gray_out(ui.visuals_mut());
-    let r = ui.add_enabled(false, button);
-    *ui.visuals_mut() = before;
-    r
-}
-
-/// In a contrast theme the focused control gets a ring of its own: frameless
-/// rows and headers would otherwise show no focus at all there.
-fn focus_ring(ctx: &egui::Context) {
-    let Some(p) = contrast::of(ctx) else { return };
-    let focused = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id));
-    if let Some(r) = focused.filter(|r| r.interact_rect.is_positive()) {
-        ctx.layer_painter(r.layer_id).rect_stroke(
-            r.interact_rect.expand(2.0),
-            0.0,
-            egui::Stroke::new(2.0, p.window_text),
-            egui::StrokeKind::Outside,
-        );
-    }
-}
-
-/// Colour of "3 updates" in the toolbar and lane headers.
-fn pending_color(ui: &egui::Ui) -> Color32 {
-    contrast::of(ui.ctx()).map_or_else(|| pending_text(ui.visuals().dark_mode), |p| p.window_text)
-}
-
-fn pending_text(dark: bool) -> Color32 {
-    if dark {
-        Color32::from_rgb(255, 200, 110)
-    } else {
-        Color32::from_rgb(130, 70, 0)
-    }
-}
-
-fn error_color(ui: &egui::Ui) -> Color32 {
-    contrast::of(ui.ctx()).map_or_else(|| error_text(ui.visuals().dark_mode), |p| p.window_text)
-}
-
-fn error_text(dark: bool) -> Color32 {
-    if dark {
-        Color32::from_rgb(255, 140, 130)
-    } else {
-        Color32::from_rgb(170, 20, 20)
-    }
-}
-
-/// (fill, text) of a status chip, at least 4.5:1 in both themes (tested below).
-fn chip_colors(status: UpdateStatus, dark: bool) -> (Color32, Color32) {
-    match (status, dark) {
-        (UpdateStatus::UpdateAvailable, false) => (Color32::from_rgb(255, 214, 153), Color32::from_rgb(90, 50, 0)),
-        (UpdateStatus::UpdateAvailable, true) => (Color32::from_rgb(110, 70, 10), Color32::from_rgb(255, 224, 180)),
-        (UpdateStatus::Updating, false) => (Color32::from_rgb(200, 222, 255), Color32::from_rgb(10, 50, 120)),
-        (UpdateStatus::Updating, true) => (Color32::from_rgb(25, 60, 110), Color32::from_rgb(210, 228, 255)),
-        (UpdateStatus::UpToDate, false) => (Color32::from_rgb(205, 238, 212), Color32::from_rgb(15, 80, 35)),
-        (UpdateStatus::UpToDate, true) => (Color32::from_rgb(25, 80, 45), Color32::from_rgb(205, 240, 215)),
-        (UpdateStatus::Unknown, false) => (Color32::from_rgb(228, 228, 232), Color32::from_rgb(55, 55, 60)),
-        (UpdateStatus::Unknown, true) => (Color32::from_rgb(60, 60, 66), Color32::from_rgb(225, 225, 230)),
-    }
-}
-
+/// The status in words; its reason is the tooltip.
 fn status_chip(ui: &mut egui::Ui, g: &Game) {
-    // In a contrast theme the words alone tell the statuses apart.
-    let ((fill, text), border) = match contrast::of(ui.ctx()) {
-        Some(p) => ((p.window, p.window_text), egui::Stroke::new(1.0, p.window_text)),
-        None => (chip_colors(g.status, ui.visuals().dark_mode), egui::Stroke::NONE),
-    };
-    let tip = g.status_reason.clone().unwrap_or_else(|| {
-        if g.status == UpdateStatus::Unknown {
-            view::UNKNOWN_TIP.into()
-        } else {
-            String::new()
-        }
-    });
-    let r = egui::Frame::new()
-        .fill(fill)
-        .stroke(border)
-        .corner_radius(4)
-        .inner_margin(egui::Margin::symmetric(6, 1))
-        .show(ui, |ui| ui.label(RichText::new(status_label(g.status)).color(text).small()))
-        .inner;
-    if !tip.is_empty() {
-        r.on_hover_text(tip);
+    let r = theme::chip(ui, g.status);
+    match &g.status_reason {
+        Some(why) => drop(r.on_hover_text(why)),
+        None if g.status == UpdateStatus::Unknown => drop(r.on_hover_text(view::UNKNOWN_TIP)),
+        None => {}
     }
 }
+
+#[cfg(test)]
+mod shots;
+#[cfg(test)]
+mod view_tests;
 
 #[cfg(test)]
 mod ui_tests {
     //! Headless egui_kittest tests: they query the same AccessKit tree a
     //! screen reader gets. The backend is fake, so nothing is ever started.
     use super::*;
+    use egui::Color32;
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
     use std::sync::Mutex;
 
-    fn fake(calls: Arc<Mutex<Vec<String>>>) -> Backend {
+    pub(super) fn fake(calls: Arc<Mutex<Vec<String>>>) -> Backend {
         let game = |id: &str, name: &str, status| Game {
             launcher: "steam",
             id: id.into(),
@@ -1912,11 +1820,20 @@ mod ui_tests {
         }
     }
 
-    fn harness(calls: Arc<Mutex<Vec<String>>>) -> Harness<'static, App> {
+    /// A desktop on which everything works and nothing is real.
+    pub(super) fn fake_shell() -> ShellParts {
+        ShellParts {
+            shell: Box::new(FakeShell(Arc::default())),
+            settings: Settings::default(),
+            events: channel().1,
+        }
+    }
+
+    pub(super) fn harness(calls: Arc<Mutex<Vec<String>>>) -> Harness<'static, App> {
         harness_with(fake(calls))
     }
 
-    fn harness_with(backend: Backend) -> Harness<'static, App> {
+    pub(super) fn harness_with(backend: Backend) -> Harness<'static, App> {
         harness_shell(backend, Prefs::default(), Settings::default()).0
     }
 
@@ -1999,6 +1916,8 @@ mod ui_tests {
             events,
         };
         let mut app = App::new(backend, prefs, shell, Arc::new(|| {}));
+        // Most tests are about the full list.
+        app.view = View::All;
         // Most tests are about rows, so the "up to date" part starts open.
         app.rest_open.insert("steam".into(), true);
         // Same order as eframe: logic (tick), then ui.
@@ -2020,17 +1939,17 @@ mod ui_tests {
         (h, desk, tx)
     }
 
-    fn last_said(h: &Harness<'static, App>) -> String {
+    pub(super) fn last_said(h: &Harness<'static, App>) -> String {
         h.state().said.last().map_or(String::new(), |m| m.text.clone())
     }
 
     /// The texts of the live region, joined.
-    fn all_said(h: &Harness<'static, App>) -> String {
+    pub(super) fn all_said(h: &Harness<'static, App>) -> String {
         h.state().said.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("|")
     }
 
     /// Focus it and press Enter; also for controls that are scrolled out of view.
-    fn press(h: &mut Harness<'static, App>, label: &str) {
+    pub(super) fn press(h: &mut Harness<'static, App>, label: &str) {
         h.get_by_label(label).focus();
         h.run();
         h.key_press(Key::Enter);
@@ -2051,13 +1970,13 @@ mod ui_tests {
         false
     }
 
-    fn click(h: &mut Harness<'static, App>, label: &str) {
+    pub(super) fn click(h: &mut Harness<'static, App>, label: &str) {
         h.get_by_label(label).click();
         h.run();
     }
 
     /// Steps the UI until `done`, for results that arrive from worker threads.
-    fn until(h: &mut Harness<'static, App>, what: &str, done: impl Fn(&App) -> bool) {
+    pub(super) fn until(h: &mut Harness<'static, App>, what: &str, done: impl Fn(&App) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
             h.run_steps(1);
@@ -2070,53 +1989,10 @@ mod ui_tests {
         panic!("timed out waiting for {what}");
     }
 
-    /// WCAG 2.x contrast ratio of two opaque colours.
-    fn contrast(a: Color32, b: Color32) -> f64 {
-        let lum = |c: Color32| {
-            let f = |v: u8| {
-                let v = f64::from(v) / 255.0;
-                if v <= 0.04045 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
-        };
-        let (x, y) = (lum(a), lum(b));
-        (x.max(y) + 0.05) / (x.min(y) + 0.05)
-    }
-
-    #[test]
-    fn text_colours_reach_wcag_aa_on_their_backgrounds() {
-        for (theme, weak) in WEAK_TEXT {
-            let v = theme.default_visuals();
-            for bg in [v.panel_fill, v.window_fill, v.extreme_bg_color] {
-                assert!(contrast(weak, bg) >= 4.5, "weak text {theme:?} on {bg:?}: {}", contrast(weak, bg));
-                assert!(contrast(error_text(v.dark_mode), bg) >= 4.5, "error text {theme:?} on {bg:?}");
-                assert!(contrast(pending_text(v.dark_mode), bg) >= 4.5, "pending text {theme:?} on {bg:?}");
-            }
-            for s in [
-                UpdateStatus::UpdateAvailable,
-                UpdateStatus::Updating,
-                UpdateStatus::UpToDate,
-                UpdateStatus::Unknown,
-            ] {
-                let (fill, text) = chip_colors(s, v.dark_mode);
-                assert!(contrast(text, fill) >= 4.5, "chip {s:?} {theme:?}");
-            }
-        }
-        // The app really uses them.
-        let h = harness(Arc::default());
-        for (theme, weak) in WEAK_TEXT {
-            assert_eq!(h.ctx.style_of(theme).visuals.weak_text_color(), weak);
-        }
-    }
-
-    type Games = Arc<Mutex<Vec<(&'static str, UpdateStatus)>>>;
+    pub(super) type Games = Arc<Mutex<Vec<(&'static str, UpdateStatus)>>>;
 
     /// One Steam lane whose games the test changes between refreshes.
-    fn changing(games: Games) -> Backend {
+    pub(super) fn changing(games: Games) -> Backend {
         Backend {
             ids: Arc::new(|| vec!["steam".into()]),
             fetch: Arc::new(move |_| {
@@ -2148,7 +2024,7 @@ mod ui_tests {
         }
     }
 
-    fn refresh_and_wait(h: &mut Harness<'static, App>) {
+    pub(super) fn refresh_and_wait(h: &mut Harness<'static, App>) {
         h.state_mut().refresh(false);
         until(h, "the refresh", |a| !a.refresher.busy());
     }
@@ -2404,7 +2280,7 @@ mod ui_tests {
     }
 
     /// Steam, GOG (its page) and EA (only opened), each with an update.
-    fn updates(calls: Arc<Mutex<Vec<String>>>, ea_fails: bool) -> Backend {
+    pub(super) fn updates(calls: Arc<Mutex<Vec<String>>>, ea_fails: bool) -> Backend {
         Backend {
             ids: Arc::new(|| ["steam", "gog", "ea"].map(String::from).to_vec()),
             fetch: Arc::new(|id: &str| {
@@ -2466,10 +2342,10 @@ mod ui_tests {
         until(&mut h, "free space", |a| {
             matches!(a.dialog, Some(Dialog::UpdateAll { space: Some(_), .. }))
         });
-        h.get_by_label("Send 1 request and open 2 launchers for 5 games?");
+        h.get_by_label("Send 1 request and open 2 launchers for 5 of 5 games?");
         h.get_by_label_contains("Steam: 1 game. LaunchPilot asks Steam to verify each one");
         h.get_by_label_contains("EA app: 2 games. LaunchPilot only opens EA app; you start the updates there.");
-        h.get_by_label("Known download size: 1 KB (1 of 5 games); size unknown for 4 games.");
+        h.get_by_label("Known download size: 1 KB (1 of 5 selected games); size unknown for 4 games.");
         h.get_by_label_contains("Not enough free space: D: needs at least 2 KB but has 1 KB free");
         assert!(h.get_by_label("Cancel").is_focused(), "the safe button has focus");
         h.key_press(Key::Enter);
@@ -2482,7 +2358,7 @@ mod ui_tests {
         until(&mut h, "Update all", |a| {
             a.update_all.is_none() && a.last_pass_started != before && !a.refresher.busy()
         });
-        assert_eq!(*calls.lock().unwrap(), ["steam:1:true", "gog::true", "ea::true"]);
+        assert_eq!(*calls.lock().unwrap(), ["ea::true", "gog::true", "steam:1:true"]);
         let said = all_said(&h);
         assert!(
             said.contains("Requests sent for 1 game; opened GOG Galaxy: start those updates there; 2 failed (EA app: not found; the other reasons are on their rows). Statuses below come from the launchers."),
@@ -2502,7 +2378,8 @@ mod ui_tests {
         games.lock().unwrap()[1].1 = UpdateAvailable;
         refresh_and_wait(&mut h);
         click(&mut h, "Send requests");
-        h.get_by_label("The list changed after this dialog opened. Send 2 requests for 2 games?");
+        h.get_by_label("The list changed after this dialog opened. Check it again.");
+        h.get_by_label("Send 2 requests for 2 of 2 games?");
         games.lock().unwrap().clear();
         refresh_and_wait(&mut h);
         click(&mut h, "Send requests");
@@ -2537,7 +2414,7 @@ mod ui_tests {
         assert!(h.state().rest_open["steam"]);
         // A filter opens it for its matches, without changing the choice.
         click(&mut h, "1 up to date");
-        click(&mut h, "Show Up to date");
+        click(&mut h, "Show Up to date, 1 game");
         h.get_by_label("Dota 2, Up to date, Steam");
         assert!(!h.state().rest_open["steam"]);
     }
@@ -2640,7 +2517,10 @@ mod ui_tests {
             h.key_press(Key::Enter);
             h.run();
             if then.is_empty() {
-                assert!(h.get_by_label_contains("Steam\n").is_focused(), "no row left: the lane header");
+                assert!(
+                    h.get_by_label_contains("Steam, 0 games · 2 ignored").is_focused(),
+                    "no row left: the lane header"
+                );
             } else {
                 assert!(h.get_by_label(then).is_focused());
             }
@@ -3019,11 +2899,13 @@ mod ui_tests {
     #[test]
     fn ignore_moves_the_update_out_of_the_counts_and_restore_brings_it_back() {
         let mut h = harness(Arc::default());
-        h.get_by_label("2 games · 1 update");
+        h.get_by_label("Overview, 1 update");
         h.get_by_label("Ignore this update of Counter-Strike 2").click();
         h.run();
         assert!(h.state().prefs.ignored.contains_key("steam:730"));
-        h.get_by_label("1 game · no updates · 1 ignored");
+        h.get_by_label("Overview");
+        h.get_by_label("All games, 1 game");
+        h.get_by_label_contains("Steam, 1 game · 1 ignored");
         h.get_by_label("Counter-Strike 2, Update available, Steam, ignored");
         h.get_by_label("Restore Counter-Strike 2: stop ignoring its update").click();
         h.run();
@@ -3033,11 +2915,11 @@ mod ui_tests {
     #[test]
     fn search_and_status_chips_filter_rows() {
         let mut h = harness(Arc::default());
-        h.get_by_label("Show Up to date").click();
+        h.get_by_label("Show Up to date, 1 game").click();
         h.run();
         assert!(h.query_by_label("Counter-Strike 2, Update available, Steam").is_none());
         h.get_by_label("Dota 2, Up to date, Steam");
-        h.get_by_label("Show All").click();
+        h.get_by_label("Show All, 2 games").click();
         h.get_by_label("Search games").focus();
         h.run();
         h.get_by_label("Search games").type_text("dota");
@@ -3093,7 +2975,7 @@ mod ui_tests {
     #[test]
     fn a_changed_filter_is_spoken_after_typing_pauses() {
         let mut h = harness(Arc::default());
-        h.get_by_label("Show Up to date").click();
+        h.get_by_label("Show Up to date, 1 game").click();
         h.run();
         assert!(h.query_by_label("1 game shown.").is_none(), "not before the pause");
         std::thread::sleep(FILTER_SAY_DELAY);
@@ -3115,7 +2997,7 @@ mod ui_tests {
     }
 
     /// 1000 games in one open lane, each with a second line.
-    fn thousand() -> Backend {
+    pub(super) fn thousand() -> Backend {
         Backend {
             ids: Arc::new(|| vec!["steam".into()]),
             fetch: Arc::new(|_| {
@@ -3247,7 +3129,7 @@ mod ui_tests {
         assert_eq!(h.state().window_request, Some(WindowRequest::Quit));
         assert_eq!(*installs.lock().unwrap(), ["9.9.9", "9.9.9"]);
         // From here on Update all stays out of the way.
-        h.state_mut().confirm_update_all("");
+        h.state_mut().confirm_update_all(View::All, None);
         assert!(h.state().dialog.is_none());
         assert!(last_said(&h).contains("installing its own update"));
     }
