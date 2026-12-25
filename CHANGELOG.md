@@ -16,7 +16,13 @@ without a window.
 - New look: game covers from Steam's local cache, with Covers and List layouts.
   The launcher-grouped layouts and the "updates first" setting are gone.
 - **Privacy:** on the first start your choices are copied from the old app's local
-  storage to `%APPDATA%\LaunchPilot\ui.json`.
+  storage to `%APPDATA%\LaunchPilot\ui.json`. The old storage stays on the PC until
+  you uninstall with "Delete the application data" ticked.
+- **Privacy:** `ui.json` also holds the launchers you hide and the latest 200 entries
+  of Recent changes. A hidden launcher is not checked, and nothing is asked online for it.
+- **Privacy:** LaunchPilot's own update check and download now send the User-Agent
+  `LaunchPilot`, and the installer is downloaded from `github.com`, not `api.github.com`.
+- The taskbar button no longer shows the progress of Update all.
 
 ## 0.9.7 - 2026-12-23
 

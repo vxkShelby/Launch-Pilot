@@ -111,6 +111,6 @@ Build 0.9.9 the same way and publish it as the newer release of `<test>`.
 - [ ] With the installer replaced by any other file: refused, nothing runs.
 - [ ] Started as administrator: it refuses to install and says why.
 - [ ] Again with `url` set to the asset's `api.github.com/.../assets/<id>` address,
-      the form the release workflow has written so far.
+      the form in the `latest.json` of releases up to 0.9.7.
 
 Delete the test repository, `vm.key` and the scratch branch afterwards.

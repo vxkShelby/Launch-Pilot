@@ -256,7 +256,7 @@ footer a:hover { color: var(--amber); }
     <h1>One dashboard for eleven game launchers on your PC.</h1>
     <p>
       LaunchPilot reads what Steam, GOG, EA, Ubisoft Connect, Battle.net and the rest
-      already know locally and shows what needs updating — in one dark dashboard,
+      already know locally and shows what needs updating — in one window,
       without opening each launcher to check.
     </p>
     <div class="cta-row">
@@ -267,8 +267,9 @@ footer a:hover { color: var(--amber); }
     <div class="meta-line">latest release · free · Windows · no accounts, no telemetry</div>
 
     <div class="shot">
-      <img src="screenshot.png" width="1270" height="760" alt="LaunchPilot dashboard showing one pending Steam update, Update all (1), and installed games per launcher with Up to date and Unknown status" />
+      <img src="screenshot.png" width="1270" height="760" alt="Version 0.9.0 of LaunchPilot, showing one pending Steam update, Update all (1), and installed games per launcher with Up to date and Unknown status" />
     </div>
+    <div class="meta-line">Screenshot of version 0.9.0. Since 0.10.0 LaunchPilot is a native app and looks different.</div>
   </div>
 
   <section class="launchers">
@@ -304,7 +305,7 @@ footer a:hover { color: var(--amber); }
     </div>
     <div class="lane">
       <div class="lane-name">Battle.net</div>
-      <div class="lane-detail"><span class="live">Live "Updating"</span> — detected from local log state. Otherwise Unknown. Update opens Battle.net.</div>
+      <div class="lane-detail"><span class="live">Live "Updating"</span> — detected from local log state. Otherwise the installed build vs. Blizzard's public version service (product code and region are sent to Blizzard), or Unknown when they cannot be compared. Update opens Battle.net.</div>
     </div>
     <div class="lane">
       <div class="lane-name">Ubisoft Connect</div>
@@ -330,6 +331,7 @@ footer a:hover { color: var(--amber); }
       <li><strong>No accounts or logins.</strong> It never asks for a password or signs in to anything.</li>
       <li><strong>No telemetry, no analytics.</strong> But not zero network: to look up versions, on a refresh the ids of your installed GOG games go to GOG and the product codes and region of your Battle.net games go to Blizzard (a good answer is reused for 10 minutes), and the ids of mods in Modrinth-pack PrismLauncher instances (with Minecraft version and loader) go to Modrinth (reused for 6 hours). GitHub is asked for the latest PrismLauncher and LaunchPilot releases. <a href="https://github.com/vxkShelby/Launch-Pilot/blob/main/PRIVACY.md">Every request is listed in PRIVACY.md</a>.</li>
       <li><strong>No unverified self-updates.</strong> Updates are signed (minisign) and checked before install, and only installed when you click. The installer itself is not Authenticode-signed, so Windows SmartScreen may warn on first download.</li>
+      <li><strong>No browser engine.</strong> Since 0.10.0 it is a native program that does not use WebView2. Your preferences stay on this PC, in <code>%APPDATA%\LaunchPilot</code>; those of 0.9.x are taken over on the first start.</li>
       <li><strong>No guessing.</strong> Where a launcher exposes no local update info, the status is Unknown.</li>
       <li><strong>No downloading games itself.</strong> Only Steam gets a per-game request; for the others, Update opens the launcher (GOG: the game's page) and you start the update there.</li>
       <li><strong>Windows only.</strong></li>
@@ -338,7 +340,7 @@ footer a:hover { color: var(--amber); }
   </main>
 
   <footer>
-    Built with Tauri, Rust and TypeScript.
+    Built with Rust and egui.
     Source on <a href="https://github.com/vxkShelby/Launch-Pilot">GitHub</a>.
     <a href="https://github.com/vxkShelby/Launch-Pilot/issues/new?template=bug_report.md">Report a bug</a>.
     <a href="https://github.com/vxkShelby/Launch-Pilot/blob/main/PRIVACY.md">Privacy</a>.

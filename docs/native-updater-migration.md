@@ -224,15 +224,16 @@ construction, and `/P`, `/S`, `/UPDATE`, `/R`, `/ARGS` are the template's own. O
 - `.github/workflows/native-package.yml` runs the script for a push to the branch
   `native-package` only, with a throwaway key.
 
-For the bridge release itself, once every gate is met, `release.yml` has to call
-the script with the real key in place of tauri-action, upload the three files to the
-draft release, and set `notes` in `latest.json`. `PRIVACY.md` has to change with
-it: preferences are then in `ui.json`, and WebView2 is no longer used. That is left undone on purpose:
-until then a `v*` tag still builds the web app.
+`.github/workflows/release.yml` calls the script with the real key for a `v*` tag,
+has `.github/scripts/latest-json.mjs` fill in `notes` and check `latest.json`, the
+signature and the signed version by the rules of both updaters, and uploads the
+three files to a **draft** release. So a tag builds the native app now. Nothing
+reaches users before the draft is published by hand, and that needs every gate above.
 
-tauri-action writes `api.github.com/.../assets/<id>` into `latest.json` [F: the
+tauri-action, used up to 0.9.7, wrote `api.github.com/.../assets/<id>` into `latest.json` [F: the
 published 0.9.7]. Such an address answers with JSON unless the request says
-`Accept: application/octet-stream`; the native updater sends that now.
+`Accept: application/octet-stream`; the native updater sends that too. The script
+writes the `github.com/.../releases/download/v<version>/<file>` address instead.
 
 ### What must not change
 

@@ -13,11 +13,11 @@ See what needs updating across Steam, Epic, GOG, EA, Ubisoft Connect, Battle.net
 [![release workflow](https://github.com/vxkShelby/Launch-Pilot/actions/workflows/release.yml/badge.svg)](https://github.com/vxkShelby/Launch-Pilot/actions/workflows/release.yml)
 [![downloads](https://img.shields.io/github/downloads/vxkShelby/Launch-Pilot/total)](https://github.com/vxkShelby/Launch-Pilot/releases)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6)
-![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB)
+![Rust](https://img.shields.io/badge/native-Rust-B7410E)
 
 <img src="docs/screenshot.png" width="700" alt="LaunchPilot dashboard screenshot" />
 
-<sub>Screenshot from v0.9.0; some wording and styling have changed since.</sub>
+<sub>Screenshot from v0.9.0, the web-based app. Since v0.10.0 LaunchPilot is a native app and looks different.</sub>
 
 </div>
 
@@ -26,23 +26,28 @@ See what needs updating across Steam, Epic, GOG, EA, Ubisoft Connect, Battle.net
 Every launcher has its own "check for updates" button, buried in its own window. LaunchPilot reads
 what each launcher already knows locally (plus GOG's, Blizzard's, Modrinth's and GitHub's public version APIs, see
 [Privacy](#privacy--support)) — no accounts, no passwords, no scraping — and puts it in
-one dense, dark dashboard. Nothing here is invented: if a launcher doesn't expose a real way to know
+one window. Nothing here is invented: if a launcher doesn't expose a real way to know
 whether an update is pending, LaunchPilot says **Unknown** instead of guessing.
 
 ## What it does
 
-- Lists installed games per launcher, each in its own collapsible section, with local icons where one can be found (see below).
+- A native Windows program written in Rust, drawn with Direct3D 12. No browser engine: it does not need WebView2. Without a usable graphics card it is meant to fall back to Windows' own software renderer (UNVERIFIED with a real window).
+- Lists installed games of all launchers together or per launcher (sidebar: **Overview**, **All games** and each launcher), as **Covers** or as a **List**. Covers of Steam games are the ones Steam has already stored on this PC (see below).
+- Sorts by status, name, last played, last updated (Steam), play time (Steam) or size. Launchers can be put in another order or hidden; a hidden one is not checked at all.
+- **Recent changes**: what differed between LaunchPilot's own checks (new updates, finished updates, new games), the latest 200.
+- Themes System, Dark and Light, and text sizes from 100 to 200 %.
 - Shows a status per game: **Up to date**, **Update available**, **Updating…**, or **Unknown**.
-- **Update** button (Steam) or **Open launcher** button (other launchers) on games with an update available, and **Update all (N)** for every pending one in sequence. Only Steam receives a per-game request (`steam://validate/<appid>`, Steam's verify-files command); GOG Galaxy opens on the game's page; EA, Ubisoft, Battle.net, PrismLauncher, Wargaming, Riot and Age of the Ring are just opened, and you start the update there. Update all sends the Steam requests and opens every other launcher once (GOG Galaxy included). Epic has no Update button; Riot and Rockstar have no game rows, only an Open button for the launcher (see the table). LaunchPilot never downloads games itself.
+- **Update** button (Steam) or **Open** button (other launchers) on games with an update available, and **Update all (N)** for every pending one in sequence. Only Steam receives a per-game request (`steam://validate/<appid>`, Steam's verify-files command); GOG Galaxy opens on the game's page; EA, Ubisoft, Battle.net, PrismLauncher, Wargaming, Riot and Age of the Ring are just opened, and you start the update there. Update all sends the Steam requests and opens every other launcher once (GOG Galaxy included). Epic has no Update button; Riot and Rockstar have no game rows, only an Open button for the launcher (see the table). LaunchPilot never downloads games itself.
 - **Launch** button on games for Steam (`steam://rungameid`), GOG Galaxy (the exe GOG registers), EA app (the exe in the game's uninstall entry) and Ubisoft Connect (best-match exe in the install folder: the exe named like the folder, else the largest one; Ubisoft games installed through Steam are launched via Steam). Other launchers get no Launch button.
-- Shows whether each launcher's process is running (a dot next to its name). Not available for the Rockstar Games Launcher (always shown as not running); the process names for GOG Galaxy, Epic and Riot are taken from other projects and were not seen running on the test machine.
-- Filter box, manual refresh, and auto-refresh (Off / 15 / 30 / 60 minutes, default 30).
+- Shows whether each launcher's process is running (a green dot in the sidebar). Not available for the Rockstar Games Launcher (never a dot); the process names for GOG Galaxy, Epic and Riot are taken from other projects and were not seen running on the test machine.
+- Filter box, manual refresh (**Check now**, F5), and auto-refresh (Off / 15 / 30 / 60 minutes, default 30).
 - Steam rows note Workshop items whose installed version differs from the latest one Steam has seen (from `steamapps\workshop\appworkshop_<appid>.acf`; never changes the game's status, and that "differs" state has not been seen on a real install yet).
 - Settings > Library: **Disk usage** (sizes the launchers already report, per launcher, plus Steam libraries per drive with free space; games without a size are counted, never estimated), **Copy library as JSON** (launcher, id, name, status, build; no paths) and **Compare with another PC** (paste the other PC's JSON: games only here, only there, different build). Nothing is sent anywhere.
-- Optional quiet hours for notifications (off by default); an update found during them is notified when they end, if still pending. The tray menu has **Update all…**, which opens the same confirmation; while Update all runs, the taskbar button shows how many requests were sent.
+- Optional quiet hours for notifications (off by default); an update found during them is notified when they end, if still pending. The tray menu has **Update all…**, which opens the same confirmation.
 - The Leftover folders list has **Copy all paths**.
 - A first-run welcome dialog that explains the status labels and the "Unknown means we won't guess" rule.
-- Updates itself: checks this repo's releases on startup and on the refresh timer, shows a banner, and installs only when you click **Install & restart**. Update files are signed (minisign) and verified before install.
+- Updates itself: checks this repo's releases on startup and on the refresh timer, shows a banner, and installs only when you click **Install & restart**. Update files are signed (minisign) and verified before install. It refuses to install while LaunchPilot runs as administrator.
+- Updating from 0.9.x keeps your choices: they are read once from the old app's local storage (details in [PRIVACY.md](PRIVACY.md#what-is-stored-on-your-pc)). UNVERIFIED with a real 0.9.x installation.
 
 ## What's real, per launcher
 
@@ -68,11 +73,13 @@ local data honestly supports; the rest is one click into the real launcher. Ubis
 status comes from a command-line check (`-upc_desktop_mode` marks the background helper, not the
 real client).
 
-Launcher icons come from each launcher's client exe. Game icons exist only for Steam, GOG, EA and
-Ubisoft: GOG's and EA's come from the exe the launcher registered; Steam's and Ubisoft's come from
+Covers exist only for Steam games, and only where Steam has the picture in its own cache on this PC
+(`appcache\librarycache`); LaunchPilot reads them there and downloads none. Launcher icons come from
+each launcher's client exe. A game without a cover can show its own icon, for Steam, GOG, EA and
+Ubisoft only: GOG's and EA's come from the exe the launcher registered; Steam's and Ubisoft's come from
 the best-match exe in the install folder (named like the folder, else the largest `.exe`), so a
-wrong exe's icon is possible there. No bundled or downloaded images; where no icon is found, none is
-shown.
+wrong exe's icon is possible there. No game pictures are bundled or downloaded; where none is found,
+none is shown.
 
 ## Privacy & support
 
@@ -94,27 +101,30 @@ Bug reports and questions go through [SUPPORT.md](SUPPORT.md) (GitHub Issues + D
 
 ## Dev
 
-```bash
-npm install
-npm run tauri dev
-```
-
-Rust unit tests (the crate embeds the built frontend, so build it first):
+The released app is `src-tauri/crates/launchpilot-native` (egui), on top of
+`src-tauri/crates/launchpilot-core` (launcher providers, no UI). Without the Cargo feature `real-app`
+it is a preview with its own settings, which installs no updates; use that one for development:
 
 ```bash
-npm run build
-cd src-tauri && cargo test
+cd src-tauri
+cargo run -p launchpilot-native
+cargo test -p launchpilot-core -p launchpilot-native
 ```
 
-CI (`.github/workflows/ci.yml`) runs the version-consistency check (including the Tauri npm/crate
-major.minor lock), `npm ci`, `npm audit --omit=dev --audit-level=high`, `npm run build`,
-`cargo test --locked` and `cargo deny check advisories bans` on every pull request and push to
-`main`. Build environment and details: [CONTRIBUTING.md](CONTRIBUTING.md).
+Do not run a `real-app` build on a PC with LaunchPilot installed: it shares its settings and updates it.
+The web-based app of 0.9.x (`src/`, `src-tauri/src/`) is still in the repository but no longer released.
+
+CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`: for the native app
+`cargo fmt --check`, `cargo clippy -D warnings`, the tests and a release build, with and without
+`real-app` where it matters; for the web app `npm ci`, `npm audit --omit=dev --audit-level=high`,
+`npm run build` and its tests; and the version-consistency check, the release script tests and
+`cargo deny check advisories bans`. Build environment and details: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Self-update signing (CI secrets)
 
 Updates are signed with a minisign keypair generated via `npx tauri signer generate`. The public
-key lives in `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`). The private key must **never**
+key lives in `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`) and, the same one, in
+`crates/launchpilot-native/src/updater.rs`. The private key must **never**
 be committed — it's gitignored (`src-tauri/*.key`).
 
 To wire up CI signing, add two repo secrets (Settings → Secrets and variables → Actions):
@@ -127,10 +137,13 @@ both up somewhere durable (password manager) outside this repo.
 
 ## Releasing
 
-Push a tag matching `v*` (e.g. `v0.2.0`) or run the `release` workflow manually. `tauri-action`
-builds the Windows installer, its minisign update signature and `latest.json` and attaches them to a
-draft GitHub Release. The release body, and the `notes` in `latest.json` that the in-app update
-banner shows, are taken from the version's section in [CHANGELOG.md](CHANGELOG.md)
+Push a tag matching `v*` (e.g. `v0.2.0`), or run the `release` workflow manually on that tag. It tests
+the native app, builds it with `.github/scripts/package-native.ps1` (feature `real-app`, packed by
+Tauri's NSIS bundler so that it updates 0.9.x in place), checks `latest.json` and the signature with
+`.github/scripts/latest-json.mjs`, and attaches the installer, its `.sig` and `latest.json` to a draft
+GitHub Release. Before the first native release is published, the VM test in
+[docs/native-vm-test.md](docs/native-vm-test.md) has to pass. The release body and the `notes` in
+`latest.json` are taken from the version's section in [CHANGELOG.md](CHANGELOG.md)
 (`## x.y.z - <date>` or `## Unreleased (x.y.z)`), so write that section before tagging; review
 the draft before publishing it. The workflow refuses to rebuild a version whose release is already published;
 bump the version instead.

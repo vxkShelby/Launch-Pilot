@@ -24,7 +24,7 @@ must match what the code actually does today.
 - Rust stable with the `x86_64-pc-windows-msvc` toolchain (`rustup`).
 - Visual Studio 2022 Build Tools with the "Desktop development with C++"
   workload (MSVC linker and Windows SDK).
-- WebView2 runtime (part of Windows 11).
+- WebView2 runtime (part of Windows 11), only for the web-based app of 0.9.x.
 
 If `cargo` cannot find `link.exe`, or a different `link` (Git Bash ships one)
 comes first on `PATH`, build from the "x64 Native Tools Command Prompt for
@@ -37,9 +37,11 @@ call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliar
 (The path depends on the Visual Studio edition you installed.)
 
 ```bash
+cd src-tauri && cargo run -p launchpilot-native   # the app, as a preview (README, "Dev")
+
+# The web-based app of 0.9.x, no longer released:
 npm install
-npm run tauri dev          # app with hot reload
-npm run tauri build        # release installer; also signs updater artifacts, so it expects the signing key (README)
+npm run tauri dev          # with hot reload
 ```
 
 ## Tests
@@ -50,7 +52,12 @@ the same set.
 ```bash
 bash .github/scripts/check-version.sh   # versions agree, Tauri npm/crate minors match
 npm run build                           # tsc + vite; also needed by the Rust tests
-cd src-tauri && cargo test --locked     # Rust unit tests
+node --test .github/scripts/latest-json.test.mjs   # release script
+cd src-tauri && cargo test --locked -p launchpilot -p launchpilot-core -p launchpilot-native
+cargo test --locked -p launchpilot-native --features real-app   # as released
+cargo clippy --locked -p launchpilot-native --all-targets -- -D warnings   # and with --features real-app
+cargo fmt -p launchpilot-core -p launchpilot-native --check
+cd ..
 npm test                                # frontend logic tests (node --test src/logic.test.mjs)
 ```
 
@@ -96,9 +103,10 @@ CI when they differ. Dependabot opens separate npm and cargo PRs for Tauri
 (group `tauri` in each); merge them together. `@tauri-apps/cli` is only
 reported when its minor differs from `tauri`, not failed.
 
-The app version lives in four places that must agree: `package.json`,
-`src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and `index.html`. The same
-script checks them.
+The app version lives in five places that must agree: `package.json`,
+`src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `index.html` (the same
+script checks these) and `src-tauri/crates/launchpilot-native/Cargo.toml` (a test
+of that crate does).
 
 ## Adding a launcher provider
 

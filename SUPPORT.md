@@ -1,10 +1,10 @@
 # Support
 
 - **Bug or crash?** [Open an issue](https://github.com/vxkShelby/Launch-Pilot/issues/new?template=bug_report.md).
-  Say which launcher(s) are affected and your LaunchPilot version (shown in
-  the header). If the app crashed or failed to start, attach the relevant
-  line(s) from `%APPDATA%\LaunchPilot\crash.log`. The toolbar's **Copy report**
-  button copies a table of your launchers and games that you can paste into the
+  Say which launcher(s) are affected and your LaunchPilot version (shown at the
+  end of Settings). If the app crashed or failed to start, attach the relevant
+  line(s) from `%APPDATA%\LaunchPilot\crash.log`. **Copy report** in
+  Settings copies a table of your launchers and games that you can paste into the
   issue; check it first, it contains your game names.
 - **Question, idea, or "does it support X launcher"?** Use
   [Discussions](https://github.com/vxkShelby/Launch-Pilot/discussions) —

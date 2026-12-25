@@ -43,10 +43,6 @@ they break one of these boundaries:
   its expected format.
 - **Network responses are untrusted input.** GOG, Blizzard, Modrinth and GitHub replies
   must only affect the version shown, never what is executed.
-- **The interface (web view) must not gain more than it is given.** Anything
-  that runs script in the web view, reaches the network from it despite the
-  Content Security Policy, or calls a backend command in a way the UI never
-  does.
 - **The self-update chain.** Updates are verified against the minisign public
   key built into the app before they run. Any way to get an installed copy to
   run an update that was not signed with the project's updater key, or to
