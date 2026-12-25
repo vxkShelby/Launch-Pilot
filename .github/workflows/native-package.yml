@@ -1,0 +1,59 @@
+name: native-package
+
+# The native app as the installer that would replace 0.9.x, for the VM tests in
+# docs/native-vm-test.md. Runs only for a push to this branch, never for main or
+# a tag. It publishes nothing and has no secrets: the signature is made with a
+# key that is thrown away with the runner, so no installed LaunchPilot accepts it.
+on:
+  push:
+    branches: [native-package]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      # Pinned like release.yml.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+
+      - name: Verify version consistency
+        shell: bash
+        run: sed 's/\r$//' .github/scripts/check-version.sh | bash
+
+      - name: Install the Tauri CLI (package-lock.json)
+        run: npm ci
+
+      - name: Rust tests (as the real app)
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -p launchpilot-native --features real-app
+
+      - name: Build and pack with a throwaway key
+        id: pack
+        shell: pwsh
+        run: |
+          $key = Join-Path $env:RUNNER_TEMP 'throwaway.key'
+          npx --no-install tauri signer generate --ci -w $key -p '' | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'no key' }
+          $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content $key -Raw
+          $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ''
+          $config = Join-Path $env:RUNNER_TEMP 'key.json'
+          @{ plugins = @{ updater = @{ pubkey = (Get-Content "$key.pub" -Raw).Trim() } } } | ConvertTo-Json -Depth 4 | Set-Content $config
+          $out = .github/scripts/package-native.ps1 -Config $config | Select-Object -Last 1
+          "out=$out" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-test-installer
+          path: ${{ steps.pack.outputs.out }}
+          if-no-files-found: error

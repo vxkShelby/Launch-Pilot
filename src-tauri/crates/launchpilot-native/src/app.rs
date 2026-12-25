@@ -1293,7 +1293,7 @@ impl App {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             ui.heading("LaunchPilot");
-            ui.weak(concat!("v", env!("CARGO_PKG_VERSION"), " (native preview)"));
+            ui.weak(crate::shell::VERSION_LABEL);
             self.stats_ui(ui);
             // Every optional widget uses up one automatic id when absent, so the
             // ids (and the focus) of the others do not move.

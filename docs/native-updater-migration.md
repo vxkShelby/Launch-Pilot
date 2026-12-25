@@ -1,11 +1,14 @@
 # Design: updating existing users from the Tauri app to the native app
 
-Status: branch `native-rust`. The code of step 1 exists
-(`crates/launchpilot-native/src/updater.rs`, `src/app/self_update.rs`) and is
-tested with generated keys only. It has never installed anything, and nothing
-here is signed or published. Steps 2 and later are design only. Facts are tagged **[F]**
-file in this repo, **[P]** read in the source of tauri-plugin-updater 2.14.1,
-**[C]** cited source (via `.research/rust-rewrite.md`), **[U]** UNVERIFIED.
+Status: the code of step 1 (`crates/launchpilot-native/src/updater.rs`,
+`src/app/self_update.rs`), the packaging of step 2 and the takeover of the
+preferences (`src/web_prefs.rs`) exist and are tested with generated keys and
+fixtures only. No installer has been run, and nothing here is signed with the real
+key or published. The VM test is [native-vm-test.md](native-vm-test.md). Facts are
+tagged **[F]** file in this repo, **[P]** read in the source of
+tauri-plugin-updater 2.14.1, **[T]** read in the source of tauri-cli 2.13.1 (the
+version package-lock.json installs), **[C]** cited source (via
+`.research/rust-rewrite.md`), **[U]** UNVERIFIED.
 
 ## Hard constraint
 
@@ -35,18 +38,23 @@ forward.
 
 ## The build-time switch
 
-`launchpilot-native` has a Cargo feature, `self-install`, that is off by default.
-Without it the app checks `latest.json` and says that a newer LaunchPilot exists,
-but the "Install & restart" button is disabled, and `updater::install` and
-`updater::start` return an error first thing. No setting, argument or environment
-variable turns it on; only a build does:
+`launchpilot-native` has one Cargo feature, `real-app`, off by default. It turns the
+preview into the LaunchPilot that replaces the web app. No setting, argument or
+environment variable does; `shell::REAL_APP` is the only thing the code asks:
 
-    cargo build --release -p launchpilot-native --features self-install
+| | preview | `--features real-app` |
+|---|---|---|
+| Window title, version label, exe properties | "(native preview)" | plain |
+| "Start with Windows" Run value | `LaunchPilotNativePreview` | `LaunchPilot` |
+| Tray and notification choices | `native-settings.json` | `settings.json`, the web app's |
+| Other choices | `native-ui.json` | `ui.json`, web app's taken over once |
+| Single-instance name | its own | its own |
+| Installing updates | off, only tells | on |
 
-Do not run such a build on a PC with the installed app before the bridge release:
-`latest.json` names the Tauri installer, which would update the installed app in
-place and start that one, not the preview. The bridge release has to be built with
-the feature.
+Do not run such a build on a PC with the installed app: it shares its settings and
+its Run value, and its updater installs whatever `latest.json` names. The toast
+AppUserModelID is the installed app's in both builds, because Windows needs one
+that a Start menu shortcut carries.
 
 ## Gates before any bridge release
 
@@ -69,20 +77,12 @@ not on the owner's machine, **before** a native installer is named in
    menu, and the pending count in the tooltip. Code is on this branch, not run
    [U]. The menu has "Update all…" too; it only opens the confirmation. Known
    gap: no progress on the taskbar button while Update all sends its requests.
-4. **The preview ids are switched** in `crates/launchpilot-native/src/shell.rs`:
-   `RUN_VALUE` becomes `launchpilot_core::shell::APP_NAME`, or "Start with
-   Windows" is lost for every updated user. `SETTINGS_FILE` becomes
-   `settings.json`, or users lose their tray and notification choices. The
-   instance name, the window title and the version label drop their "preview"
-   part, and the two privacy texts in `app/dialogs.rs` (Settings, introduction)
-   must say that the app downloads its own update after a click on Install
-   (today: that this preview only tells about one). The toast
-   AppUserModelID already is the installed app's: Windows needs one that a Start
-   menu shortcut carries. Until the bridge, preview toasts are therefore listed
-   under the installed app and follow its Windows notification setting.
-5. **The exe has the Tauri app's file name** in the same directory. The Run
-   value, the Start menu shortcut and the installer's running-app check all go
-   by that path [U: the last one is from the NSIS template, not re-read here].
+4. **The build is the real app**: made with `real-app`. `package-native.ps1` refuses
+   to pack anything else.
+5. **The exe has the Tauri app's file name**, `launchpilot.exe`, in the same
+   directory. The Run value, the shortcuts and the installer's running-app check
+   all go by that path [T] `installer.nsi`, `process.nsh`. `package-native.ps1` does
+   this.
 6. **0.9.x to native works**: a 0.9.x install updated with its own in-app
    updater ends up running the native exe, `%APPDATA%\LaunchPilot\settings.json`
    intact, one uninstall entry, no second copy.
@@ -203,29 +203,36 @@ files is [U]; prefer the small own implementation above.
 
 ### Step 2: the bridge release keeps Tauri's bundler
 
-Only after every gate above is met.
+`tauri bundle` packs an already built `target\release\launchpilot.exe` and does not
+check whose it is [T] `bundle.rs`. So `.github/scripts/package-native.ps1` builds
+the native exe, puts it there under that name, and calls it with the unchanged
+`src-tauri/tauri.conf.json`. Template, `hooks.nsh`, product name, identifier,
+publisher, install folder and uninstall key are then the released app's by
+construction, and `/P`, `/S`, `/UPDATE`, `/R`, `/ARGS` are the template's own. Only
+`.github/tauri-native.json` differs: the installer no longer downloads WebView2.
 
-The cheapest way to meet constraints 1 to 5 is to keep `tauri-cli`'s NSIS
-bundler for the first native releases and only swap the binary it packs:
+- With `/UPDATE` the template neither runs the old uninstaller nor touches
+  shortcuts; it closes the app, overwrites the exe and rewrites the uninstall entry
+  [T] `pages/reinstall.nsh`, `shortcuts.nsh`.
+- `tauri bundle` writes the `.sig` itself and always puts `version:` into the
+  trusted comment [T] `sign_updaters`. The script checks that and writes
+  `latest.json` (the release notes still have to be filled in).
+- The exe links the Visual C++ runtime statically (`build.rs`), as tauri-build does
+  for the web app; the script refuses one that would need the DLL.
+- The script hides the signing key from `cargo build`, so build scripts of
+  dependencies cannot read it.
+- `.github/workflows/native-package.yml` runs the script for a push to the branch
+  `native-package` only, with a throwaway key.
 
-- `tauri build` builds the `launchpilot` crate. Point the bundle at the native
-  exe instead: either make `launchpilot-native` the crate tauri-cli builds
-  (rename its bin to `launchpilot` and keep a minimal `tauri.conf.json` with
-  `bundle` + `plugins.updater` only) or post-process the bundle with
-  `bundle.windows.nsis.template` [U: neither was tried; tauri-cli may require
-  the tauri crate as the main binary, in which case use step 2b].
-- 2b, fallback: generate the NSIS script once with `tauri build` (it is kept
-  under `target\release\nsis\x64\installer.nsi` [U path]), commit it as a
-  template, and run `makensis` on it with the native exe substituted. Same
-  installer, same registry keys, same hooks.
-- Signing stays the existing CI step (tauri-action with
-  `TAURI_SIGNING_PRIVATE_KEY` [F] `release.yml`), which writes the `.sig` and
-  the `latest.json` entry. With step 2b the signer has to be called on its own,
-  and it must still put `version:` into the trusted comment (constraint 5)
-  [U: which signer option does that].
-- The release job must not build crates it does not ship while the key is in its
-  environment. That is why `default-members` is only the shipped app and the
-  native tests run in their own CI job.
+For the bridge release itself, once every gate is met, `release.yml` has to call
+the script with the real key in place of tauri-action, upload the three files to the
+draft release, and set `notes` in `latest.json`. `PRIVACY.md` has to change with
+it: preferences are then in `ui.json`, and WebView2 is no longer used. That is left undone on purpose:
+until then a `v*` tag still builds the web app.
+
+tauri-action writes `api.github.com/.../assets/<id>` into `latest.json` [F: the
+published 0.9.7]. Such an address answers with JSON unless the request says
+`Accept: application/octet-stream`; the native updater sends that now.
 
 ### What must not change
 
@@ -241,20 +248,33 @@ bundler for the first native releases and only swap the binary it packs:
   `native-settings.json` next to it. Each app keeps its settings in memory, so
   with a shared file one would overwrite the other's change with an old copy.
 
-### What is lost in the switch (tell users in the release notes)
+### Preferences of the web app
 
-- UI preferences stored in WebView2 localStorage (`lp.*`: theme, text size,
-  ignored updates, lane order, last check snapshot). The native app keeps
-  its own `%APPDATA%\LaunchPilot\native-ui.json` and starts from defaults
-  [F] `crates/launchpilot-native/src/prefs.rs`. Reading the old
-  localStorage from the WebView2 profile without WebView2 was not attempted
-  [U]: it is a LevelDB store with an internal key format. The dependable way is
-  a last web release that writes `lp.*` to a JSON file next to
-  `settings.json`, which the native app imports on its first start. That
-  release has to reach users before the bridge. Not designed further here.
-- The WebView2 profile folder `%LOCALAPPDATA%\dev.mmedv.launchpilot\EBWebView`
-  stays behind until uninstall (the template removes bundle-id folders on an
-  uninstall with the box ticked [F] `hooks.nsh` comment).
+The web app keeps them in WebView2's localStorage (`lp.*`). On its first start the
+real app reads them from
+`%LOCALAPPDATA%\dev.mmedv.launchpilot\EBWebView\Default\Local Storage\leveldb`
+(`src/web_prefs.rs`): theme, text size, refresh interval, layout, sort, launcher
+order, updates first, ignored updates, quiet hours, single-key shortcuts, "introduction
+seen" and the last check. The web app has no hidden launchers, so there is nothing
+to take over for those.
+
+Why not a last web release that exports a file: `latest.json` names only the newest
+release, so everyone who does not start LaunchPilot between that release and the
+bridge jumps over it and loses the choices. Reading works from every 0.9.x.
+
+- Read-only: files are read into memory. LevelDB is never opened, since opening it
+  writes. After a rollback the web app finds its choices unchanged.
+- Checked with files written by Edge 159, the engine and version of the current
+  WebView2 runtime; a compressed table and a log. An installed 0.9.x profile has
+  the same folder and file types. Its contents were not read [U].
+- If the files cannot be read, defaults apply, `crash.log` says so and the next
+  start tries again; it fills only what is still at its default.
+- Limit: Chromium may move localStorage to another format one day. If WebView2 does
+  that before the bridge, nothing is found. Repeat part A of the VM test with the
+  WebView2 version current at the release.
+
+The WebView2 profile folder stays until an uninstall with the box ticked [F]
+`hooks.nsh` comment.
 
 ### Rollback
 

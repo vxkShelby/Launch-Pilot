@@ -14,7 +14,23 @@ const SHOWN_PASTE: usize = 100_000;
 /// Longer result lists get their own scroll area that draws only what is in view.
 const LONG_LIST: usize = 200;
 
-pub(super) const NETWORK_TEXT: &str = "No accounts, no telemetry, no analytics. LaunchPilot makes only these requests: GitHub, to check for its own updates and for PrismLauncher's latest release if PrismLauncher is installed; GOG's public content API, with the product ids of your installed GOG games, to read their latest build; Blizzard's public version service, with the region and public product code of each installed Battle.net game, to read its current build; Modrinth's public API, with the project ids of the mods in PrismLauncher instances where a Modrinth pack index is found, plus their Minecraft version and loader, to check for mod updates. Game names, folder paths and personal identifiers are not sent. This native preview tells you about a newer LaunchPilot but does not install it. Update and Open buttons hand off to the launchers, which then go online on their own.";
+#[cfg(feature = "real-app")]
+macro_rules! own_update {
+    () => {
+        "A newer LaunchPilot is downloaded from GitHub only after you press Install & restart."
+    };
+}
+#[cfg(not(feature = "real-app"))]
+macro_rules! own_update {
+    () => {
+        "This native preview tells you about a newer LaunchPilot but does not install it."
+    };
+}
+pub(super) const NETWORK_TEXT: &str = concat!(
+    "No accounts, no telemetry, no analytics. LaunchPilot makes only these requests: GitHub, to check for its own updates and for PrismLauncher's latest release if PrismLauncher is installed; GOG's public content API, with the product ids of your installed GOG games, to read their latest build; Blizzard's public version service, with the region and public product code of each installed Battle.net game, to read its current build; Modrinth's public API, with the project ids of the mods in PrismLauncher instances where a Modrinth pack index is found, plus their Minecraft version and loader, to check for mod updates. Game names, folder paths and personal identifiers are not sent. ",
+    own_update!(),
+    " Update and Open buttons hand off to the launchers, which then go online on their own."
+);
 
 pub(super) enum Dialog {
     Settings,
