@@ -21,6 +21,7 @@ mod contrast;
 mod prefs;
 mod refresh;
 mod shell;
+mod updater;
 mod view;
 
 use eframe::egui;
@@ -196,6 +197,9 @@ fn main() {
     let mut backend = demo.map_or_else(app::Backend::real, demo_backend);
     backend.persist &= !flag("--no-persist");
     let real = backend.persist;
+    if real && updater::INSTALL_ENABLED {
+        updater::clean_up(&std::env::temp_dir());
+    }
     let prefs = if real { prefs::load() } else { prefs::Prefs::default() };
     let parts = shell::ShellParts {
         shell: if real {

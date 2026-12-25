@@ -80,6 +80,10 @@ impl App {
         if self.update_all.is_some() {
             return;
         }
+        if self.self_update.installing {
+            self.say("LaunchPilot is installing its own update; Update all is unavailable until it restarts.");
+            return;
+        }
         let games: Vec<Game> = self.updatable().cloned().collect();
         if games.is_empty() {
             if !note.is_empty() {
@@ -176,6 +180,10 @@ impl App {
     /// The user confirmed exactly these games.
     pub(super) fn run_update_all(&mut self, confirmed: Vec<Game>) {
         if self.update_all.is_some() {
+            return;
+        }
+        if self.self_update.installing {
+            self.say("Nothing was sent: LaunchPilot started installing its own update while the dialog was open.");
             return;
         }
         // A refresh changed the list while the dialog was open: ask again.

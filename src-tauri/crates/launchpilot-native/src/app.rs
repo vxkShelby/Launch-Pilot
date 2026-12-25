@@ -22,9 +22,11 @@ use std::time::{Duration, Instant};
 
 mod dialogs;
 mod list;
+mod self_update;
 mod update_all;
 use dialogs::{Dialog, Loaded};
 use list::{DrawnRow, Icons, Stops};
+use self_update::{CheckUpdate, InstallUpdate, SelfUpdate};
 use update_all::{AllMsg, UpdateAll};
 
 /// Same as `ACTION_TIMEOUT_MS` in main.ts.
@@ -63,6 +65,10 @@ pub struct Backend {
     pub icon: ReadIcon,
     pub space: Space,
     pub leftovers: Arc<dyn Fn() -> Vec<Leftover> + Send + Sync>,
+    /// Is there a newer LaunchPilot?
+    pub check_update: CheckUpdate,
+    /// `None`: this build only tells about it.
+    pub install: Option<InstallUpdate>,
     /// False for tests and `--demo`: never overwrite the user's native-ui.json.
     pub persist: bool,
 }
@@ -82,6 +88,8 @@ impl Backend {
             icon: Arc::new(|l, g| g.map_or_else(|| core::launcher_icon(l), |g| core::game_icon(l, g))),
             space: Arc::new(core::update_space),
             leftovers: Arc::new(launchpilot_core::leftovers::find),
+            check_update: Arc::new(crate::updater::check),
+            install: self_update::real_install(),
             persist: true,
         }
     }
@@ -98,6 +106,8 @@ impl Backend {
                 unplaced: 0,
             }),
             leftovers: Arc::new(Vec::new),
+            check_update: Arc::new(|| Ok(None)),
+            install: None,
             persist: false,
         }
     }
@@ -260,6 +270,7 @@ pub struct App {
     /// Text pasted into "Compare with another PC".
     compare_text: String,
     update_all: Option<UpdateAll>,
+    self_update: SelfUpdate,
     all_tx: Sender<AllMsg>,
     all_rx: Receiver<AllMsg>,
     load_tx: Sender<(u64, Loaded)>,
@@ -354,6 +365,7 @@ impl App {
             dialog_actions: Vec::new(),
             compare_text: String::new(),
             update_all: None,
+            self_update: SelfUpdate::default(),
             all_tx,
             all_rx,
             load_tx,
@@ -375,6 +387,7 @@ impl App {
             }
         }
         app.refresh(false);
+        app.check_self_update();
         app
     }
 
@@ -571,6 +584,7 @@ impl App {
         self.said.retain(|m| m.until > Instant::now());
         self.poll_dialogs();
         self.poll_update_all();
+        self.poll_self_update();
         if !self.held_toasts.is_empty() && self.toasts_checked.elapsed() >= HELD_TOASTS_EVERY {
             self.send_toasts(Vec::new());
         }
@@ -590,6 +604,7 @@ impl App {
             let due = Duration::from_secs(u64::from(self.prefs.refresh_minutes) * 60);
             if self.last_pass_started.is_some_and(|t| t.elapsed() >= due) {
                 self.refresh(false);
+                self.check_self_update();
             }
         }
         // Also follows Ignore and Restore, not only refreshes.
@@ -1291,7 +1306,7 @@ impl App {
                         format!("Update all, {}", plural(updatable, "game")),
                     ),
                 };
-                let idle = self.update_all.is_none();
+                let idle = self.update_all.is_none() && !self.self_update.installing;
                 let b = add_button(ui, idle, egui::Button::new(text));
                 b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, idle, &name));
                 self.update_all_btn = Some(b.id);
@@ -1372,6 +1387,7 @@ impl App {
                 self.copy_report(ui.ctx());
             }
         });
+        self.self_update_ui(ui);
         if !self.changes_line.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 ui.label(&self.changes_line);
@@ -3177,6 +3193,75 @@ mod ui_tests {
         h.get_by_label(&name(500)).click_accesskit();
         h.run_steps(10);
         assert!(h.get_by_label("Update Game 0500: asks Steam to verify it").is_focused());
+    }
+
+    fn newer() -> crate::updater::Release {
+        crate::updater::Release {
+            version: "9.9.9".parse().unwrap(),
+            url: "https://localhost/never-fetched".into(),
+            signature: "x".into(),
+        }
+    }
+
+    #[test]
+    fn a_build_without_the_switch_tells_about_an_update_but_offers_no_install() {
+        use egui_kittest::kittest::NodeT;
+        let backend = Backend {
+            check_update: Arc::new(|| Ok(Some(newer()))),
+            ..fake(Default::default())
+        };
+        let mut h = harness_with(backend);
+        until(&mut h, "the update check", |a| !a.self_update.checking());
+        // In the banner, and spoken once.
+        assert_eq!(h.get_all_by_label("Update available: LaunchPilot v9.9.9.").count(), 2);
+        assert!(h.get_by_label("Install & restart").accesskit_node().is_disabled());
+        assert!(h.query_by_label_contains("Installing is switched off in this preview").is_some());
+    }
+
+    #[test]
+    fn an_update_is_installed_only_on_request_and_a_failure_leaves_the_app_running() {
+        let installs = Arc::new(Mutex::new(Vec::new()));
+        let (log, results) = (
+            installs.clone(),
+            Mutex::new(vec![Ok(()), Err("the signature does not match".to_string())]),
+        );
+        let backend = Backend {
+            check_update: Arc::new(|| Ok(Some(newer()))),
+            install: Some(Arc::new(move |r, progress| {
+                progress(1, Some(2));
+                log.lock().unwrap().push(r.version.to_string());
+                results.lock().unwrap().pop().unwrap()
+            })),
+            ..fake(Default::default())
+        };
+        let mut h = harness_with(backend);
+        until(&mut h, "the update check", |a| !a.self_update.checking());
+        h.run_steps(5);
+        assert!(installs.lock().unwrap().is_empty(), "nothing before the button is pressed");
+        press(&mut h, "Install & restart");
+        until(&mut h, "the failure", |a| !a.self_update.installing);
+        assert!(last_said(&h).contains("Update to v9.9.9 failed: the signature does not match. Nothing was installed."));
+        assert_eq!(h.state().window_request, None);
+        press(&mut h, "Install & restart");
+        until(&mut h, "the installer", |a| a.window_request.is_some());
+        assert_eq!(h.state().window_request, Some(WindowRequest::Quit));
+        assert_eq!(*installs.lock().unwrap(), ["9.9.9", "9.9.9"]);
+        // From here on Update all stays out of the way.
+        h.state_mut().confirm_update_all("");
+        assert!(h.state().dialog.is_none());
+        assert!(last_said(&h).contains("installing its own update"));
+    }
+
+    #[test]
+    fn a_failed_update_check_is_one_quiet_line() {
+        let backend = Backend {
+            check_update: Arc::new(|| Err("offline".into())),
+            ..fake(Default::default())
+        };
+        let mut h = harness_with(backend);
+        until(&mut h, "the update check", |a| !a.self_update.checking());
+        assert!(h.query_by_label("Install & restart").is_none());
+        assert!(all_said(&h).matches("LaunchPilot update").count() <= 1);
     }
 
     /// Every opaque colour in the last frame: fills, borders and text.

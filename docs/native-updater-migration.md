@@ -1,7 +1,9 @@
 # Design: updating existing users from the Tauri app to the native app
 
-Status: design only, branch `native-rust`. No updater code exists in the native
-app, and nothing here is built, signed or published. Facts are tagged **[F]**
+Status: branch `native-rust`. The code of step 1 exists
+(`crates/launchpilot-native/src/updater.rs`, `src/app/self_update.rs`) and is
+tested with generated keys only. It has never installed anything, and nothing
+here is signed or published. Steps 2 and later are design only. Facts are tagged **[F]**
 file in this repo, **[P]** read in the source of tauri-plugin-updater 2.14.1,
 **[C]** cited source (via `.research/rust-rewrite.md`), **[U]** UNVERIFIED.
 
@@ -31,6 +33,21 @@ therefore be:
 If any of these breaks, existing users are stranded on 0.9.x with no in-app way
 forward.
 
+## The build-time switch
+
+`launchpilot-native` has a Cargo feature, `self-install`, that is off by default.
+Without it the app checks `latest.json` and says that a newer LaunchPilot exists,
+but the "Install & restart" button is disabled, and `updater::install` and
+`updater::start` return an error first thing. No setting, argument or environment
+variable turns it on; only a build does:
+
+    cargo build --release -p launchpilot-native --features self-install
+
+Do not run such a build on a PC with the installed app before the bridge release:
+`latest.json` names the Tauri installer, which would update the installed app in
+place and start that one, not the preview. The bridge release has to be built with
+the feature.
+
 ## Gates before any bridge release
 
 The bridge is the release that moves 0.9.x users to the native exe. It cannot be
@@ -41,7 +58,9 @@ not on the owner's machine, **before** a native installer is named in
 
 1. **Native to native self-update works.** Native build N updates itself to N+1
    through its own updater (step 1 below), with a real signed pair served from a
-   test endpoint. A design or unit tests alone do not pass this gate.
+   test endpoint. A design or unit tests alone do not pass this gate. The
+   endpoint and the key are constants, so the VM needs a source change for this
+   test, never a runtime option; revert it afterwards.
 2. **`--minimized` works.** The kept Run value `"<exe>" --minimized` starts the
    native app with no window and no focus change when the tray icon is on, and
    with an unfocused window when it is off. The code is on this branch
@@ -56,7 +75,8 @@ not on the owner's machine, **before** a native installer is named in
    `settings.json`, or users lose their tray and notification choices. The
    instance name, the window title and the version label drop their "preview"
    part, and the two privacy texts in `app/dialogs.rs` (Settings, introduction)
-   name the app's own update check again. The toast
+   must say that the app downloads its own update after a click on Install
+   (today: that this preview only tells about one). The toast
    AppUserModelID already is the installed app's: Windows needs one that a Start
    menu shortcut carries. Until the bridge, preview toasts are therefore listed
    under the installed app and follow its Windows notification setting.
@@ -72,7 +92,8 @@ not on the owner's machine, **before** a native installer is named in
 
 ### Step 1: the native app can update itself
 
-Built and proven first, although no user has the native app yet (gate 1).
+Built and proven first, although no user has the native app yet (gate 1). The
+code follows this section; the proof on a VM is still missing.
 
 - Same `latest.json` URL and format, same public key. The key is a compile-time
   constant. No environment variable, setting, command-line flag or debug build
@@ -117,12 +138,12 @@ the file before starting it [P] `write_to_temp`. So:
   `%TEMP%` and create the file in it with `create_new`; if it already exists,
   stop.
 - Write, flush, then reopen for reading with a share mode that allows only
-  other readers (`FILE_SHARE_READ`, no write, no delete). Re-hash the bytes
+  other readers (`FILE_SHARE_READ`, no write, no delete). Read the bytes back
   through that handle, compare with the verified bytes, and **keep the handle
   open** until the installer process has been created. While it is open, Windows
   refuses to write, rename or delete the file.
 - The write handle has to be closed first, because an image cannot be started
-  while a writable handle is open; the re-hash is what covers that moment.
+  a writable handle is open; the comparison is what covers that moment.
   [U: that ShellExecute starts a file held this way needs a test on a VM.]
 - Leftover directories of earlier updates are removed at the next start, only by
   their own exact name prefix.
@@ -141,18 +162,24 @@ The arguments are escaped the way the plugin does
 (`escape_nsis_current_exe_arg` [P]). The app exits only after ShellExecute
 reported success (result above 32); otherwise it keeps running and says so.
 
-**Tests that must exist with the code**, none of which may start a process:
+**Tests that must exist with the code**, none of which may start a process. All
+exist except the two marked *missing*:
 
 - wrong key; one flipped byte; truncated file; missing, empty and undecodable
   signature; missing `windows-x86_64`;
 - trusted comment without `version:`; signed version older than announced (the
   replay above); signed version equal but not newer than the running one;
 - announced version older than, equal to, or not parseable as semver;
-- `http://` URL, and an https URL that redirects to http;
+- `http://` URL; and an https URL that redirects to http (*missing*: needs a
+  local TLS server; that `https_only` also refuses redirects was read in the
+  source of reqwest 0.12.28, `redirect.rs`);
 - body larger than the cap, with and without `Content-Length`;
 - the exact argument string, with and without `--minimized`;
 - a real `.sig` of a published release against its installer (fixture), so the
-  format is checked against what CI produces and not only against our own signer.
+  format is checked against what CI produces and not only against our own signer
+  (*missing*: no release files were downloaded for this). Our test signer makes
+  legacy (not prehashed) minisign signatures; a public test pair of
+  `minisign-verify` covers the prehashed kind, up to the version check.
 
 `cargo-packager-updater` reads the same `latest.json` shape and uses minisign,
 but its last release is from 2025-07 and compatibility with our key and `.sig`

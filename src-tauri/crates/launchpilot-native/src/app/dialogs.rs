@@ -14,8 +14,7 @@ const SHOWN_PASTE: usize = 100_000;
 /// Longer result lists get their own scroll area that draws only what is in view.
 const LONG_LIST: usize = 200;
 
-/// PORT: this preview has no updater, so its text leaves out the web app's own update check.
-pub(super) const NETWORK_TEXT: &str = "No accounts, no telemetry, no analytics. LaunchPilot makes only these requests: GitHub, for PrismLauncher's latest release if PrismLauncher is installed; GOG's public content API, with the product ids of your installed GOG games, to read their latest build; Blizzard's public version service, with the region and public product code of each installed Battle.net game, to read its current build; Modrinth's public API, with the project ids of the mods in PrismLauncher instances where a Modrinth pack index is found, plus their Minecraft version and loader, to check for mod updates. Game names, folder paths and personal identifiers are not sent. This native preview does not update itself. Update and Open buttons hand off to the launchers, which then go online on their own.";
+pub(super) const NETWORK_TEXT: &str = "No accounts, no telemetry, no analytics. LaunchPilot makes only these requests: GitHub, to check for its own updates and for PrismLauncher's latest release if PrismLauncher is installed; GOG's public content API, with the product ids of your installed GOG games, to read their latest build; Blizzard's public version service, with the region and public product code of each installed Battle.net game, to read its current build; Modrinth's public API, with the project ids of the mods in PrismLauncher instances where a Modrinth pack index is found, plus their Minecraft version and loader, to check for mod updates. Game names, folder paths and personal identifiers are not sent. This native preview tells you about a newer LaunchPilot but does not install it. Update and Open buttons hand off to the launchers, which then go online on their own.";
 
 pub(super) enum Dialog {
     Settings,
@@ -335,7 +334,7 @@ impl App {
     }
 
     fn intro_ui(&mut self, ui: &mut egui::Ui) {
-        ui.label("LaunchPilot reads what your installed launchers already know from files on this PC. No accounts, no telemetry, no analytics. It goes online only to check GitHub for PrismLauncher's latest release, if you use it, to ask GOG for the latest build of your installed GOG games (by product id), to ask Blizzard for the current version of your installed Battle.net games (by region and public product code), and to ask Modrinth about the mods in PrismLauncher instances where a Modrinth pack index is found (by project id, Minecraft version and loader). Game names, folder paths and anything identifying you are not sent; those services see your IP address, as with any web request.");
+        ui.label("LaunchPilot reads what your installed launchers already know from files on this PC. No accounts, no telemetry, no analytics. It goes online only to check GitHub for its own updates (and PrismLauncher's latest release, if you use it), to ask GOG for the latest build of your installed GOG games (by product id), to ask Blizzard for the current version of your installed Battle.net games (by region and public product code), and to ask Modrinth about the mods in PrismLauncher instances where a Modrinth pack index is found (by project id, Minecraft version and loader). Game names, folder paths and anything identifying you are not sent; those services see your IP address, as with any web request.");
         ui.add_space(6.0);
         for (status, text) in [
             (UpdateStatus::UpToDate, "No update pending."),
