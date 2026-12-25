@@ -30,6 +30,7 @@ fn two_launchers(reads: Arc<Mutex<Vec<String>>>) -> Backend {
                 name: format!("{id} {n}"),
                 status,
                 update_bytes_total: bytes,
+                last_played: Some(1_700_000_000 + u64::from(n.as_bytes()[0])),
                 ..Default::default()
             };
             let games = if id == "steam" {
@@ -59,45 +60,96 @@ fn two_launchers(reads: Arc<Mutex<Vec<String>>>) -> Backend {
 }
 
 #[test]
-fn every_start_opens_on_the_overview_and_its_numbers_lead_to_the_games() {
+fn every_start_opens_on_the_overview_with_the_next_update_and_what_was_played() {
     let app = App::new(Backend::offline(), Prefs::default(), fake_shell(), Arc::new(|| {}));
     assert_eq!(app.view, View::Overview);
     let mut h = on_overview(two_launchers(Arc::default()));
-    h.get_by_label("2 games need updating");
-    h.get_by_label("5 games read from 2 launchers");
-    h.get_by_label("Update available, 2 games, 2 KB to download (known for 1 of 2)");
-    h.get_by_label("Unknown, 1 game, LaunchPilot won't guess");
-    // Only what needs attention is listed.
+    // b was played after a, so it is the one on the picture.
+    let title = h.get_by_label("steam b");
+    assert_eq!(title.accesskit_node().role(), egui::accesskit::Role::Heading);
+    h.get_by_label("Update steam b: asks Steam to verify it");
+    h.get_by_label("Launch steam b");
+    // The other one is a card, and only games that are up to date follow.
     h.get_by_label("steam a, Update available, Steam");
-    assert!(h.query_by_label("steam c, Up to date, Steam").is_none());
-    assert!(h.query_by_label("Launch epic e").is_none());
-    h.state_mut().query = "steam a".into(); // the numbers were not narrowed by it
-    click(&mut h, "Up to date, 2 games");
-    assert_eq!((&h.state().view, h.state().filter), (&View::All, StatusFilter::UpToDate));
-    assert_eq!(h.state().query, "");
-    assert_eq!(last_said(&h), "All games: 2 games listed.");
-    assert!(h.get_by_label("Show Up to date, 2 games").is_focused());
+    h.get_by_label("2 KB to download, known for 1 of 2");
+    h.get_by_role_and_label(egui::accesskit::Role::Heading, "Up to date, played lately");
+    h.get_by_label("epic e, Up to date, Epic Games");
+    assert!(h.query_by_label("steam d, Unknown, Steam").is_none());
+    h.get_by_label("2 up to date · 1 unknown");
+    h.get_by_label("Overview, 2 updates");
+    click(&mut h, "Show all 5 games");
+    assert_eq!((&h.state().view, h.state().filter), (&View::All, StatusFilter::All));
+    assert_eq!(last_said(&h), "All games: 5 games listed.");
+    assert!(h.get_by_label("All games, 5 games").is_focused());
+    h.get_by_label("steam d, Unknown, Steam");
+}
+
+#[test]
+fn ignoring_on_the_overview_goes_on_with_the_next_update_and_ends_with_the_last_game() {
+    let mut h = on_overview(two_launchers(Arc::default()));
+    press(&mut h, "Ignore this update of steam b");
+    assert!(h.get_by_label("Ignore this update of steam a").is_focused());
+    press(&mut h, "Ignore this update of steam a");
+    // Nothing waits: the game played last, and only what is known is claimed.
+    h.get_by_label("No updates pending");
+    h.get_by_label_contains("3 games on 2 launchers · 1 with unknown status · Checked ");
     h.get_by_label("Launch epic e");
-    assert!(h.query_by_label("steam a, Update available, Steam").is_none());
+    h.get_by_role_and_label(egui::accesskit::Role::Heading, "Jump back in");
+    h.get_by_label("2 games ignored by you.");
+    assert!(h.query_by_label_contains("Update steam").is_none());
+}
+
+#[test]
+fn everything_up_to_date_is_said_only_when_every_game_was_read_and_is() {
+    let games: Games = Arc::new(Mutex::new(vec![("A", UpdateStatus::UpToDate)]));
+    let mut h = on_overview(changing(games.clone()));
+    h.get_by_label("Everything is up to date");
+    *games.lock().unwrap() = vec![("A", UpdateStatus::UpToDate), ("B", UpdateStatus::Unknown)];
+    refresh_and_wait(&mut h);
+    assert!(h.query_by_label("Everything is up to date").is_none());
+    h.get_by_label("No updates pending");
+    let failed = Backend {
+        fetch: Arc::new(|_| None),
+        ..changing(games)
+    };
+    on_overview(failed).get_by_label("No launcher found");
+}
+
+/// The picture decides who goes first among the waiting games, not who waits.
+#[test]
+fn a_waiting_game_with_a_picture_goes_first_and_gives_the_accent() {
+    let art: covers::ReadArt = Arc::new(|_, game, art| {
+        let wanted = game == "a" && art == launchpilot_core::art::Art::Hero;
+        wanted.then(|| covers::test_picture(400, 130, [200, 60, 30], image::ImageFormat::Jpeg))
+    });
+    let mut h = on_overview(Backend {
+        art,
+        ..two_launchers(Arc::default())
+    });
+    until(&mut h, "the picture", |a| a.covers.idle() && a.hero.as_deref() == Some("steam:a"));
+    assert_eq!(h.get_by_label("steam a").accesskit_node().role(), egui::accesskit::Role::Heading);
+    h.get_by_label("Update steam a: asks Steam to verify it");
+    assert!(theme::accent_for_tests(&h.ctx).r() > 200);
 }
 
 #[test]
 fn a_launcher_has_a_view_of_its_own_with_all_its_games() {
     let mut h = on_overview(two_launchers(Arc::default()));
     h.state_mut().filter = StatusFilter::Unknown; // picked for another list
-    click(&mut h, "Show all 4 games in Steam");
+    click(&mut h, "Steam, 4 games, 2 updates, running");
     assert_eq!(h.state().view, View::Launcher("steam".into()));
     assert_eq!(last_said(&h), "Steam: 4 games listed.");
     // Running is said, unknown is not.
     let nav = h.get_by_label("Steam, 4 games, 2 updates, running");
-    assert!(nav.is_focused());
     assert_eq!(nav.accesskit_node().is_selected(), Some(true));
     h.get_by_label("Epic Games, 1 game");
-    h.get_by_label("Launch steam c");
-    assert!(h.query_by_label("Launch epic e").is_none());
+    h.get_by_label("steam c, Up to date, Steam");
+    assert!(h.query_by_label("epic e, Up to date, Epic Games").is_none());
+    h.get_by_label_contains("4 games · Steam is running · data from ");
     h.get_by_label("Update all, 2 games in Steam");
-    // The lane is the whole page: its header does not fold, so it is no stop.
-    assert_eq!(h.state().stops.order.len(), 5, "four games and the up to date part");
+    assert_eq!(h.state().stops.order.len(), 4);
+    h.get_by_label("Steam, 4 games, 2 updates, running").focus();
+    h.run();
     h.key_press(Key::ArrowDown);
     h.run();
     assert!(h.get_by_label("Epic Games, 1 game").is_focused(), "the arrows walk the sidebar");
@@ -112,7 +164,7 @@ fn a_search_on_the_overview_looks_in_all_games() {
     h.run();
     assert_eq!(h.state().view, View::All);
     assert!(all_said(&h).contains("Searching in All games."));
-    h.get_by_label("Launch epic e");
+    h.get_by_label("epic e, Up to date, Epic Games");
     h.get_by_label("Show All, 1 game");
     assert!(h.get_by_label("Search games").is_focused());
 }
@@ -128,8 +180,8 @@ fn a_hidden_launcher_is_not_read_or_counted_until_it_is_shown_again() {
     assert!(h.get_by_label("Show Steam again").is_focused());
     press(&mut h, "Close");
     assert_eq!(h.state().view, View::Overview, "its view is gone");
-    h.get_by_label("No updates pending");
-    h.get_by_label_contains("hidden by you: Steam");
+    h.get_by_label("Everything is up to date");
+    h.get_by_label("Hidden by you: Steam.");
     reads.lock().unwrap().clear();
     refresh_and_wait(&mut h);
     assert_eq!(*reads.lock().unwrap(), ["epic"]);
@@ -139,7 +191,7 @@ fn a_hidden_launcher_is_not_read_or_counted_until_it_is_shown_again() {
     assert!(all_said(&h).contains("Steam is shown again. Checking it now."));
     until(&mut h, "Steam", |a| matches!(a.lanes.get("steam"), Some(Lane::Ok { .. })));
     assert_eq!(*reads.lock().unwrap(), ["epic", "steam"], "only the one that came back");
-    h.get_by_label("Launch steam a");
+    h.get_by_label("steam a, Update available, Steam");
     assert!(h.get_by_label("All games, 5 games").is_focused(), "no Show button is left");
 }
 
@@ -276,15 +328,15 @@ fn the_button_says_when_some_updates_cannot_be_started_from_here() {
 }
 
 #[test]
-fn in_tiles_the_arrows_follow_the_grid() {
+fn among_covers_the_arrows_follow_the_grid() {
     let mut h = harness_with(thousand());
-    click(&mut h, "Layout: Tiles");
-    assert_eq!(h.state().prefs.density, Density::Tiles);
+    h.state_mut().prefs.sort = SortMode::Name;
+    h.run();
     let name = |i: u32| format!("Game {i:04}, Update available, Steam");
     let place = |h: &Ui, i: u32| h.get_by_label(&name(i)).rect().min;
     // As many next to each other as fit.
     let columns = (1..20).take_while(|i| place(&h, *i).y == place(&h, 0).y).count() as u32 + 1;
-    assert!(columns >= 2, "{columns}");
+    assert!(columns >= 4, "{columns}");
     assert_eq!(place(&h, columns).x, place(&h, 0).x);
     h.get_by_label(&name(0)).focus();
     h.run();
@@ -298,13 +350,11 @@ fn in_tiles_the_arrows_follow_the_grid() {
         h.run();
         assert!(h.get_by_label(&name(i)).is_focused(), "{key:?} to {i}");
     }
-    // Tiles out of view are not laid out, and are in the same places as drawn ones.
-    assert!(h.query_by_label("Launch Game 0900").is_none());
-    let far = place(&h, 900);
-    h.state_mut().drawn_rows.clear();
-    h.run_steps(1);
-    assert!((place(&h, 900).y - far.y).abs() < 60.0, "{far:?} {:?}", place(&h, 900));
-    click(&mut h, "Layout: Compact rows");
+    h.get_by_label(&name(900)).focus();
+    h.run();
+    assert!(h.state().list_rect.contains(h.get_by_label(&name(900)).rect().center()));
+    click(&mut h, "Layout: List");
+    assert_eq!(h.state().prefs.layout, GameLayout::List);
     assert_eq!(place(&h, 1).x, place(&h, 0).x);
 }
 
@@ -315,6 +365,6 @@ fn a_narrow_window_keeps_every_view_reachable_by_name() {
     h.run_steps(8);
     click(&mut h, "Epic Games, 1 game");
     assert_eq!(h.state().view, View::Launcher("epic".into()));
-    let launch = h.get_by_label("Launch epic e").rect();
-    assert!(launch.right() <= 420.0, "{launch:?}");
+    let game = h.get_by_label("epic e, Up to date, Epic Games").rect();
+    assert!(game.right() <= 420.0, "{game:?}");
 }

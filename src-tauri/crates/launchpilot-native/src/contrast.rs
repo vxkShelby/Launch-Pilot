@@ -134,6 +134,15 @@ fn read() -> Option<Palette> {
     })
 }
 
+/// "Show animations in Windows"; read once at the start.
+pub fn animations_on() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
+    let mut on: i32 = 1;
+    // SAFETY: this action writes one BOOL to the address given.
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
+    on != 0
+}
+
 /// Six colours that appear nowhere else.
 #[cfg(test)]
 pub const TEST_PALETTE: Palette = Palette {

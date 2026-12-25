@@ -11,7 +11,7 @@
 //! shortcut: block checksums are not verified, because every value is checked
 //! again in `apply`; add crc32c if something unchecked is ever read from here.
 
-use crate::prefs::{Density, Prefs, SortMode, Theme, REFRESH_CHOICES, TEXT_STEPS};
+use crate::prefs::{GameLayout, Prefs, SortMode, Theme, REFRESH_CHOICES, TEXT_STEPS};
 use launchpilot_core::logic::IgnoredEntry;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -215,12 +215,11 @@ fn apply(p: &mut Prefs, web: &HashMap<String, String>) {
     w.refresh_minutes = number("refreshIntervalMinutes", &REFRESH_CHOICES).unwrap_or(w.refresh_minutes);
     w.text_pct = number("zoom", &TEXT_STEPS).unwrap_or(w.text_pct);
     if get("density") == Some("compact") {
-        w.density = Density::Compact;
+        w.layout = GameLayout::List;
     }
     w.sort = get("sort")
         .and_then(|s| serde_json::from_value::<SortMode>(s.into()).ok())
         .unwrap_or_default();
-    w.urgent_first = get("urgentFirst") != Some("0");
     w.single_keys = get("singleKeys") != Some("0");
     w.intro_seen = get("onboardingSeen").is_some_and(|s| !s.is_empty());
     if let Value::Array(ids) = json("laneOrder") {
@@ -245,7 +244,7 @@ fn apply(p: &mut Prefs, web: &HashMap<String, String>) {
     macro_rules! fill {
         ($($field:ident)*) => { $(if p.$field == default.$field { p.$field = w.$field; })* };
     }
-    fill!(theme refresh_minutes text_pct density sort urgent_first lane_order ignored last_seen
+    fill!(theme refresh_minutes text_pct layout sort lane_order ignored last_seen
           quiet_on quiet_from quiet_to single_keys intro_seen);
 }
 
@@ -270,7 +269,7 @@ mod tests {
         let mut p = Prefs::default();
         apply(&mut p, &web);
         assert_eq!((p.theme, p.refresh_minutes, p.text_pct), (Theme::Dark, 15, 125));
-        assert_eq!((p.density, p.sort, p.urgent_first), (Density::Compact, SortMode::LastPlayed, false));
+        assert_eq!((p.layout, p.sort), (GameLayout::List, SortMode::LastPlayed));
         assert_eq!(p.lane_order, ["gog", "steam"]);
         assert_eq!((p.quiet_on, p.quiet_from.as_str(), p.quiet_to.as_str()), (true, "23:00", "07:30"));
         assert!(!p.single_keys && p.intro_seen);

@@ -4,7 +4,8 @@
 //! space), but this is not the real renderer: judge layout and colour here, and
 //! the last bit of sharpness in a window.
 //!
-//! `LP_SHOTS=<folder> cargo test save_shots -- --ignored` writes them all.
+//! `LP_SHOTS=<folder> cargo test save_shots -- --ignored` writes them all, with
+//! the names and pictures of the Steam library on this PC and made-up statuses.
 
 use super::ui_tests::*;
 use super::*;
@@ -267,7 +268,10 @@ fn library() -> Backend {
             })
         }),
         // Two covers of generated colours, the rest without.
-        art: Arc::new(|_, game, _| {
+        art: Arc::new(|_, game, what| {
+            if what == launchpilot_core::art::Art::Logo {
+                return None;
+            }
             let color = match game {
                 "Baldur's Gate 3" => [120, 60, 50],
                 "Cyberpunk 2077" => [190, 170, 40],
@@ -286,6 +290,76 @@ fn library() -> Backend {
             unplaced: 0,
         }),
         ..Backend::offline()
+    }
+}
+
+/// The Steam library of this PC, read only, with the statuses of the mockup, and
+/// made-up games of other launchers.
+fn real_library(done: bool) -> Backend {
+    use UpdateStatus::*;
+    let gb = |n: f64| Some((n * 1_073_741_824.0) as u64);
+    let mut steam = launchpilot_core::commands::provider_data("steam").map_or(Vec::new(), |r| r.games);
+    for g in &mut steam {
+        (g.status, g.status_reason) = (UpToDate, None);
+        (g.update_bytes_total, g.update_bytes_done, g.update_scheduled) = (None, None, None);
+        (g.latest_build, g.workshop_pending) = (None, None);
+        match g.id.as_str() {
+            _ if done => {}
+            "2483190" => (g.status, g.update_bytes_total) = (UpdateAvailable, gb(8.4)),
+            "730" => (g.status, g.update_bytes_total) = (UpdateAvailable, gb(1.2)),
+            "1601580" => (g.status, g.update_scheduled) = (UpdateAvailable, Some(1_798_254_660)),
+            "526870" => (g.status, g.update_bytes_total, g.update_bytes_done) = (Updating, gb(4.1), gb(1.7)),
+            "223850" => (g.status, g.status_reason) = (Unknown, Some("No target build listed".into())),
+            _ => {}
+        }
+    }
+    let game = |launcher, name: &str, status, size, day: u64, build: &str| Game {
+        launcher,
+        id: name.into(),
+        name: name.into(),
+        status: if done { UpToDate } else { status },
+        size_bytes: gb(size),
+        last_played: (day > 0).then_some(1_796_083_200 + day * DAY),
+        installed_build: (!build.is_empty()).then(|| build.into()),
+        ..Default::default()
+    };
+    let others = [
+        game("epic", "Fortnite", UpdateAvailable, 61.8, 23, "33.11"),
+        game("epic", "Alan Wake 2", UpToDate, 82.0, 19, "1.2.8"),
+        game("epic", "Dead Island 2", UpToDate, 54.0, 2, "6.0"),
+        game("ea", "Apex Legends", Unknown, 74.3, 0, ""),
+        game("ea", "Battlefield 2042", Unknown, 96.9, 0, ""),
+        game("battlenet", "Overwatch 2", UpToDate, 36.0, 22, "2.14"),
+        game("ubisoft", "Anno 1800", UpToDate, 66.1, 15, "17.3"),
+    ];
+    const IDS: [&str; 6] = ["steam", "epic", "gog", "ea", "battlenet", "ubisoft"];
+    Backend {
+        ids: Arc::new(|| IDS.map(String::from).to_vec()),
+        fetch: Arc::new(move |id: &str| {
+            let id = IDS.into_iter().find(|x| *x == id)?;
+            Some(ProviderResult {
+                id,
+                name: id,
+                games: if id == "steam" {
+                    steam.clone()
+                } else {
+                    others.iter().filter(|g| g.launcher == id).cloned().collect()
+                },
+                running: Some(matches!(id, "steam" | "epic")),
+                can_launch: true,
+                can_update: id != "epic",
+                error: (id == "gog" && !done).then(|| "its database file is locked".into()),
+                notice: None,
+            })
+        }),
+        art: Arc::new(launchpilot_core::art::game_art),
+        icon: Arc::new(|l, g| {
+            let steam = l == "steam";
+            steam
+                .then(|| g.map_or_else(|| core::launcher_icon(l), |g| core::game_icon(l, g)))
+                .flatten()
+        }),
+        ..library()
     }
 }
 
@@ -323,6 +397,7 @@ impl Shot {
             }
         }
         h.run_steps(4);
+        h.state_mut().said.clear();
         Shot { h, textures }
     }
 
@@ -343,9 +418,9 @@ fn a_frame_can_be_drawn_without_a_window() {
         let at = (y * 1100 + x) * 4;
         Color32::from_rgb(image.rgba[at], image.rgba[at + 1], image.rgba[at + 2])
     };
-    assert_eq!(pixel(2, 2), theme::DARK.sidebar);
+    assert_eq!(pixel(2, 2), theme::DARK.surface);
     // The title is there, in its colour.
-    let title = s.h.get_by_label("3 games need updating").rect();
+    let title = s.h.get_by_label("Cyberpunk 2077").rect();
     let strong = (title.top() as usize..title.bottom() as usize)
         .flat_map(|y| (title.left() as usize..title.right() as usize).map(move |x| (x, y)))
         .filter(|(x, y)| pixel(*x, *y).r() > 230)
@@ -357,36 +432,45 @@ fn a_frame_can_be_drawn_without_a_window() {
 #[ignore = "writes pictures; set LP_SHOTS to a folder"]
 fn save_shots() {
     let folder = std::path::PathBuf::from(std::env::var("LP_SHOTS").expect("LP_SHOTS is the folder to write to"));
+    let only = std::env::var("LP_ONLY").unwrap_or_default();
     let save = |name: &str, s: &mut Shot| {
-        let png = s.image().to_png_bytes().unwrap();
-        std::fs::write(folder.join(format!("{name}.png")), png).unwrap();
+        if name.contains(&only) {
+            let png = s.image().to_png_bytes().unwrap();
+            std::fs::write(folder.join(format!("{name}.png")), png).unwrap();
+        }
     };
     const WINDOW: [f32; 2] = [1100.0, 720.0];
-    let all = |s: &mut Shot| {
-        s.h.state_mut().view = View::All;
-        s.h.state_mut().rest_open.insert("steam".into(), true);
+    let show = |s: &mut Shot, view: View, layout: GameLayout| {
+        s.h.state_mut().view = view;
+        s.h.state_mut().prefs.layout = layout;
     };
+    let steam = || View::Launcher("steam".into());
+    use GameLayout::*;
     for (theme, suffix) in [(Theme::Dark, "dark"), (Theme::Light, "light")] {
         let name = |n: &str| format!("{n}-{suffix}");
-        let mut s = Shot::new(library(), WINDOW, theme, true);
+        let mut s = Shot::new(real_library(false), WINDOW, theme, true);
         save(&name("overview"), &mut s);
-        all(&mut s);
-        save(&name("all-comfortable"), &mut s);
-        s.h.state_mut().prefs.density = Density::Compact;
-        save(&name("all-compact"), &mut s);
-        s.h.state_mut().prefs.density = Density::Tiles;
-        save(&name("all-tiles"), &mut s);
-        s.h.state_mut().prefs.density = Density::Comfortable;
-        s.h.state_mut().view = View::Launcher("steam".into());
+        show(&mut s, View::All, Covers);
+        save(&name("all-games"), &mut s);
+        show(&mut s, View::All, List);
+        save(&name("all-games-list"), &mut s);
+        show(&mut s, steam(), Covers);
         save(&name("launcher-steam"), &mut s);
-        s.h.state_mut().view = View::Launcher("gog".into());
+        show(&mut s, View::Launcher("gog".into()), Covers);
         save(&name("launcher-failed"), &mut s);
+        show(&mut s, View::All, Covers);
         s.h.state_mut().set_hidden("ea", true);
-        all(&mut s);
         s.h.state_mut().query = "zzz".into();
         save(&name("no-match-and-hidden"), &mut s);
-
-        let mut s = Shot::new(library(), WINDOW, theme, true);
+        s.h.state_mut().query.clear();
+        for (n, id) in [("game-update", "730"), ("game-unknown", "223850")] {
+            let g = s.h.state().visible_games().find(|g| g.id == id).cloned();
+            if let Some(g) = g {
+                s.h.state_mut().open_game(&g, Id::NULL);
+                save(&name(n), &mut s);
+            }
+        }
+        s.h.state_mut().dialog = None;
         s.h.state_mut().confirm_update_all(View::Overview, None);
         until(&mut s.h, "free space", |a| {
             matches!(a.dialog, Some(Dialog::UpdateAll { space: Some(_), .. }))
@@ -399,40 +483,50 @@ fn save_shots() {
             name: name.into(),
         };
         s.h.state_mut().prefs.history = vec![
-            entry(1_795_900_000_000, ChangeKind::NewUpdates, "Cyberpunk 2077"),
-            entry(1_795_900_000_000, ChangeKind::Finished, "Hades II"),
+            entry(1_795_900_000_000, ChangeKind::NewUpdates, "Counter-Strike 2"),
+            entry(1_795_900_000_000, ChangeKind::Finished, "Wreckfest"),
             entry(1_795_800_000_000, ChangeKind::NewGames, "Alan Wake 2"),
         ];
-        s.h.state_mut().open_dialog(Dialog::History, "first");
+        s.h.state_mut().open_dialog(Dialog::History(false), "first");
         save(&name("recent-changes"), &mut s);
         s.h.state_mut().open_settings("first");
         save(&name("settings"), &mut s);
         s.h.state_mut().open_intro();
         save(&name("intro"), &mut s);
-        s.h.state_mut().open_disk();
-        save(&name("disk"), &mut s);
 
-        for (n, size) in [("minimum", [800.0, 500.0]), ("narrow", [420.0, 720.0])] {
-            let mut s = Shot::new(library(), size, theme, true);
+        let mut s = Shot::new(real_library(true), WINDOW, theme, true);
+        save(&name("all-done"), &mut s);
+
+        for (n, size) in [
+            ("800x500", [800.0, 500.0]),
+            ("1920x1080", [1920.0, 1080.0]),
+            ("420x720", [420.0, 720.0]),
+        ] {
+            let mut s = Shot::new(real_library(false), size, theme, true);
             save(&name(&format!("overview-{n}")), &mut s);
-            all(&mut s);
-            save(&name(&format!("all-{n}")), &mut s);
+            show(&mut s, View::All, Covers);
+            save(&name(&format!("all-games-{n}")), &mut s);
+            show(&mut s, View::All, List);
+            save(&name(&format!("all-games-list-{n}")), &mut s);
         }
-        let mut s = Shot::new(library(), WINDOW, theme, true);
+        let mut s = Shot::new(real_library(false), WINDOW, theme, true);
         s.h.state_mut().prefs.text_pct = 200;
+        s.h.set_size(egui::vec2(800.0, 600.0));
         save(&name("overview-text-200"), &mut s);
-        all(&mut s);
-        save(&name("all-text-200"), &mut s);
+        show(&mut s, View::All, List);
+        save(&name("all-games-list-text-200"), &mut s);
     }
     let slow = Backend {
         fetch: Arc::new(|_| {
-            std::thread::sleep(Duration::from_secs(20));
+            std::thread::sleep(Duration::from_secs(60));
             None
         }),
         ..library()
     };
     save("loading-dark", &mut Shot::new(slow, WINDOW, Theme::Dark, false));
-    let mut s = Shot::new(library(), WINDOW, Theme::Dark, true);
+    let mut s = Shot::new(real_library(false), WINDOW, Theme::Dark, true);
+    s.h.state_mut().changes_line = "Since the previous check (17:04): new update: Forza Horizon 6; finished: Wreckfest.".into();
+    save("overview-news-dark", &mut s);
     *s.h.state().contrast.lock().unwrap() = Some(contrast::Palette {
         window: Color32::BLACK,
         window_text: Color32::WHITE,
@@ -442,9 +536,10 @@ fn save_shots() {
         hot_light: Color32::from_rgb(255, 255, 0),
     });
     save("overview-contrast", &mut s);
-    all(&mut s);
-    s.h.get_by_label("Cyberpunk 2077, Update available, Steam").focus();
-    save("all-contrast-focus", &mut s);
+    show(&mut s, View::All, Covers);
+    save("all-games-contrast", &mut s);
+    show(&mut s, View::All, List);
+    save("all-games-list-contrast", &mut s);
     s.h.state_mut().open_settings("first");
     save("settings-contrast", &mut s);
 }

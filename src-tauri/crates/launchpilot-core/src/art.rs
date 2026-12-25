@@ -8,6 +8,7 @@
 //! - portrait, 300x450: `library_600x900.jpg` or, newer, `library_capsule.jpg`
 //! - hero, mostly 1920x620: `library_hero.jpg`
 //! - header, 460x215: `header.jpg` or, newer, `library_header.jpg`
+//! - logo, the title on a transparent ground: `logo.png`
 //!
 //! A few games have the same file in two hash folders; the newest is used. The
 //! names say `.jpg`, but 50 of the 553 `library_600x900.jpg` files are PNG, so a
@@ -25,6 +26,8 @@ pub enum Art {
     Hero,
     /// Small wide picture with the title.
     Header,
+    /// The title's lettering, see-through around it.
+    Logo,
 }
 
 /// The largest picture on the reference PC has 3.7 MB.
@@ -38,6 +41,7 @@ impl Art {
             Art::Portrait => &["library_600x900.jpg", "library_capsule.jpg"],
             Art::Hero => &["library_hero.jpg"],
             Art::Header => &["library_header.jpg", "header.jpg"],
+            Art::Logo => &["logo.png"],
         }
     }
 }

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows_sys::Win32::Globalization::{
-    GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, DATE_SHORTDATE, LOCALE_SDECIMAL, TIME_NOSECONDS,
+    GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, DATE_SHORTDATE, LOCALE_SDECIMAL, LOCALE_SSHORTDATE, TIME_NOSECONDS,
 };
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 
@@ -30,8 +30,6 @@ pub fn game_key(g: &Game) -> String {
 pub enum StatusFilter {
     #[default]
     All,
-    /// What the Overview lists; not one of the choices.
-    Pending,
     UpdateAvailable,
     Updating,
     UpToDate,
@@ -78,7 +76,6 @@ pub fn matches(g: &Game, launcher_name: &str, ignored: bool, query: &str, filter
     match filter {
         StatusFilter::All => true,
         _ if ignored => false,
-        StatusFilter::Pending => matches!(g.status, UpdateStatus::UpdateAvailable | UpdateStatus::Updating),
         StatusFilter::UpdateAvailable => g.status == UpdateStatus::UpdateAvailable,
         StatusFilter::Updating => g.status == UpdateStatus::Updating,
         StatusFilter::UpToDate => g.status == UpdateStatus::UpToDate,
@@ -86,12 +83,12 @@ pub fn matches(g: &Game, launcher_name: &str, ignored: bool, query: &str, filter
     }
 }
 
+/// What is going on first, then what waits, then the rest.
 fn status_rank(s: UpdateStatus) -> u8 {
     match s {
-        UpdateStatus::UpdateAvailable => 0,
-        UpdateStatus::Updating => 1,
-        UpdateStatus::Unknown => 2,
-        UpdateStatus::UpToDate => 3,
+        UpdateStatus::Updating => 0,
+        UpdateStatus::UpdateAvailable => 1,
+        UpdateStatus::Unknown | UpdateStatus::UpToDate => 2,
     }
 }
 
@@ -109,7 +106,9 @@ fn cmp_null_last_desc(a: Option<u64>, b: Option<u64>) -> std::cmp::Ordering {
 pub fn compare_games(a: &Game, b: &Game, sort: SortMode) -> std::cmp::Ordering {
     let r = match sort {
         SortMode::Name => std::cmp::Ordering::Equal,
-        SortMode::Status => status_rank(a.status).cmp(&status_rank(b.status)),
+        SortMode::Status => status_rank(a.status)
+            .cmp(&status_rank(b.status))
+            .then_with(|| cmp_null_last_desc(a.last_played, b.last_played)),
         // Only Steam reports last_updated; 0 is "no date", not 1970.
         SortMode::LastUpdated => {
             let date = |g: &Game| g.last_updated.filter(|t| *t > 0);
@@ -175,6 +174,42 @@ fn locale_text(unix_secs: u64, time: bool) -> Option<String> {
 pub fn format_date(unix_secs: u64) -> Option<String> {
     thread_local!(static SEEN: RefCell<HashMap<u64, Option<String>>> = RefCell::default());
     SEEN.with_borrow_mut(|m| m.entry(unix_secs).or_insert_with(|| locale_text(unix_secs, false)).clone())
+}
+
+/// The user's short date without the year: "d. M. yyyy" gives "d. M.".
+fn without_year(pattern: &str) -> &str {
+    let separator = |c: char| !c.is_alphabetic();
+    match pattern.strip_prefix(['y', 'Y']) {
+        Some(rest) => rest.trim_start_matches(['y', 'Y']).trim_start_matches(separator),
+        None => {
+            let day_and_month = pattern.trim_end_matches(separator).trim_end_matches(['y', 'Y']);
+            day_and_month.trim_end_matches(|c: char| separator(c) && c != '.')
+        }
+    }
+}
+
+/// The date as short as it is clear: without the year while it is this one.
+pub fn format_day(unix_secs: u64, now_secs: u64) -> Option<String> {
+    thread_local!(static SEEN: RefCell<HashMap<u64, Option<String>>> = RefCell::default());
+    if local_parts(unix_secs)?.0 != local_parts(now_secs)?.0 {
+        return format_date(unix_secs);
+    }
+    SEEN.with_borrow_mut(|m| m.entry(unix_secs).or_insert_with(|| day_text(unix_secs)).clone())
+}
+
+fn day_text(unix_secs: u64) -> Option<String> {
+    let t = local_time(unix_secs)?;
+    let mut buf = [0u16; 128];
+    // SAFETY: null locale = the user's; the length is the size of `buf`.
+    let n = unsafe { GetLocaleInfoEx(std::ptr::null(), LOCALE_SSHORTDATE, buf.as_mut_ptr(), buf.len() as i32) };
+    let pattern = String::from_utf16_lossy(buf.get(..usize::try_from(n - 1).ok()?)?);
+    let pattern: Vec<u16> = without_year(&pattern).encode_utf16().chain([0]).collect();
+    // SAFETY: `pattern` ends with a NUL; everything outlives the call, the length is the size of `buf`.
+    let n = unsafe {
+        let (len, null) = (buf.len() as i32, std::ptr::null());
+        GetDateFormatEx(null, 0, &t, pattern.as_ptr(), buf.as_mut_ptr(), len, null)
+    };
+    (n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]))
 }
 
 pub fn format_date_time(unix_secs: u64) -> Option<String> {
@@ -310,6 +345,41 @@ pub fn sub_line(g: &Game, can_update: bool, now_secs: u64) -> Vec<Part> {
         });
     }
     parts
+}
+
+/// Part of a running download that is done.
+pub fn part_done(g: &Game) -> Option<f32> {
+    match (g.status, g.update_bytes_total, g.update_bytes_done) {
+        (UpdateStatus::Updating, Some(total), Some(done)) if total > 0 => Some((done as f32 / total as f32).min(1.0)),
+        _ => None,
+    }
+}
+
+/// "41 %"
+pub fn percent(g: &Game) -> Option<String> {
+    part_done(g).map(|p| format!("{} %", (p * 100.0).floor()))
+}
+
+pub fn bytes_left(g: &Game) -> Option<u64> {
+    Some(g.update_bytes_total?.saturating_sub(g.update_bytes_done?))
+}
+
+/// The most useful thing known about a waiting update, in a few words.
+pub fn update_note(g: &Game, can_update: bool, now_secs: u64) -> String {
+    if let Some(total) = g.update_bytes_total {
+        return format_size(Some(total));
+    }
+    if let Some(when) = g.update_scheduled {
+        if let (Some(day), Some(time)) = (format_day(when, now_secs), locale_text(when, true)) {
+            let word = if when < now_secs { "Was scheduled" } else { "Scheduled" };
+            return format!("{word} {day}, {time}");
+        }
+    }
+    if can_update {
+        "Size not reported".into()
+    } else {
+        "Start from the launcher".into()
+    }
 }
 
 /// `Why unknown: …` / `Note: …` line under a row.
@@ -458,7 +528,7 @@ mod tests {
     #[test]
     fn filters_follow_the_web_chips_and_ignored_rows_match_only_all() {
         let g = game("Counter-Strike 2", UpdateStatus::UpdateAvailable);
-        assert!(matches(&g, "Steam", false, "counter", StatusFilter::Pending));
+        assert!(matches(&g, "Steam", false, "counter", StatusFilter::UpdateAvailable));
         assert!(
             matches(&g, "Steam", false, "steam", StatusFilter::All),
             "launcher name is searchable"
@@ -466,7 +536,7 @@ mod tests {
         assert!(matches(&g, "Steam", false, "", StatusFilter::UpdateAvailable));
         assert!(!matches(&g, "Steam", false, "", StatusFilter::Updating));
         assert!(!matches(&g, "Steam", false, "", StatusFilter::UpToDate));
-        assert!(!matches(&g, "Steam", true, "", StatusFilter::Pending));
+        assert!(!matches(&g, "Steam", true, "", StatusFilter::UpdateAvailable));
         assert!(matches(&g, "Steam", true, "", StatusFilter::All));
     }
 
@@ -481,7 +551,42 @@ mod tests {
         v.sort_by(|x, y| compare_games(x, y, SortMode::Size));
         assert_eq!(v.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["c", "b", "a"]);
         v.sort_by(|x, y| compare_games(x, y, SortMode::Status));
+        assert_eq!(v.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+        v[2].last_played = Some(1);
+        v.sort_by(|x, y| compare_games(x, y, SortMode::Status));
         assert_eq!(v.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["a", "c", "b"]);
+    }
+
+    #[test]
+    fn a_short_date_leaves_only_the_year_out() {
+        for (pattern, short) in [
+            ("d. M. yyyy", "d. M."),
+            ("dd.MM.yyyy", "dd.MM."),
+            ("M/d/yyyy", "M/d"),
+            ("yyyy-MM-dd", "MM-dd"),
+            ("yyyy. MM. dd.", "MM. dd."),
+            ("dd/MM/yy", "dd/MM"),
+        ] {
+            assert_eq!(without_year(pattern), short);
+        }
+        let (then, now) = (1_795_929_385, 1_796_000_000);
+        assert!(format_day(then, now).unwrap().len() < format_date(then).unwrap().len());
+        assert_eq!(format_day(then, now + 400 * 86_400), format_date(then));
+    }
+
+    #[test]
+    fn the_note_on_an_update_says_the_most_useful_thing_known() {
+        let mut g = game("X", UpdateStatus::UpdateAvailable);
+        assert_eq!(update_note(&g, true, 0), "Size not reported");
+        assert_eq!(update_note(&g, false, 0), "Start from the launcher");
+        g.update_scheduled = Some(1_795_929_385);
+        assert!(update_note(&g, true, 0).starts_with("Scheduled "));
+        assert!(update_note(&g, true, 1_796_000_000).starts_with("Was scheduled "));
+        g.update_bytes_total = Some(2048);
+        assert_eq!(update_note(&g, true, 0), "2 KB");
+        g.status = UpdateStatus::Updating;
+        g.update_bytes_done = Some(1024);
+        assert_eq!((percent(&g), bytes_left(&g)), (Some("50 %".into()), Some(1024)));
     }
 
     #[test]

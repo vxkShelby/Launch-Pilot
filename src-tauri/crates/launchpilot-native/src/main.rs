@@ -219,6 +219,7 @@ fn main() {
     let mut app = app::App::new(backend, prefs, parts, Arc::new(move || waker.wake()));
     app.metrics.start = Some(t0);
     app.contrast = contrast::watch(move || repaint.wake());
+    app.animations = contrast::animations_on();
     if real && !app.prefs.intro_seen {
         app.open_intro();
     }

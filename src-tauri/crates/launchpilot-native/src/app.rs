@@ -1,8 +1,8 @@
-//! The egui window: per-launcher lanes, rows, refresh, settings, keyboard.
+//! The egui window: state, refresh, settings, keyboard.
 //! Behaviour follows src/main.ts v0.9.7; differences are marked `PORT:`.
 
 use crate::contrast::{self, Palette};
-use crate::prefs::{self, Density, Prefs, SortMode, Theme, REFRESH_CHOICES, TEXT_STEPS};
+use crate::prefs::{self, GameLayout, Prefs, SortMode, Theme, REFRESH_CHOICES, TEXT_STEPS};
 use crate::refresh::{now_ms, Lane, Refresher, PROVIDER_TIMEOUT};
 use crate::shell::{Shell, ShellEvent, ShellParts};
 use crate::theme;
@@ -29,7 +29,7 @@ mod update_all;
 mod views;
 use covers::{Covers, ReadArt};
 use dialogs::{Dialog, Loaded};
-use list::{DrawnRow, Icons, Stops};
+use list::{Icons, Stops};
 use self_update::{CheckUpdate, InstallUpdate, SelfUpdate};
 use update_all::{AllMsg, Choice, UpdateAll};
 use views::View;
@@ -146,6 +146,8 @@ struct Said {
     n: u64,
     text: String,
     until: Instant,
+    /// The status bar shows this anyway, so there it is only spoken.
+    in_bar: bool,
 }
 
 /// What a button asks a launcher to do.
@@ -188,22 +190,17 @@ pub struct App {
     /// What the list shows: `lanes`, except for answers held back in `unpainted`
     /// while the user points at or types in the list.
     shown: BTreeMap<String, Lane>,
-    shown_order: Vec<String>,
     unpainted: BTreeSet<String>,
-    /// Game key -> how its row was last drawn.
-    drawn_rows: HashMap<String, DrawnRow>,
-    drawn_density: Density,
+    /// Buttons in rows of the list, and the game each belongs to.
+    row_buttons: HashMap<Id, String>,
+    /// The game on the Overview's picture.
+    hero: Option<String>,
     list_input_at: Option<Instant>,
     list_pointer_at: Option<Instant>,
     list_rect: egui::Rect,
     /// Launchers read successfully since the last `prune_ignored`.
     fresh_reads: BTreeSet<String>,
-    open_state: HashMap<String, bool>,
-    /// Lanes the user closed or opened on the Overview.
-    overview_open: HashMap<String, bool>,
     not_found_open: bool,
-    /// Open state of a lane's "up to date" part, once the user chose.
-    rest_open: HashMap<String, bool>,
     icons: Icons,
     covers: Covers,
     query: String,
@@ -212,6 +209,9 @@ pub struct App {
     /// one that is still waiting to be spoken.
     said: Vec<Said>,
     said_count: u64,
+    /// A dialog was open when this frame began: it shows the messages, not the
+    /// status bar. Never both in one frame, their ids are the same.
+    said_in_dialog: bool,
     changes_line: String,
     last_checked: Option<u64>,
     last_pass_started: Option<Instant>,
@@ -248,12 +248,8 @@ pub struct App {
     /// The queued trailing pass was asked for by the user.
     queued_by_user: bool,
     pending_before: usize,
-    /// Lane headers and rows of the last frame, for the list keys.
+    /// The games of the last frame, for the list keys.
     stops: Stops,
-    /// Focus the first button of this game's row, else its lane header
-    /// (launcher, game key), in the next frame.
-    focus_next: Option<(String, String)>,
-    focus_now: Option<(String, String)>,
     /// Focus of the last frame, to scroll to it when it moves.
     last_focus: Option<Id>,
     /// Matching rows and empty-state sentence of the last frame.
@@ -261,9 +257,12 @@ pub struct App {
     /// When to speak the filter result (typing has paused).
     say_filter_at: Option<Instant>,
     focus_search: bool,
-    /// Focus the sidebar entry of the current view, or this status filter.
+    /// Focus the sidebar entry of the current view.
     focus_nav: bool,
-    focus_chip: Option<StatusFilter>,
+    /// Focus "Ignore this update" of the game that is on the picture now.
+    focus_ignore: bool,
+    /// "Show all" was pressed in this frame.
+    show_all_next: bool,
     /// The next frame shows the list from its top.
     scroll_top: bool,
     search_focused: bool,
@@ -299,6 +298,8 @@ pub struct App {
     pub metrics: Metrics,
     /// The Windows contrast theme in use, if any; main.rs keeps it current.
     pub contrast: contrast::Current,
+    /// "Show animations in Windows" is on.
+    pub animations: bool,
     /// What `apply_look` last set.
     look: Option<Option<Palette>>,
     /// `--exit-after-ms`: quit then, like Quit in the tray menu.
@@ -326,24 +327,21 @@ impl App {
             ids: Vec::new(),
             lanes: BTreeMap::new(),
             shown: BTreeMap::new(),
-            shown_order: Vec::new(),
             unpainted: BTreeSet::new(),
-            drawn_rows: HashMap::new(),
-            drawn_density: Density::default(),
+            row_buttons: HashMap::new(),
+            hero: None,
             list_input_at: None,
             list_pointer_at: None,
             list_rect: egui::Rect::NOTHING,
             fresh_reads: BTreeSet::new(),
-            open_state: HashMap::new(),
-            overview_open: HashMap::new(),
             not_found_open: false,
-            rest_open: HashMap::new(),
             icons,
             covers,
             query: String::new(),
             filter: StatusFilter::All,
             said: Vec::new(),
             said_count: 0,
+            said_in_dialog: false,
             changes_line: String::new(),
             last_checked: None,
             last_pass_started: None,
@@ -373,14 +371,13 @@ impl App {
             queued_by_user: false,
             pending_before: 0,
             stops: Stops::default(),
-            focus_next: None,
-            focus_now: None,
             last_focus: None,
             filter_result: (0, String::new()),
             say_filter_at: None,
             focus_search: false,
             focus_nav: false,
-            focus_chip: None,
+            focus_ignore: false,
+            show_all_next: false,
             scroll_top: false,
             search_focused: false,
             refresh_btn: None,
@@ -408,6 +405,7 @@ impl App {
                 ..Default::default()
             },
             contrast: Default::default(),
+            animations: true,
             look: None,
             exit_at: None,
             wake,
@@ -435,15 +433,22 @@ impl App {
             n: self.said_count,
             text: text.into(),
             until: Instant::now() + time,
+            in_bar: false,
         });
     }
 
     /// Draws the messages: in the open dialog, else in the bottom bar. Each keeps
     /// its id in both places. That accesskit_windows raises UIA LiveRegionChanged
     /// for a new one is from its source, not observed with a screen reader.
-    fn said_ui(&self, ui: &mut egui::Ui) {
+    fn said_ui(&self, ui: &mut egui::Ui, only_spoken: impl Fn(&Said) -> bool) {
         for m in &self.said {
             let scope = egui::UiBuilder::new().scope_id(Id::unique(("said", m.n)));
+            if only_spoken(m) {
+                let mut unseen = ui.new_child(scope);
+                unseen.set_clip_rect(egui::Rect::NOTHING);
+                live_label(&mut unseen, &m.text);
+                continue;
+            }
             ui.scope_builder(scope, |ui| live_label(ui, &m.text));
         }
     }
@@ -517,7 +522,10 @@ impl App {
             // A retry always gets a spoken result; a refresh speaks a failed check
             // once, not every time it still fails.
             Lane::Error { message, .. } if retried && same => self.say(format!("{name}: check failed again: {message}")),
-            Lane::Error { message, .. } if !same => self.say(format!("{name}: check failed: {message}")),
+            Lane::Error { message, .. } if !same => {
+                self.say(format!("{name}: check failed: {message}"));
+                self.said.last_mut().unwrap().in_bar = true;
+            }
             Lane::Ok { .. } if retried => self.say(format!("{name}: check worked.")),
             Lane::Absent if retried => self.say(format!("{name}: not found on this PC any more.")),
             _ => {}
@@ -525,10 +533,6 @@ impl App {
         // A refresh result waits while the user is in the list; an answer to the
         // user's own retry, or the first one, does not.
         let hold = !retried && !first && !self.hold().is_zero();
-        let mut lane = lane;
-        if let Some(r) = lane.result_mut() {
-            r.games.sort_by(|a, b| view::compare_games(a, b, self.prefs.sort));
-        }
         if matches!(lane, Lane::Ok { .. }) {
             self.fresh_reads.insert(id.clone());
         }
@@ -550,14 +554,6 @@ impl App {
         self.unpainted.remove(id);
         if let Some(l) = self.lanes.get(id) {
             self.shown.insert(id.to_string(), l.clone());
-        }
-    }
-
-    fn sort_games(&mut self) {
-        for l in self.lanes.values_mut().chain(self.shown.values_mut()) {
-            if let Some(r) = l.result_mut() {
-                r.games.sort_by(|a, b| view::compare_games(a, b, self.prefs.sort));
-            }
         }
     }
 
@@ -1097,9 +1093,8 @@ impl App {
         if self.look != Some(contrast) {
             self.look = Some(contrast);
             contrast::set(ctx, contrast);
-            theme::apply(ctx, contrast);
+            theme::apply(ctx, contrast, self.animations);
             ctx.request_repaint(); // what is behind this frame's `Ui` has the old colour
-            self.drawn_rows.clear(); // measured with the old style
         }
         let z = self.prefs.text_pct as f32 / 100.0;
         if (ctx.zoom_factor() - z).abs() > f32::EPSILON {
@@ -1185,7 +1180,7 @@ impl App {
         }
         let focused = ctx.memory(|m| m.focused());
         let at = focused.and_then(|f| self.stops.at.get(&f).copied());
-        let tiles = self.prefs.density == Density::Tiles;
+        let tiles = self.view == View::Overview || self.prefs.layout == GameLayout::Covers;
         if let (Some(f), Some(_)) = (focused, at) {
             // Else egui moves focus to the widget above or below, a button too.
             ctx.memory_mut(|m| {
@@ -1265,10 +1260,6 @@ impl App {
         }
     }
 
-    fn reorder(&mut self) {
-        self.shown_order = order_lanes(&self.ids, |id| self.lane_rank(id), &self.prefs.lane_order, self.prefs.urgent_first);
-    }
-
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let t0 = Instant::now();
         let ctx = ui.ctx().clone();
@@ -1282,10 +1273,9 @@ impl App {
             for id in std::mem::take(&mut self.unpainted) {
                 self.paint(&id);
             }
-            self.reorder();
         }
         self.check_view();
-        self.focus_now = self.focus_next.take();
+        self.find_hero(&ctx);
         // For one more frame egui drops focus from everything outside the closed dialog.
         if self.focus_back.is_some() && self.dialog.is_none() {
             if ctx.memory(|m| m.top_modal_layer().is_none()) {
@@ -1295,67 +1285,39 @@ impl App {
             }
         }
         let modal = self.dialog.is_some();
+        self.said_in_dialog = modal;
         if modal {
             // egui keeps pointer and keyboard inside the dialog; this also takes
             // everything behind it away from screen readers (an inert background).
             ctx.accesskit_node_builder(ui.unique_id(), |n| n.set_hidden());
         }
-        let density = self.prefs.density;
-        if self.drawn_density != density {
-            self.drawn_density = density;
-            self.drawn_rows.clear();
-        }
-
+        let status = egui::Panel::bottom("status")
+            .frame(theme::status_bar(ui))
+            .show_separator_line(false);
+        let bar = status.show(ui, |ui| self.status_bar(ui)).response.rect;
+        theme::edge(ui, bar.left_top(), bar.right_top());
         let width = if ui.available_width() < theme::NARROW {
             theme::SIDEBAR_NARROW
         } else {
             theme::SIDEBAR
         };
         let side = egui::Panel::left("sidebar").resizable(false).exact_size(width);
-        side.frame(theme::sidebar(ui)).show(ui, |ui| self.sidebar_ui(ui));
-        egui::Panel::top("top bar").frame(theme::bar(ui)).show(ui, |ui| {
-            self.top_bar(ui);
-            if self.view != View::Overview {
-                self.toolbar(ui);
-            }
-        });
-        egui::Panel::bottom("status")
-            .frame(theme::bar(ui))
-            .show(ui, |ui| self.status_bar(ui));
+        let side = side.frame(theme::sidebar(ui)).show_separator_line(false);
+        let bar = side.show(ui, |ui| self.sidebar_ui(ui)).response.rect;
+        theme::edge(ui, bar.right_top(), bar.right_bottom());
         let mut rows = 0;
         self.stops = Stops::default();
-        self.list_rect = egui::CentralPanel::default()
-            .frame(theme::page(ui))
-            .show(ui, |ui| {
-                let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
-                if std::mem::take(&mut self.scroll_top) {
-                    area = area.vertical_scroll_offset(0.0);
-                }
-                area.show(ui, |ui| {
-                    if self.view == View::Overview {
-                        self.overview_ui(ui);
-                        if self.has_toolbar() {
-                            self.toolbar(ui);
-                        }
-                    }
-                    if density == Density::Compact {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                    }
-                    rows = self.list_ui(ui);
-                    if !modal {
-                        self.follow_focus(ui, |a, id| a.stops.at.contains_key(&id) || a.stops.near.contains(&id));
-                    }
-                });
-            })
-            .response
-            .rect;
+        let page = egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::of(ui).canvas));
+        let page = page.show(ui, |ui| {
+            rows = match self.view {
+                View::Overview => self.overview_page(ui),
+                _ => self.games_page(ui),
+            };
+        });
+        self.list_rect = page.response.rect;
         self.dialogs_ui(&ctx);
         self.covers.end_frame();
         theme::focus_ring(&ctx);
-        if self.focus_next.is_some() {
-            ctx.request_repaint();
-        }
-
         let m = &mut self.metrics;
         m.frames += 1;
         m.rows_last_frame = rows;
@@ -1363,39 +1325,6 @@ impl App {
         if m.first_frame_ms.is_none() {
             m.first_frame_ms = m.start.map(|s| s.elapsed().as_millis());
         }
-    }
-
-    fn status_bar(&mut self, ui: &mut egui::Ui) {
-        if self.dialog.is_none() {
-            self.said_ui(ui);
-        }
-        ui.horizontal_wrapped(|ui| {
-            if self.refresher.running() {
-                ui.weak(format!("Checking launchers {}/{}…", self.refresher.settled, self.refresher.total));
-            } else if let Some(t) = self.last_checked {
-                let failed = self.failed_names();
-                let failed = if failed.is_empty() {
-                    String::new()
-                } else {
-                    format!(" · check failed: {}", failed.join(", "))
-                };
-                let exact = view::format_date_time(t / 1000).unwrap_or_default();
-                ui.weak(format!("Last checked {}{failed}", view::rel_time(t, now_ms())))
-                    .on_hover_text(format!("Last check finished {exact}"));
-            }
-            if ui.available_width() < HINT_FROM {
-                return; // Settings has the full list
-            }
-            let letters = if self.prefs.single_keys { "J/K or " } else { "" };
-            let arrows = if self.prefs.density == Density::Tiles {
-                "arrows"
-            } else {
-                "Up/Down"
-            };
-            ui.weak(format!(
-                "{letters}{arrows} move · Enter open · Ctrl+F filter · F5 refresh · Ctrl+/- text size"
-            ));
-        });
     }
 
     fn copy_report(&mut self, ctx: &egui::Context) {
@@ -1440,20 +1369,14 @@ impl App {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label("Game list layout");
-            for (d, name) in Density::ALL {
-                dirty |= ui.radio_value(&mut self.prefs.density, d, name).changed();
+            ui.label("Show games as");
+            for (l, name) in GameLayout::ALL {
+                dirty |= ui.radio_value(&mut self.prefs.layout, l, name).changed();
             }
         });
 
         section(ui, "Launchers");
-        dirty |= ui
-            .checkbox(
-                &mut self.prefs.urgent_first,
-                "Keep launchers with updates, then failed checks, at the top",
-            )
-            .changed();
-        ui.weak("A hidden launcher is not checked and nothing is looked up online for it. It leaves the lists, counts, Update all and notifications until you show it again; All games names it as hidden.");
+        ui.weak("Their order in the sidebar. A hidden launcher is not checked and nothing is looked up online for it. It leaves the lists, counts, Update all and notifications until you show it again; All games names it as hidden.");
         dirty |= self.order_ui(ui);
 
         section(ui, "Background");
@@ -1496,6 +1419,14 @@ impl App {
             if disk.clicked() {
                 self.open_disk();
             }
+            let changes = ui.button("Recent changes…");
+            self.dialog_wants_focus(&changes, "changes");
+            if changes.clicked() {
+                self.open_dialog(Dialog::History(true), "first");
+            }
+            if ui.button("Copy report").clicked() {
+                self.copy_report(ui.ctx());
+            }
             if ui.button("Copy library as JSON").clicked() {
                 self.copy_library(ui.ctx());
             }
@@ -1521,9 +1452,9 @@ impl App {
         dirty |= ui.checkbox(&mut self.prefs.single_keys, "Single-key shortcuts").changed();
         ui.weak("Off: J and K do nothing. The arrow keys still work once focus is in the list (Tab gets there).");
         let list_keys = if self.prefs.single_keys {
-            "J / K or Down / Up: next / previous launcher or game, with focus in the list (J / K also when nothing has focus)"
+            "J / K: next / previous game, with focus on a game or on nothing"
         } else {
-            "Down / Up: next / previous launcher or game, with focus in the list"
+            "J / K: off"
         };
         for line in [
             "Ctrl+F: focus the filter box",
@@ -1531,8 +1462,8 @@ impl App {
             "Ctrl+Plus / Ctrl+Minus / Ctrl+0: larger / smaller / normal text",
             "Ctrl+mouse wheel: larger / smaller text",
             list_keys,
-            "Right / Left: next / previous game in the Tiles layout, where Down / Up go to the row below / above",
-            "Enter: open or close a launcher; on a game, move to its buttons",
+            "Arrow keys: from game to game, once focus is on one",
+            "Enter: open the game's window with its details, Update, Ignore and Launch",
             "Esc: close a dialog, or clear the filter",
         ] {
             ui.label(format!("• {line}"));
@@ -1540,6 +1471,11 @@ impl App {
         if ui.button("Show the introduction again").clicked() {
             self.open_intro();
         }
+
+        section(ui, "About");
+        ui.label(format!("LaunchPilot {}", crate::shell::VERSION_LABEL));
+        ui.weak("Covers are pictures Steam has already stored on this PC; they are only read. Text is set in IBM Plex Sans.");
+        ui.collapsing("Licence of IBM Plex Sans", |ui| ui.weak(theme::FONT_LICENCE));
         if dirty {
             self.save_prefs();
         }
@@ -1662,21 +1598,6 @@ impl App {
         }
         dirty
     }
-
-    fn lane_rank(&self, id: &str) -> u8 {
-        match self.lanes.get(id) {
-            Some(Lane::Ok { result, .. })
-                if result
-                    .games
-                    .iter()
-                    .any(|g| logic::is_pending_status(g.status) && !self.is_ignored(&view::game_key(g))) =>
-            {
-                0
-            }
-            Some(Lane::Error { .. }) => 1,
-            _ => 2,
-        }
-    }
 }
 
 fn refresh_label(m: u32) -> String {
@@ -1747,16 +1668,6 @@ fn act(action: &Action, launcher: &str, game_id: &str, update: bool) -> Result<(
             ACTION_TIMEOUT.as_secs()
         ))
     })
-}
-
-/// The status in words; its reason is the tooltip.
-fn status_chip(ui: &mut egui::Ui, g: &Game) {
-    let r = theme::chip(ui, g.status);
-    match &g.status_reason {
-        Some(why) => drop(r.on_hover_text(why)),
-        None if g.status == UpdateStatus::Unknown => drop(r.on_hover_text(view::UNKNOWN_TIP)),
-        None => {}
-    }
 }
 
 #[cfg(test)]
@@ -1918,8 +1829,6 @@ mod ui_tests {
         let mut app = App::new(backend, prefs, shell, Arc::new(|| {}));
         // Most tests are about the full list.
         app.view = View::All;
-        // Most tests are about rows, so the "up to date" part starts open.
-        app.rest_open.insert("steam".into(), true);
         // Same order as eframe: logic (tick), then ui.
         let mut h = Harness::new_ui_state(
             |ui, app: &mut App| {
@@ -2029,25 +1938,32 @@ mod ui_tests {
         until(h, "the refresh", |a| !a.refresher.busy());
     }
 
-    /// Review r7 M2: a refresh must never leave focus on another game's button.
+    /// Review r7 M2: a refresh must never leave focus on another game.
     #[test]
-    fn focus_stays_on_the_same_games_button_when_the_list_changes() {
+    fn focus_stays_on_the_same_game_when_the_list_changes() {
         use UpdateStatus::*;
-        let games: Games = Arc::new(Mutex::new(vec![("B", UpdateAvailable), ("C", UpToDate), ("D", UpToDate)]));
-        let mut h = harness_with(changing(games.clone()));
-        h.get_by_label("Launch C").focus();
-        h.run();
-        assert!(h.get_by_label("Launch C").is_focused());
-        // B loses its Update and Ignore buttons, C gains them, A appears above.
-        *games.lock().unwrap() = vec![("A", UpToDate), ("B", UpToDate), ("C", UpdateAvailable), ("D", UpToDate)];
-        refresh_and_wait(&mut h);
-        h.get_by_label("Launch A");
-        assert!(h.get_by_label("Launch C").is_focused());
-        // The focused game itself goes away: focus is dropped, not handed on.
-        *games.lock().unwrap() = vec![("A", UpToDate), ("B", UpToDate), ("D", UpToDate)];
-        refresh_and_wait(&mut h);
-        assert!(h.query_by_label("Launch C").is_none());
-        assert_eq!(h.ctx.memory(|m| m.focused()), None);
+        for layout in [GameLayout::Covers, GameLayout::List] {
+            let games: Games = Arc::new(Mutex::new(vec![("B", UpdateAvailable), ("C", UpToDate), ("D", UpToDate)]));
+            let mut h = harness_with(changing(games.clone()));
+            h.state_mut().prefs.layout = layout;
+            h.run();
+            h.get_by_label("C, Up to date, Steam").focus();
+            h.run();
+            // C moves to the front, A appears.
+            *games.lock().unwrap() = vec![("A", UpToDate), ("B", UpToDate), ("C", UpdateAvailable), ("D", UpToDate)];
+            refresh_and_wait(&mut h);
+            h.get_by_label("A, Up to date, Steam");
+            assert!(h.get_by_label("C, Update available, Steam").is_focused());
+            if layout == GameLayout::List {
+                h.get_by_label("Update C: asks Steam to verify it").focus();
+                h.run();
+                assert!(h.get_by_label("Update C: asks Steam to verify it").is_focused());
+            }
+            // The focused game itself goes away: focus is dropped, not handed on.
+            *games.lock().unwrap() = vec![("A", UpdateAvailable), ("B", UpToDate), ("D", UpToDate)];
+            refresh_and_wait(&mut h);
+            assert_eq!(h.ctx.memory(|m| m.focused()), None);
+        }
     }
 
     /// Review r7 M1: F5 while a lane retry is in flight runs once the retry is done.
@@ -2122,7 +2038,7 @@ mod ui_tests {
         click(&mut h, "Settings");
         h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Settings");
         assert!(h.get_by_label("Auto-refresh every").is_focused());
-        assert!(hidden_from_readers(&h, "Copy report") && hidden_from_readers(&h, "Launch Dota 2"));
+        assert!(hidden_from_readers(&h, "Check now") && hidden_from_readers(&h, "Dota 2, Up to date, Steam"));
         assert!(!hidden_from_readers(&h, "Auto-refresh every"));
         // Tab goes round inside; the list keys and shortcuts do nothing.
         let layer = h.ctx.memory(|m| m.top_modal_layer()).unwrap();
@@ -2209,7 +2125,7 @@ mod ui_tests {
     fn leftovers_report_a_failure_and_drop_a_late_answer() {
         let backend = Backend {
             leftovers: Arc::new(|| {
-                std::thread::sleep(Duration::from_millis(200));
+                std::thread::sleep(Duration::from_millis(1500));
                 Vec::new()
             }),
             ..fake(Arc::default())
@@ -2220,7 +2136,7 @@ mod ui_tests {
         h.state_mut().load_deadline = Some(Instant::now());
         h.run();
         h.get_by_label("Could not look for leftovers: timed out after 30 s");
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(1600));
         h.run();
         assert!(matches!(h.state().dialog, Some(Dialog::Leftovers(Some(Err(_))))));
         h.state_mut().open_leftovers();
@@ -2252,7 +2168,7 @@ mod ui_tests {
     }
 
     #[test]
-    fn enter_held_on_a_row_does_not_press_its_first_button() {
+    fn enter_opens_a_game_and_a_held_enter_does_not_start_it() {
         let calls: Arc<Mutex<Vec<String>>> = Arc::default();
         let mut h = harness(calls.clone());
         h.get_by_label("Dota 2, Up to date, Steam").focus();
@@ -2261,8 +2177,19 @@ mod ui_tests {
             h.key_down(Key::Enter);
             h.run();
         }
+        h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Dota 2");
         assert!(h.get_by_label("Launch Dota 2").is_focused());
         assert!(calls.lock().unwrap().is_empty());
+        h.key_up(Key::Enter);
+        h.key_press(Key::Escape);
+        h.run();
+        assert!(h.get_by_label("Dota 2, Up to date, Steam").is_focused());
+        // Pressed on purpose it starts the game, once, and the window closes.
+        press(&mut h, "Dota 2, Up to date, Steam");
+        h.key_press(Key::Enter);
+        until(&mut h, "the action", |a| a.dialog.is_none() && a.busy_actions.is_empty());
+        assert_eq!(*calls.lock().unwrap(), ["steam:570:false"]);
+        assert!(h.state().dialog.is_none());
     }
 
     #[test]
@@ -2403,23 +2330,6 @@ mod ui_tests {
     }
 
     #[test]
-    fn the_up_to_date_part_starts_closed_below_pending_updates() {
-        let mut h = harness(Arc::default());
-        h.state_mut().rest_open.clear();
-        h.run();
-        assert!(h.query_by_label("Dota 2, Up to date, Steam").is_none());
-        h.get_by_label("Counter-Strike 2, Update available, Steam");
-        click(&mut h, "1 up to date");
-        h.get_by_label("Dota 2, Up to date, Steam");
-        assert!(h.state().rest_open["steam"]);
-        // A filter opens it for its matches, without changing the choice.
-        click(&mut h, "1 up to date");
-        click(&mut h, "Show Up to date, 1 game");
-        h.get_by_label("Dota 2, Up to date, Steam");
-        assert!(!h.state().rest_open["steam"]);
-    }
-
-    #[test]
     fn launchers_without_games_can_be_opened_and_missing_ones_are_named() {
         let calls: Arc<Mutex<Vec<String>>> = Arc::default();
         let base = fake(calls.clone());
@@ -2438,7 +2348,7 @@ mod ui_tests {
             ..base
         };
         let mut h = harness_with(backend);
-        h.get_by_label("Libraries on network drives are not read.");
+        h.get_by_label("Steam: Libraries on network drives are not read.");
         h.get_by_label("detected; LaunchPilot can't read this launcher's game list");
         click(&mut h, "Open Riot Client");
         until(&mut h, "the action", |a| a.busy_actions.is_empty());
@@ -2463,7 +2373,6 @@ mod ui_tests {
             ..fake(Arc::default())
         };
         let mut h = harness_with(backend);
-        h.state_mut().rest_open.clear();
         until(&mut h, "icons", |_| asked.lock().unwrap().len() >= 2);
         let before = asked.lock().unwrap().clone();
         assert!(before.contains(&"steam:-".to_string()) && before.contains(&"steam:730".to_string()));
@@ -2478,17 +2387,15 @@ mod ui_tests {
         use UpdateStatus::*;
         let games: Games = Arc::new(Mutex::new(vec![("B", UpToDate)]));
         let mut h = harness_with(changing(games.clone()));
-        h.state_mut().open_state.insert("steam".into(), true);
-        h.run();
-        h.get_by_label("Launch B").hover();
+        h.get_by_label("B, Up to date, Steam").hover();
         h.run();
         *games.lock().unwrap() = vec![("A", UpToDate), ("B", UpToDate)];
         refresh_and_wait(&mut h);
-        assert!(h.query_by_label("Launch A").is_none());
+        assert!(h.query_by_label("A, Up to date, Steam").is_none());
         assert!(h.state().next_wake() <= POINTER_HOLD);
         h.event(egui::Event::PointerGone);
         h.run();
-        h.get_by_label("Launch A");
+        h.get_by_label("A, Up to date, Steam");
     }
 
     #[test]
@@ -2498,38 +2405,33 @@ mod ui_tests {
         h.run();
         h.get_by_label("Search games").type_text("dota");
         h.run();
-        assert!(h.query_by_label("Launch Counter-Strike 2").is_none());
+        assert!(h.query_by_label("Counter-Strike 2, Update available, Steam").is_none());
         h.key_press(Key::Escape);
         h.run();
         assert_eq!(h.state().query, "");
         assert!(h.get_by_label("Search games").is_focused());
-        h.get_by_label("Launch Counter-Strike 2");
+        h.get_by_label("Counter-Strike 2, Update available, Steam");
     }
 
     #[test]
-    fn ignoring_moves_focus_to_the_next_row_and_restoring_keeps_it() {
+    fn ignoring_in_a_games_window_keeps_the_focus_and_gives_it_back_to_the_game() {
         use UpdateStatus::*;
         let games: Games = Arc::new(Mutex::new(vec![("A", UpdateAvailable), ("B", UpdateAvailable)]));
         let mut h = harness_with(changing(games));
-        for (name, then) in [("A", "Update B: asks Steam to verify it"), ("B", "")] {
-            h.get_by_label(&format!("Ignore this update of {name}")).focus();
-            h.run();
-            h.key_press(Key::Enter);
-            h.run();
-            if then.is_empty() {
-                assert!(
-                    h.get_by_label_contains("Steam, 0 games · 2 ignored").is_focused(),
-                    "no row left: the lane header"
-                );
-            } else {
-                assert!(h.get_by_label(then).is_focused());
-            }
-        }
-        h.get_by_label("Restore A: stop ignoring its update").focus();
-        h.run();
-        h.key_press(Key::Enter);
-        h.run();
+        press(&mut h, "A, Update available, Steam");
         assert!(h.get_by_label("Update A: asks Steam to verify it").is_focused());
+        press(&mut h, "Ignore this update of A");
+        assert!(h.get_by_label("Restore A: stop ignoring its update").is_focused());
+        assert!(h.query_by_label("Update A: asks Steam to verify it").is_none());
+        press(&mut h, "Close");
+        assert!(h.get_by_label("A, Update available, Steam, ignored").is_focused());
+        // Ignored games come last.
+        let left = |h: &Harness<'static, App>, name: &str| h.get_by_label(name).rect().left();
+        assert!(left(&h, "A, Update available, Steam, ignored") > left(&h, "B, Update available, Steam"));
+        press(&mut h, "A, Update available, Steam, ignored");
+        press(&mut h, "Restore A: stop ignoring its update");
+        assert!(h.get_by_label("Ignore this update of A").is_focused());
+        assert!(h.state().prefs.ignored.is_empty());
     }
 
     /// Review r7 L7: "missing in two checks" means two checks of that launcher.
@@ -2844,29 +2746,39 @@ mod ui_tests {
     }
 
     #[test]
-    fn rows_buttons_and_failures_are_in_the_accessibility_tree() {
-        let h = harness(Arc::default());
-        h.get_by_label("Counter-Strike 2, Update available, Steam");
-        h.get_by_label("Update Counter-Strike 2: asks Steam to verify it");
-        h.get_by_label("Ignore this update of Counter-Strike 2");
-        h.get_by_label("Launch Dota 2");
-        h.get_by_label_contains("GOG Galaxy: check failed at");
-        h.get_by_label("Retry GOG Galaxy");
-        assert!(h.query_by_label_contains("Epic").is_none(), "an absent launcher has no lane");
+    fn games_buttons_and_failures_are_in_the_accessibility_tree() {
+        use egui_kittest::kittest::NodeT;
+        let mut h = harness(Arc::default());
+        for layout in ["Layout: List", "Layout: Covers"] {
+            click(&mut h, layout);
+            for name in ["Counter-Strike 2, Update available, Steam", "Dota 2, Up to date, Steam"] {
+                let role = h.get_by_label(name).accesskit_node().role();
+                assert_eq!(role, egui::accesskit::Role::ListItem);
+            }
+            let update = h.query_by_label("Update Counter-Strike 2: asks Steam to verify it");
+            assert_eq!(update.is_some(), layout == "Layout: List");
+            h.get_by_label("GOG Galaxy: check failed, config locked");
+            h.get_by_label("Retry GOG Galaxy");
+            assert!(
+                h.query_by_label_contains("Epic").is_none(),
+                "an absent launcher is only named at the end"
+            );
+        }
     }
 
-    /// A row is one line and its details, not a share of the free space.
     #[test]
     fn rows_are_compact() {
         let mut h = harness(Arc::default());
+        click(&mut h, "Layout: List");
         let row = |h: &Harness<'static, App>, name: &str| h.get_by_label(name).rect();
-        let (top, launch) = (
+        let (top, update) = (
             row(&h, "Counter-Strike 2, Update available, Steam"),
-            row(&h, "Launch Counter-Strike 2"),
+            row(&h, "Update Counter-Strike 2: asks Steam to verify it"),
         );
         let next = row(&h, "Dota 2, Up to date, Steam");
-        assert!((top.center().y - launch.center().y).abs() < 2.0, "{top:?} {launch:?}");
-        assert!(next.top() - top.top() < 90.0, "{top:?} {next:?}");
+        assert!((top.center().y - update.center().y).abs() < 2.0, "{top:?} {update:?}");
+        assert!(top.expand(0.5).contains_rect(update), "{top:?} {update:?}");
+        assert_eq!(next.top() - top.top(), theme::ROW);
         click(&mut h, "Settings");
         let (a, b) = (row(&h, "Move Steam down"), row(&h, "Move GOG Galaxy down"));
         assert!(b.top() - a.top() < 60.0, "{a:?} {b:?}");
@@ -2876,40 +2788,36 @@ mod ui_tests {
     fn update_click_goes_through_the_backend_once_and_reports_what_was_done() {
         let calls: Arc<Mutex<Vec<String>>> = Arc::default();
         let mut h = harness(calls.clone());
+        click(&mut h, "Layout: List");
         h.get_by_label("Update Counter-Strike 2: asks Steam to verify it").click();
-        for _ in 0..100 {
-            h.run_steps(1);
-            if h.query_all_by_label_contains("Asked Steam to verify").next().is_some() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        h.run_steps(2);
+        until(&mut h, "the answer", |a| !a.row_msgs.is_empty());
         assert_eq!(*calls.lock().unwrap(), ["steam:730:true"]);
-        // Shown under the row and spoken once via the polite live status line
-        // (accesskit_windows maps Live::Polite to UIA LiveSetting).
+        // Spoken once via the polite live status line (accesskit_windows maps
+        // Live::Polite to UIA LiveSetting), and kept in the game's window.
         use egui_kittest::kittest::NodeT;
-        let live: Vec<_> = h
-            .get_all_by_label_contains("Asked Steam to verify \"Counter-Strike 2\"")
-            .map(|n| n.accesskit_node().live())
-            .collect();
-        assert_eq!(live.len(), 2, "row message + status line");
-        assert!(live.contains(&egui::accesskit::Live::Polite), "{live:?}");
+        let text = "Asked Steam to verify \"Counter-Strike 2\"";
+        let live = h.get_by_label_contains(text).accesskit_node().live();
+        assert_eq!(live, egui::accesskit::Live::Polite);
+        h.state_mut().said.clear();
+        click(&mut h, "Counter-Strike 2, Update available, Steam");
+        h.get_by_label_contains(text);
     }
 
     #[test]
     fn ignore_moves_the_update_out_of_the_counts_and_restore_brings_it_back() {
         let mut h = harness(Arc::default());
         h.get_by_label("Overview, 1 update");
-        h.get_by_label("Ignore this update of Counter-Strike 2").click();
-        h.run();
+        press(&mut h, "Counter-Strike 2, Update available, Steam");
+        press(&mut h, "Ignore this update of Counter-Strike 2");
         assert!(h.state().prefs.ignored.contains_key("steam:730"));
+        press(&mut h, "Close");
         h.get_by_label("Overview");
         h.get_by_label("All games, 1 game");
-        h.get_by_label_contains("Steam, 1 game · 1 ignored");
-        h.get_by_label("Counter-Strike 2, Update available, Steam, ignored");
-        h.get_by_label("Restore Counter-Strike 2: stop ignoring its update").click();
+        h.state_mut().view = View::Launcher("steam".into());
         h.run();
-        assert!(h.state().prefs.ignored.is_empty());
+        h.get_by_label_contains("1 game · 1 ignored");
+        h.get_by_label("Counter-Strike 2, Update available, Steam, ignored");
     }
 
     #[test]
@@ -2928,48 +2836,38 @@ mod ui_tests {
     }
 
     #[test]
-    fn j_and_k_move_focus_between_lane_headers_and_rows() {
+    fn j_and_k_move_from_game_to_game() {
         let mut h = harness(Arc::default());
-        h.key_press(Key::J);
+        click(&mut h, "Layout: List");
+        h.ctx.memory_mut(|m| m.stop_text_input());
+        let layout = h.ctx.memory(|m| m.focused());
+        if let Some(id) = layout {
+            h.ctx.memory_mut(|m| m.surrender_focus(id));
+        }
+        h.run();
+        let (cs, dota) = ("Counter-Strike 2, Update available, Steam", "Dota 2, Up to date, Steam");
+        for (key, name) in [(Key::J, cs), (Key::J, dota), (Key::J, dota), (Key::K, cs), (Key::ArrowDown, dota)] {
+            h.key_press(key);
+            h.run();
+            assert!(h.get_by_label(name).is_focused(), "{key:?} to {name}");
+        }
+        // From a button inside a row, J moves on from that row.
+        h.get_by_label("Update Counter-Strike 2: asks Steam to verify it").focus();
         h.run();
         h.key_press(Key::J);
         h.run();
-        let focused = h
-            .state()
-            .stops
-            .order
-            .iter()
-            .position(|id| h.ctx.memory(|m| m.focused()) == Some(*id));
-        assert_eq!(focused, Some(1), "second stop (first row) has focus");
-        h.key_press(Key::K);
-        h.run();
-        let focused = h
-            .state()
-            .stops
-            .order
-            .iter()
-            .position(|id| h.ctx.memory(|m| m.focused()) == Some(*id));
-        assert_eq!(focused, Some(0));
-        // From a button inside a row, j moves on from that row.
-        h.get_by_label("Launch Counter-Strike 2").focus();
-        h.run();
-        h.key_press(Key::J);
-        h.run();
-        h.key_press(Key::ArrowDown);
-        h.run();
-        // Past the "1 up to date" header; the arrows stop on headers and rows only.
-        let dota = h.get_by_label("Dota 2, Up to date, Steam");
-        assert!(dota.is_focused());
+        assert!(h.get_by_label(dota).is_focused());
         h.state_mut().prefs.single_keys = false;
         h.key_press(Key::K);
         h.run();
-        assert!(h.get_by_label("Dota 2, Up to date, Steam").is_focused(), "single keys are off");
+        assert!(h.get_by_label(dota).is_focused(), "single keys are off");
+        h.state_mut().prefs.single_keys = true;
         // Focus on a toolbar control: single letters do nothing (WCAG 2.1.4).
-        h.get_by_label("Copy report").focus();
+        h.get_by_label("Check now").focus();
         h.run();
         h.key_press(Key::J);
         h.run();
-        assert!(h.get_by_label("Copy report").is_focused());
+        assert!(h.get_by_label("Check now").is_focused());
     }
 
     #[test]
@@ -2996,7 +2894,7 @@ mod ui_tests {
         assert_eq!(h.state().prefs.text_pct, 100);
     }
 
-    /// 1000 games in one open lane, each with a second line.
+    /// 1000 games of one launcher.
     pub(super) fn thousand() -> Backend {
         Backend {
             ids: Arc::new(|| vec!["steam".into()]),
@@ -3027,36 +2925,29 @@ mod ui_tests {
         }
     }
 
-    /// Rows out of view keep their place, their name and their focus stop.
+    /// Games out of view keep their place, their name and their focus stop.
     #[test]
-    fn rows_out_of_view_are_not_laid_out_but_stay_reachable() {
+    fn games_out_of_view_are_not_drawn_but_stay_reachable() {
         let mut h = harness_with(thousand());
+        h.state_mut().prefs.sort = SortMode::Name;
+        click(&mut h, "Layout: List");
         let name = |i: u32| format!("Game {i:04}, Update available, Steam");
-        assert!(h.query_by_label("Launch Game 0001").is_some());
-        assert!(h.query_by_label("Launch Game 0900").is_none(), "not laid out");
+        let update = |i: u32| format!("Update Game {i:04}: asks Steam to verify it");
+        assert!(h.query_by_label(&update(1)).is_some());
+        assert!(h.query_by_label(&update(900)).is_none(), "not drawn");
         assert_eq!(h.get_all_by_label_contains(", Update available, Steam").count(), 1000);
-        // The same places as with every row drawn.
-        let places = |h: &Harness<'static, App>| [1, 500, 999].map(|i| h.get_by_label(&name(i)).rect().center().y);
-        let short = places(&h);
-        h.state_mut().drawn_rows.clear();
-        h.run_steps(1);
-        assert!(h.query_by_label("Launch Game 0900").is_some(), "all drawn once");
-        for (a, b) in short.into_iter().zip(places(&h)) {
-            assert!((a - b).abs() < 15.0, "{a} {b}");
-        }
-        h.run();
         // Focus on a row far away (list keys, a screen reader) scrolls to it and draws it.
         h.get_by_label(&name(900)).focus();
         h.run();
         assert!(h.get_by_label(&name(900)).is_focused());
-        assert!(h.state().list_rect.contains(h.get_by_label("Launch Game 0900").rect().center()));
+        assert!(h.state().list_rect.contains(h.get_by_label(&update(900)).rect().center()));
         h.key_press(Key::J);
         h.run();
         assert!(h.get_by_label(&name(901)).is_focused());
-        // Tab goes to that row's own buttons.
+        // Tab goes to that row's own button.
         h.key_press(Key::Tab);
         h.run();
-        assert!(h.get_by_label("Update Game 0901: asks Steam to verify it").is_focused());
+        assert!(h.get_by_label(&update(901)).is_focused());
         // Scrolled away with the wheel, the button keeps the focus.
         h.get_by_label(&name(901)).hover();
         h.event(egui::Event::MouseWheel {
@@ -3067,14 +2958,16 @@ mod ui_tests {
             modifiers: Modifiers::NONE,
         });
         h.run_steps(60);
-        let button = h.get_by_label("Update Game 0901: asks Steam to verify it");
+        let name_901 = update(901);
+        let button = h.get_by_label(&name_901);
         assert!(!h.state().list_rect.contains(button.rect().center()), "scrolled out of view");
         assert!(button.is_focused());
-        assert!(h.query_by_label("Launch Game 0900").is_none());
-        // A screen reader's click on a far row goes to its first button, as on any row.
+        assert!(h.query_by_label(&update(900)).is_none());
+        // A screen reader's click on a far row opens its window, as on any row.
         h.get_by_label(&name(500)).click_accesskit();
         h.run_steps(10);
-        assert!(h.get_by_label("Update Game 0500: asks Steam to verify it").is_focused());
+        h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Game 0500");
+        assert!(h.get_all_by_label(&update(500)).any(|n| n.is_focused()));
     }
 
     fn newer() -> crate::updater::Release {
@@ -3198,10 +3091,10 @@ mod ui_tests {
                 .filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke == ring))
                 .count()
         };
-        assert_eq!(rings(&h), 0);
+        let before = rings(&h);
         h.get_by_label("Counter-Strike 2, Update available, Steam").focus();
         h.run();
-        assert_eq!(rings(&h), 1);
+        assert_eq!(rings(&h), before + 1);
         // Settings has disabled controls: the first launcher cannot move up.
         click(&mut h, "Settings");
         let dialog = colors(&h);
@@ -3218,19 +3111,20 @@ mod ui_tests {
     /// Time spent in `App::ui`, without egui's own layout pass end and painting.
     #[test]
     #[ignore = "prints timings"]
-    fn frame_time_with_1000_rows() {
+    fn frame_time_with_1000_games() {
         let mut h = harness_with(thousand());
-        for round in 0..6 {
-            let before = h.state().metrics.ui_time;
-            for _ in 0..30 {
-                // Odd rounds: every row laid out, for comparison.
-                if round % 2 == 1 {
-                    h.state_mut().drawn_rows.clear();
-                }
-                h.run_steps(1);
-            }
-            let t = h.state().metrics.ui_time - before;
-            eprintln!("FRAME round {round}: {:.2} ms", t.as_secs_f64() * 1000.0 / 30.0);
+        for (view, layout) in [
+            (View::Overview, GameLayout::Covers),
+            (View::All, GameLayout::Covers),
+            (View::All, GameLayout::List),
+        ] {
+            h.state_mut().view = view.clone();
+            h.state_mut().prefs.layout = layout;
+            h.run_steps(5);
+            let (before, frames) = (h.state().metrics.ui_time, h.state().metrics.frames);
+            h.run_steps(60);
+            let (t, n) = (h.state().metrics.ui_time - before, h.state().metrics.frames - frames);
+            eprintln!("FRAME {view:?} {layout:?}: {:.2} ms", t.as_secs_f64() * 1000.0 / n as f64);
         }
     }
 }

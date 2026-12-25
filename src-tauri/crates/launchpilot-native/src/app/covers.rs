@@ -3,34 +3,71 @@
 //! texture cache of limited size.
 
 use super::*;
+use egui::Color32;
 use launchpilot_core::art::Art;
 use std::sync::Condvar;
 
 pub type ReadArt = Arc<dyn Fn(&str, &str, Art) -> Option<Vec<u8>> + Send + Sync>;
 
-/// (launcher, game id, which picture)
-type Key = (String, String, Art);
+/// What a picture is for; it is kept in the size it is drawn with.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Use {
+    Tile,
+    Hero,
+    Card,
+    /// In a row of the list.
+    Thumb,
+    Logo,
+}
 
-/// Texture memory for covers: about 120 portraits at full size.
+/// (launcher, game id, which picture)
+type Key = (String, String, Use);
+
+/// Texture memory: more than 700 covers at normal text size.
 const BUDGET: usize = 64 * 1024 * 1024;
 /// A picture with more pixels on a side is not decoded; Steam's are up to 1920.
 const MAX_SIDE: u32 = 4096;
 const MAX_DECODED: u64 = 64 * 1024 * 1024;
 
-/// The most pixels a picture is kept with; it is never made larger.
-fn kept_size(art: Art) -> (u32, u32) {
-    match art {
-        Art::Portrait => (300, 450),
-        Art::Hero => (1280, 720),
-        Art::Header => (460, 215),
+impl Use {
+    fn art(self) -> Art {
+        match self {
+            Use::Tile => Art::Portrait,
+            Use::Hero => Art::Hero,
+            Use::Card | Use::Thumb => Art::Header,
+            Use::Logo => Art::Logo,
+        }
+    }
+
+    /// The size it is drawn with, or a little more; a picture is never made
+    /// larger than it is. Close to the drawn size it stays sharp without mipmaps.
+    fn size(self, scale: f32) -> (u32, u32) {
+        let (w, h) = match self {
+            Use::Tile => (120.0, 180.0),
+            Use::Hero => return (1920, 1080), // as wide as the window
+            Use::Card => (260.0, 122.0),
+            Use::Thumb => (54.0, 26.0),
+            Use::Logo => (270.0, 96.0),
+        };
+        ((w * scale).ceil() as u32, (h * scale).ceil() as u32)
     }
 }
 
 struct Seen {
     /// None: there is no usable picture.
     texture: Option<egui::TextureHandle>,
+    /// Of a hero.
+    accent: Option<Color32>,
     bytes: usize,
     last_frame: u64,
+    /// Nothing was there; look again, but go on without it until then.
+    again: bool,
+}
+
+/// A picture made ready by the worker thread.
+struct Ready {
+    image: egui::ColorImage,
+    accent: Option<Color32>,
 }
 
 /// What the worker thread has to do.
@@ -39,6 +76,8 @@ struct Queue {
     /// On screen and not read yet, newest frame only: what was scrolled away
     /// before its turn is never read.
     wanted: Vec<Key>,
+    /// Pixels per point.
+    scale: f32,
     /// Being read, or read and not taken in yet.
     taken: Vec<Key>,
     /// The app is gone.
@@ -51,7 +90,8 @@ pub(super) struct Covers {
     seen: HashMap<Key, Seen>,
     queue: Shared,
     missing: Vec<Key>,
-    ready: Receiver<(Key, Option<egui::ColorImage>)>,
+    ready: Receiver<(Key, f32, Option<Ready>)>,
+    scale: f32,
     frame: u64,
     budget: usize,
 }
@@ -63,9 +103,9 @@ impl Covers {
         let queue = shared.clone();
         // Without the thread there are no covers.
         let _ = spawn(move || {
-            while let Some(key) = next(&queue) {
-                let image = read(&key.0, &key.1, key.2).and_then(|b| decode(&b, key.2));
-                if tx.send((key, image)).is_err() {
+            while let Some((key, scale)) = next(&queue) {
+                let ready = read(&key.0, &key.1, key.2.art()).and_then(|b| decode(&b, key.2, scale));
+                if tx.send((key, scale, ready)).is_err() {
                     return;
                 }
                 wake();
@@ -76,6 +116,7 @@ impl Covers {
             queue: shared,
             missing: Vec::new(),
             ready,
+            scale: 1.0,
             frame: 0,
             budget: BUDGET,
         }
@@ -84,34 +125,59 @@ impl Covers {
     /// At the start of a frame: takes in what was read.
     pub fn poll(&mut self, ctx: &egui::Context) {
         self.frame += 1;
-        for (key, image) in self.ready.try_iter() {
+        let scale = ctx.pixels_per_point();
+        if self.scale != scale {
+            self.scale = scale;
+            // The size of a hero does not depend on it.
+            self.seen.retain(|k, _| k.2 == Use::Hero);
+        }
+        for (key, read_for, ready) in self.ready.try_iter() {
             if let Ok(mut q) = self.queue.0.lock() {
                 q.taken.retain(|k| *k != key);
             }
-            let bytes = image.as_ref().map_or(0, |i| i.width() * i.height() * 4);
-            let texture = image.map(|i| ctx.load_texture(format!("{key:?}"), i, egui::TextureOptions::LINEAR));
+            if read_for != scale && key.2 != Use::Hero {
+                continue; // asked for again in this frame
+            }
+            let bytes = ready.as_ref().map_or(0, |r| r.image.width() * r.image.height() * 4);
+            let accent = ready.as_ref().and_then(|r| r.accent);
+            let texture = ready.map(|r| ctx.load_texture(format!("{key:?}"), r.image, egui::TextureOptions::LINEAR));
             let last_frame = self.frame;
             self.seen.insert(
                 key,
                 Seen {
                     texture,
+                    accent,
                     bytes,
                     last_frame,
+                    again: false,
                 },
             );
         }
     }
 
     /// The picture, once it is there. Call only for what is on screen.
-    pub fn get(&mut self, launcher: &str, game: &str, art: Art) -> Option<&egui::TextureHandle> {
-        let key = (launcher.to_string(), game.to_string(), art);
-        if !self.seen.contains_key(&key) {
-            self.missing.push(key);
-            return None;
+    pub fn get(&mut self, launcher: &str, game: &str, what: Use) -> Option<egui::TextureHandle> {
+        self.look(launcher, game, what)?.texture.clone()
+    }
+
+    /// The accent of a game's hero, once it was read.
+    pub fn accent(&mut self, launcher: &str, game: &str) -> Option<Color32> {
+        self.look(launcher, game, Use::Hero)?.accent
+    }
+
+    /// It was looked for and there is none.
+    pub fn has_none(&mut self, launcher: &str, game: &str, what: Use) -> bool {
+        self.look(launcher, game, what).is_some_and(|s| s.texture.is_none())
+    }
+
+    fn look(&mut self, launcher: &str, game: &str, what: Use) -> Option<&Seen> {
+        let key = (launcher.to_string(), game.to_string(), what);
+        if self.seen.get(&key).is_none_or(|s| s.again) && !self.missing.contains(&key) {
+            self.missing.push(key.clone());
         }
         let seen = self.seen.get_mut(&key)?;
         seen.last_frame = self.frame;
-        seen.texture.as_ref()
+        Some(seen)
     }
 
     /// At the end of a frame: asks for what was missing and frees what has not
@@ -121,6 +187,7 @@ impl Covers {
         if let Ok(mut q) = self.queue.0.lock() {
             missing.retain(|k| !q.taken.contains(k));
             q.wanted = missing;
+            q.scale = self.scale;
             if !q.wanted.is_empty() {
                 self.queue.1.notify_one();
             }
@@ -147,7 +214,7 @@ impl Covers {
 
     /// The launcher may have cached more by now.
     pub fn look_again(&mut self) {
-        self.seen.retain(|_, s| s.texture.is_some());
+        self.seen.values_mut().for_each(|s| s.again = s.texture.is_none());
     }
 }
 
@@ -161,7 +228,7 @@ impl Drop for Covers {
 }
 
 /// Waits for the next picture to read; None: the app is gone.
-fn next((lock, changed): &(Mutex<Queue>, Condvar)) -> Option<Key> {
+fn next((lock, changed): &(Mutex<Queue>, Condvar)) -> Option<(Key, f32)> {
     let mut q = lock.lock().ok()?;
     loop {
         if q.end {
@@ -170,14 +237,14 @@ fn next((lock, changed): &(Mutex<Queue>, Condvar)) -> Option<Key> {
         if !q.wanted.is_empty() {
             let key = q.wanted.remove(0);
             q.taken.push(key.clone());
-            return Some(key);
+            return Some((key, q.scale));
         }
         q = changed.wait(q).ok()?;
     }
 }
 
 /// None for anything that is not a JPEG or PNG of a sane size.
-fn decode(bytes: &[u8], art: Art) -> Option<egui::ColorImage> {
+fn decode(bytes: &[u8], what: Use, scale: f32) -> Option<Ready> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
@@ -185,13 +252,42 @@ fn decode(bytes: &[u8], art: Art) -> Option<egui::ColorImage> {
     limits.max_alloc = Some(MAX_DECODED);
     reader.limits(limits);
     let mut picture = reader.decode().ok()?;
-    let (w, h) = kept_size(art);
+    if what == Use::Logo {
+        // Premultiplied, or the colour of see-through pixels would show at the edges.
+        let mut rgba = picture.into_rgba8();
+        for p in rgba.pixels_mut() {
+            p.0 = Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]).to_array();
+        }
+        if !is_light(&rgba) {
+            return None; // it would not be read on the dark ground
+        }
+        picture = rgba.into();
+    }
+    let (w, h) = what.size(scale);
     if picture.width() > w || picture.height() > h {
         picture = picture.thumbnail(w, h);
     }
     let rgba = picture.into_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
-    Some(egui::ColorImage::from_rgba_unmultiplied(size, &rgba))
+    let accent = || theme::accent_of(rgba.pixels().step_by(97).map(|p| [p[0], p[1], p[2]]));
+    Some(Ready {
+        accent: (what == Use::Hero).then(accent).flatten(),
+        image: if what == Use::Logo {
+            egui::ColorImage::from_rgba_premultiplied(size, &rgba)
+        } else {
+            egui::ColorImage::from_rgba_unmultiplied(size, &rgba)
+        },
+    })
+}
+
+/// Mean luminance of a premultiplied picture, counted by how opaque it is.
+fn is_light(rgba: &image::RgbaImage) -> bool {
+    let (mut light, mut solid) = (0.0, 0.0);
+    for p in rgba.pixels() {
+        light += 0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2]);
+        solid += f64::from(p[3]);
+    }
+    light > 0.55 * solid
 }
 
 /// A generated picture; no launcher's own pictures are in this repository.
@@ -213,21 +309,34 @@ mod tests {
 
     #[test]
     fn pictures_are_made_smaller_and_garbage_is_refused() {
-        let size = |b: &[u8], art| decode(b, art).map(|i| i.resolution());
+        let size = |b: &[u8], what| decode(b, what, 2.0).map(|r| r.image.resolution());
         let gray = [90, 90, 90];
-        assert_eq!(size(&test_picture(600, 900, gray, Jpeg), Art::Portrait), Some([300, 450]));
+        assert_eq!(size(&test_picture(600, 900, gray, Jpeg), Use::Tile), Some([240, 360]));
         // Steam names PNG files .jpg too.
-        assert_eq!(size(&test_picture(300, 450, gray, Png), Art::Portrait), Some([300, 450]));
-        assert_eq!(
-            size(&test_picture(100, 50, gray, Jpeg), Art::Header),
-            Some([100, 50]),
-            "never larger"
-        );
-        assert_eq!(size(&test_picture(MAX_SIDE + 1, 2, gray, Png), Art::Hero), None);
-        assert_eq!(size(b"", Art::Hero), None);
-        assert_eq!(size(b"\xff\xd8\xff not a picture", Art::Hero), None);
+        assert_eq!(size(&test_picture(300, 450, gray, Png), Use::Tile), Some([240, 360]));
+        assert_eq!(size(&test_picture(100, 50, gray, Jpeg), Use::Card), Some([100, 50]), "never larger");
+        assert_eq!(size(&test_picture(MAX_SIDE + 1, 2, gray, Png), Use::Hero), None);
+        assert_eq!(size(b"", Use::Hero), None);
+        assert_eq!(size(b"\xff\xd8\xff not a picture", Use::Hero), None);
         let cut = test_picture(300, 450, gray, Png);
-        assert_eq!(size(&cut[..cut.len() / 2], Art::Portrait), None);
+        assert_eq!(size(&cut[..cut.len() / 2], Use::Tile), None);
+    }
+
+    #[test]
+    fn only_a_light_logo_is_used_and_only_a_hero_gives_an_accent() {
+        let logo = |light: u8| {
+            // See-through pixels do not count, whatever their colour is.
+            let paint = |x, _| image::Rgba([light, light, light, if x < 10 { 255 } else { 0 }]);
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::from_fn(100, 40, paint).write_to(&mut out, Png).unwrap();
+            decode(&out.into_inner(), Use::Logo, 1.0)
+        };
+        let light = logo(230).unwrap();
+        assert_eq!(light.image.pixels()[99], Color32::TRANSPARENT);
+        assert!(logo(60).is_none());
+        let red = test_picture(400, 130, [200, 40, 30], Jpeg);
+        assert!(decode(&red, Use::Hero, 1.0).unwrap().accent.is_some());
+        assert!(decode(&red, Use::Card, 1.0).unwrap().accent.is_none());
     }
 
     /// Asks for `games` in each frame until all were read.
@@ -235,7 +344,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             c.poll(ctx);
-            let there = games.iter().filter(|g| c.get("steam", g, Art::Portrait).is_some()).count();
+            let there = games.iter().filter(|g| c.get("steam", g, Use::Tile).is_some()).count();
             c.end_frame();
             if there == games.len() {
                 return;
@@ -275,18 +384,21 @@ mod tests {
     #[ignore = "reads the Steam installed on this PC"]
     fn pictures_of_the_installed_steam_games() {
         let games = launchpilot_core::commands::provider_data("steam").map_or(Vec::new(), |r| r.games);
-        for art in [Art::Portrait, Art::Hero, Art::Header] {
-            let files = games.iter().filter_map(|g| launchpilot_core::art::game_art("steam", &g.id, art));
+        for what in [Use::Tile, Use::Hero, Use::Card, Use::Thumb, Use::Logo] {
+            let files = games
+                .iter()
+                .filter_map(|g| launchpilot_core::art::game_art("steam", &g.id, what.art()));
             let files: Vec<_> = files.collect();
             let start = Instant::now();
-            let good = files.iter().filter(|b| decode(b, art).is_some()).count();
+            let good = files.iter().filter(|b| decode(b, what, 1.0).is_some()).count();
             let ms = start.elapsed().as_millis();
             eprintln!(
-                "COVERS {art:?}: {} games, {} files, {good} decoded in {ms} ms",
+                "COVERS {what:?}: {} games, {} files, {good} decoded in {ms} ms",
                 games.len(),
                 files.len()
             );
-            assert_eq!(good, files.len());
+            // Dark logos are left out on purpose.
+            assert!(good == files.len() || what == Use::Logo);
         }
     }
 
@@ -303,7 +415,7 @@ mod tests {
         let frames = |c: &mut Covers| {
             for _ in 0..20 {
                 c.poll(&ctx);
-                assert!(c.get("steam", "1", Art::Hero).is_none());
+                assert!(c.get("steam", "1", Use::Hero).is_none());
                 c.end_frame();
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -311,6 +423,7 @@ mod tests {
         frames(&mut c);
         assert_eq!(*asked.lock().unwrap(), 1);
         c.look_again();
+        assert!(c.has_none("steam", "1", Use::Hero), "known until the new answer");
         frames(&mut c);
         assert_eq!(*asked.lock().unwrap(), 2);
     }

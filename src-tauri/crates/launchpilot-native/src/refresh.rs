@@ -63,14 +63,6 @@ impl Lane {
         }
     }
 
-    pub fn result_mut(&mut self) -> Option<&mut ProviderResult> {
-        match self {
-            Lane::Ok { result, .. } => Some(result),
-            Lane::Error { last: Some(l), .. } => Some(&mut l.result),
-            _ => None,
-        }
-    }
-
     /// Keep the last good list on screen (marked as old) instead of dropping
     /// it: a new error inherits `prev`'s good data (main.ts `setLane`).
     pub fn inherit_last(self, prev: Option<&Lane>) -> Lane {

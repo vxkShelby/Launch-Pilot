@@ -4,8 +4,11 @@
 //! readers, and closing gives focus back to the control that opened them.
 
 use super::*;
+use covers::Use;
 use launchpilot_core::logic::{compare_libraries, group_leftovers, library_json, parse_library, size_by_launcher, LibraryEntry};
+use list::Item;
 use view::format_size;
+use views::IGNORE_TIP;
 
 /// The leftovers search gives up waiting after this (the web app's limit).
 const LEFTOVERS_TIMEOUT: Duration = Duration::from_secs(30);
@@ -39,8 +42,13 @@ pub(super) enum Dialog {
     Leftovers(Option<Result<Vec<Leftover>, String>>),
     Disk(Option<Result<SpaceReport, String>>),
     Compare(Option<Result<Compared, String>>),
-    /// Recent changes.
-    History,
+    /// Recent changes; true: opened from Settings.
+    History(bool),
+    /// A game: its key and name. What it shows is looked up in every frame.
+    Game {
+        key: String,
+        name: String,
+    },
     UpdateAll {
         choice: Choice,
         space: Option<Result<SpaceReport, String>>,
@@ -56,7 +64,8 @@ impl Dialog {
             Dialog::Leftovers(_) => "Leftover folders",
             Dialog::Disk(_) => "Disk usage",
             Dialog::Compare(_) => "Compare with another PC",
-            Dialog::History => "Recent changes",
+            Dialog::History(_) => "Recent changes",
+            Dialog::Game { name, .. } => name,
             Dialog::UpdateAll { choice, .. } => match &choice.scope {
                 View::Launcher(id) => return format!("Update all in {}?", view::launcher_label(id)),
                 _ => "Update all?",
@@ -240,22 +249,24 @@ impl App {
         let screen = ctx.content_rect();
         let mut close = false;
         let mut go = false;
-        let modal = egui::Modal::new(Id::unique(("dialog", &title))).show(ctx, |ui| {
+        let frame = egui::Frame::popup(&ctx.style_of(ctx.theme())).inner_margin(16);
+        let modal = egui::Modal::new(Id::unique(("dialog", &title))).frame(frame);
+        let modal = modal.show(ctx, |ui| {
             let area = ui
                 .stack()
                 .iter()
                 .find(|s| s.kind() == Some(egui::UiKind::Modal))
                 .map(|s| s.unique_id);
-            ui.set_width((screen.width() - 48.0).clamp(200.0, 560.0));
+            ui.set_width((screen.width() - 72.0).clamp(200.0, 560.0));
             let heading = ui.add(egui::Label::new(RichText::new(&title).heading()).sense(egui::Sense::focusable_noninteractive()));
             mark_heading(&heading, &title);
-            if matches!(dialog, Dialog::Intro | Dialog::History) {
+            if matches!(dialog, Dialog::Intro | Dialog::History(_)) {
                 // The dialog opens at its top, not scrolled to the button; Enter closes it from there.
                 self.dialog_wants_focus(&heading, "first");
                 close |= heading.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
             }
             egui::ScrollArea::vertical()
-                .max_height((screen.height() - 170.0).max(80.0))
+                .max_height((screen.height() - 190.0).max(80.0))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     match &mut dialog {
@@ -264,13 +275,16 @@ impl App {
                         Dialog::Leftovers(found) => self.leftovers_ui(ui, found.as_ref()),
                         Dialog::Disk(report) => self.disk_ui(ui, report.as_ref()),
                         Dialog::Compare(result) => self.compare_ui(ui, result),
-                        Dialog::History => self.history_ui(ui),
+                        Dialog::History(_) => self.history_ui(ui),
+                        Dialog::Game { key, .. } => self.game_ui(ui, key),
                         Dialog::UpdateAll { choice, space } => self.confirm_ui(ui, choice, space.as_ref()),
                     }
                     self.follow_focus(ui, |a, id| !a.dialog_actions.contains(&id));
                 });
             ui.separator();
-            self.said_ui(ui);
+            if self.said_in_dialog {
+                self.said_ui(ui, |_| false);
+            }
             // Fixed ids: a new message above must not take the focus from Close.
             ui.scope_builder(line(ui, Id::unique(("dialog actions", &title))), |ui| {
                 let button = |ui: &mut egui::Ui, text: &str| ui.button(text);
@@ -288,6 +302,11 @@ impl App {
                         go = run.clicked();
                         actions.extend([cancel.id, run.id]);
                     }
+                    Dialog::Game { key, .. } => {
+                        let (ids, done) = self.game_actions_ui(ui, key);
+                        close |= done;
+                        actions = ids;
+                    }
                     other => {
                         match other {
                             Dialog::Leftovers(Some(Ok(found))) if !found.is_empty() => {
@@ -303,7 +322,7 @@ impl App {
                                 }
                                 actions.push(all.id);
                             }
-                            Dialog::History if !self.prefs.history.is_empty() => {
+                            Dialog::History(_) if !self.prefs.history.is_empty() => {
                                 let clear = button(ui, "Clear");
                                 if clear.clicked() {
                                     self.prefs.history.clear();
@@ -348,7 +367,8 @@ impl App {
             Dialog::Leftovers(_) => self.open_settings("leftovers"),
             Dialog::Disk(_) => self.open_settings("disk"),
             Dialog::Compare(_) => self.open_settings("compare"),
-            Dialog::Settings | Dialog::History => {}
+            Dialog::History(true) => self.open_settings("changes"),
+            Dialog::Settings | Dialog::History(false) | Dialog::Game { .. } => {}
             Dialog::Intro => {
                 self.prefs.intro_seen = true;
                 self.save_prefs();
@@ -377,15 +397,135 @@ impl App {
         ctx.request_repaint();
     }
 
+    // ------------------------------------------------------------- a game
+    /// `from` gets the focus back.
+    pub(super) fn open_game(&mut self, g: &Game, from: Id) {
+        self.return_to = Some(from);
+        let (key, name) = (view::game_key(g), g.name.clone());
+        self.open_dialog(Dialog::Game { key, name }, "first");
+    }
+
+    /// Runs `show` with the game as the last check found it.
+    fn with_game<T>(&mut self, key: &str, show: impl FnOnce(&mut Self, &Item) -> T) -> Option<T> {
+        let lanes = std::mem::take(&mut self.lanes);
+        let view = std::mem::take(&mut self.view); // the default: every launcher
+        let item = self.items(&lanes, SortMode::Name).into_iter().find(|i| i.key() == key);
+        self.view = view;
+        // `show` may ask what a launcher can do.
+        let item = item.map(|i| (i.g.clone(), i.from.clone(), i.ignored));
+        self.lanes = lanes;
+        let (g, from, ignored) = item?;
+        Some(show(self, &Item { g: &g, from, ignored }))
+    }
+
+    fn game_ui(&mut self, ui: &mut egui::Ui, key: &str) {
+        let shown = self.with_game(key, |app, item| {
+            let g = item.g;
+            let (cover, icon) = app.picture(ui, g, Use::Hero);
+            let art = theme::Art {
+                texture: cover.as_ref(),
+                icon,
+                name: &g.name,
+                launcher: &item.from.name,
+            };
+            theme::banner(ui, &art);
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                theme::chip(ui, item.mark(), theme::status_word(g.status));
+                let mut bits = vec![item.from.name.clone()];
+                bits.extend(view::size_text(g).map(|s| format!("{s} installed")));
+                bits.extend(item.ignored.then(|| "update ignored by you".into()));
+                bits.extend(item.from.stale.then(|| "from an older check, the latest one failed".into()));
+                ui.weak(bits.join(" · "));
+            });
+            if let Some(part) = view::part_done(g) {
+                let bar = theme::progress(ui, part);
+                ui.ctx()
+                    .accesskit_node_builder(bar.id, |n| n.set_label(format!("Download progress for {}", g.name)));
+            }
+            for p in view::sub_line(g, item.from.can_update, now_ms() / 1000) {
+                let l = ui.label(p.text);
+                if let Some(t) = p.tip {
+                    l.on_hover_text(t);
+                }
+            }
+            match view::reason_line(g) {
+                Some(why) => drop(ui.weak(why)),
+                None if g.status == UpdateStatus::Unknown => drop(ui.weak(view::UNKNOWN_TIP)),
+                None => {}
+            }
+            app.row_msg_ui(ui, key);
+        });
+        if shown.is_none() {
+            ui.label("The last check no longer lists this game.");
+        }
+    }
+
+    /// Update, Ignore or Restore, Launch and Close. True: close the window.
+    fn game_actions_ui(&mut self, ui: &mut egui::Ui, key: &str) -> (Vec<Id>, bool) {
+        let mut ids = Vec::new();
+        let mut done = false;
+        self.with_game(key, |app, item| {
+            let g = item.g;
+            let first = |app: &mut App, ui: &egui::Ui, ids: &[Id]| {
+                if let Some(r) = ids.first().filter(|_| ids.len() == 1).and_then(|id| ui.ctx().read_response(*id)) {
+                    app.dialog_wants_focus(&r, "first");
+                }
+            };
+            if item.can_start() {
+                ids.push(app.update_button(ui, item, theme::primary));
+                first(app, ui, &ids);
+            }
+            let look = |ui: &egui::Ui, text: &str| {
+                if item.can_start() {
+                    egui::Button::new(text.to_string())
+                } else {
+                    theme::primary(ui, text)
+                }
+            };
+            if let Some(b) = app.launch_button(ui, g, "Launch", look) {
+                ids.push(b.id);
+                first(app, ui, &ids);
+                // Its answer goes to the status bar; the window is not needed any more.
+                done |= b.clicked();
+            }
+            if item.ignored || item.waits() {
+                // One id for both, so the focus stays when one becomes the other.
+                ui.scope_builder(egui::UiBuilder::new().scope_id(Id::unique("ignore or restore")), |ui| {
+                    let (text, name) = if item.ignored {
+                        ("Restore", format!("Restore {}: stop ignoring its update", g.name))
+                    } else {
+                        ("Ignore", format!("Ignore this update of {}", g.name))
+                    };
+                    let b = theme::button(ui, true, egui::Button::new(text));
+                    b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, &name));
+                    ids.push(b.id);
+                    if b.clicked() && item.ignored {
+                        app.prefs.ignored.remove(key);
+                        app.save_prefs();
+                    } else if b.on_hover_text(IGNORE_TIP).clicked() {
+                        app.ignore(g, &item.from.name);
+                    }
+                });
+            }
+        });
+        ui.scope_builder(egui::UiBuilder::new().scope_id(Id::unique("close game")), |ui| {
+            let b = theme::button(ui, true, egui::Button::new("Close"));
+            if ids.is_empty() {
+                self.dialog_wants_focus(&b, "first");
+            }
+            done |= b.clicked();
+            ids.push(b.id);
+        });
+        (ids, done)
+    }
+
     fn intro_ui(&mut self, ui: &mut egui::Ui) {
         ui.label("LaunchPilot reads what your installed launchers already know from files on this PC. No accounts, no telemetry, no analytics. It goes online only to check GitHub for its own updates (and PrismLauncher's latest release, if you use it), to ask GOG for the latest build of your installed GOG games (by product id), to ask Blizzard for the current version of your installed Battle.net games (by region and public product code), and to ask Modrinth about the mods in PrismLauncher instances where a Modrinth pack index is found (by project id, Minecraft version and loader). Game names, folder paths and anything identifying you are not sent; those services see your IP address, as with any web request.");
         ui.add_space(6.0);
         for (status, text) in [
             (UpdateStatus::UpToDate, "No update pending."),
-            (
-                UpdateStatus::UpdateAvailable,
-                "Action needed. Launchers with pending updates open first.",
-            ),
+            (UpdateStatus::UpdateAvailable, "An update waits. These games come first."),
             (UpdateStatus::Updating, "Install is in progress."),
             (
                 UpdateStatus::Unknown,
@@ -393,24 +533,18 @@ impl App {
             ),
         ] {
             ui.horizontal_wrapped(|ui| {
-                status_chip(
-                    ui,
-                    &Game {
-                        status,
-                        ..Default::default()
-                    },
-                );
+                theme::chip(ui, theme::Mark::Status(status), theme::status_word(status));
                 ui.label(text);
             });
         }
-        ui.label("\"running\" after a launcher's name: that launcher's process is running. Without it, it is not, or LaunchPilot has no process name to check (Rockstar Games Launcher).");
+        ui.label("A green dot at a launcher in the sidebar: that launcher's process is running. Without it, it is not, or LaunchPilot has no process name to check (Rockstar Games Launcher).");
         ui.add_space(6.0);
-        ui.label("Fields a launcher doesn't provide (size, last played, build) are left out, never guessed. Use Ignore on a pending update to leave that update out of the counts, notifications and Update all; it stays listed with a Restore button. A tray icon, new-update notifications and Start with Windows are also in Settings; all three are off until you turn them on.");
+        ui.label("Fields a launcher doesn't provide (size, last played, build) are left out, never guessed. Use Ignore on a pending update to leave that update out of the counts, notifications and Update all; it stays listed at the end, and its window has a Restore button. A tray icon, new-update notifications and Start with Windows are also in Settings; all three are off until you turn them on.");
         ui.add_space(6.0);
         ui.label(if self.prefs.single_keys {
-            "Keyboard: with focus in the list, J/K or the arrow keys move between launchers and games, and Enter opens a launcher or moves into a game's buttons. J/K also work when nothing has focus, and can be turned off in Settings. The full list is in Settings."
+            "Keyboard: with focus on a game, J/K or the arrow keys move from game to game, and Enter opens a game's window with its details and buttons. J/K also work when nothing has focus, and can be turned off in Settings. The full list is in Settings."
         } else {
-            "Keyboard: with focus in the list, the arrow keys move between launchers and games, and Enter opens a launcher or moves into a game's buttons. The full list is in Settings."
+            "Keyboard: with focus on a game, the arrow keys move from game to game, and Enter opens a game's window with its details and buttons. The full list is in Settings."
         });
     }
 

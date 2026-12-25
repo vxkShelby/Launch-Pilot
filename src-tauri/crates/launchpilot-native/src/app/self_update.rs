@@ -44,8 +44,13 @@ impl Default for SelfUpdate {
     }
 }
 
-#[cfg(test)]
 impl SelfUpdate {
+    /// What the banner says; "" for no banner.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    #[cfg(test)]
     pub fn checking(&self) -> bool {
         self.checking
     }

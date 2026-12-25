@@ -19,8 +19,8 @@ pub enum Theme {
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SortMode {
-    #[default]
     Name,
+    #[default]
     Status,
     LastUpdated,
     LastPlayed,
@@ -30,8 +30,8 @@ pub enum SortMode {
 
 impl SortMode {
     pub const ALL: [(SortMode, &'static str); 6] = [
+        (SortMode::Status, "Status, then last played"),
         (SortMode::Name, "Name"),
-        (SortMode::Status, "Status"),
         (SortMode::LastUpdated, "Recently updated (Steam)"),
         (SortMode::LastPlayed, "Last played"),
         (SortMode::PlayTime, "Most played (Steam)"),
@@ -42,22 +42,17 @@ impl SortMode {
     }
 }
 
-/// How the game list is laid out.
+/// How the games are laid out.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum Density {
+pub enum GameLayout {
     #[default]
-    Comfortable,
-    Compact,
-    Tiles,
+    Covers,
+    List,
 }
 
-impl Density {
-    pub const ALL: [(Density, &'static str); 3] = [
-        (Density::Comfortable, "Comfortable rows"),
-        (Density::Compact, "Compact rows"),
-        (Density::Tiles, "Tiles"),
-    ];
+impl GameLayout {
+    pub const ALL: [(GameLayout, &'static str); 2] = [(GameLayout::Covers, "Covers"), (GameLayout::List, "List")];
 }
 
 /// Same choices as the web UI (`REFRESH_CHOICES`, `ZOOM_STEPS`).
@@ -71,12 +66,9 @@ pub struct Prefs {
     pub refresh_minutes: u32,
     /// Text size in percent, 100..=200.
     pub text_pct: u32,
-    pub density: Density,
-    /// Read from files older than `density`, never written.
-    #[serde(skip_serializing)]
-    pub compact: bool,
+    pub layout: GameLayout,
     pub sort: SortMode,
-    pub urgent_first: bool,
+    /// Of the launchers in the sidebar.
     pub lane_order: Vec<String>,
     /// Launchers the user hid: not checked, listed or counted.
     pub hidden: BTreeSet<String>,
@@ -103,10 +95,8 @@ impl Default for Prefs {
             theme: Theme::System,
             refresh_minutes: 30,
             text_pct: 100,
-            density: Density::Comfortable,
-            compact: false,
-            sort: SortMode::Name,
-            urgent_first: true,
+            layout: GameLayout::Covers,
+            sort: SortMode::Status,
             lane_order: Vec::new(),
             hidden: BTreeSet::new(),
             ignored: BTreeMap::new(),
@@ -126,9 +116,6 @@ impl Prefs {
     /// Out-of-range values from a hand-edited file are clamped, not trusted.
     pub fn sanitized(mut self) -> Self {
         self.text_pct = self.text_pct.clamp(100, 200);
-        if std::mem::take(&mut self.compact) && self.density == Density::Comfortable {
-            self.density = Density::Compact;
-        }
         self.history.truncate(MAX_HISTORY);
         if !REFRESH_CHOICES.contains(&self.refresh_minutes) {
             self.refresh_minutes = 30;
@@ -174,8 +161,6 @@ mod tests {
         let q: Prefs = serde_json::from_str(r#"{"quiet_on": true, "quiet_from": "25:00", "quiet_to": "07:00"}"#).unwrap();
         let q = q.sanitized();
         assert_eq!((q.quiet_on, q.quiet_from.as_str(), q.quiet_to.as_str()), (false, "22:00", "08:00"));
-        let old: Prefs = serde_json::from_str(r#"{"compact": true}"#).unwrap();
-        assert_eq!(old.sanitized().density, Density::Compact);
         let round: Prefs = serde_json::from_str(&serde_json::to_string(&Prefs::default()).unwrap()).unwrap();
         assert_eq!(round, Prefs::default());
     }
