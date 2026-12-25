@@ -13,17 +13,35 @@ use launchpilot_core::shell::Settings;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-/// Ids of the unshipped preview. They differ from the installed Tauri app's on
-/// purpose, so trying the preview never takes over the app's "Start with
-/// Windows" entry, its single-instance slot or its settings.json (both apps keep
-/// a copy in memory, so one would overwrite the other's change). The bridge
-/// release must switch `RUN_VALUE` to `launchpilot_core::shell::APP_NAME` and
-/// `SETTINGS_FILE` to settings.json (docs/native-updater-migration.md).
-pub const RUN_VALUE: &str = "LaunchPilotNativePreview";
+/// The build switch: `--features real-app` makes this the LaunchPilot that
+/// replaces the web app; without it, it is a preview next to it. Everything that
+/// differs asks this constant (and build.rs the feature). The preview's ids
+/// differ on purpose, so trying it never takes over the installed app's "Start
+/// with Windows" entry, its settings.json (both apps keep a copy in memory, so
+/// one would overwrite the other's change) or, by an update, the app itself.
+pub const REAL_APP: bool = cfg!(feature = "real-app");
+
+const fn real_or(real: &'static str, preview: &'static str) -> &'static str {
+    if REAL_APP {
+        real
+    } else {
+        preview
+    }
+}
+
+pub const WINDOW_TITLE: &str = real_or("LaunchPilot", "LaunchPilot (native preview)");
+pub const VERSION_LABEL: &str = real_or(
+    concat!("v", env!("CARGO_PKG_VERSION")),
+    concat!("v", env!("CARGO_PKG_VERSION"), " (native preview)"),
+);
+pub const RUN_VALUE: &str = real_or(launchpilot_core::shell::APP_NAME, "LaunchPilotNativePreview");
 /// Not "LaunchPilotNativePreview": an earlier preview build has a mutex of that
 /// name, and an event cannot be created while it exists.
-const INSTANCE_EVENT: &str = "Local\\LaunchPilotNativePreviewOpen";
-const SETTINGS_FILE: &str = "native-settings.json";
+const INSTANCE_EVENT: &str = real_or("Local\\LaunchPilotOpen", "Local\\LaunchPilotNativePreviewOpen");
+/// The web app's file, so tray and notification choices carry over.
+const SETTINGS_FILE: &str = real_or("settings.json", "native-settings.json");
+/// What the web app kept in localStorage.
+pub const PREFS_FILE: &str = real_or("ui.json", "native-ui.json");
 /// Toasts need an AppUserModelID that a Start menu shortcut carries: this is the
 /// one the Tauri installer registers. Without that install, Windows may drop them.
 /// It is the one id still shared: a preview toast is listed under the installed
@@ -469,7 +487,12 @@ mod tests {
     }
 
     #[test]
-    fn the_preview_never_uses_the_installed_apps_settings() {
-        assert_ne!(SETTINGS_FILE, "settings.json");
+    fn only_the_real_app_uses_the_installed_apps_names() {
+        let names = [WINDOW_TITLE, RUN_VALUE, SETTINGS_FILE];
+        let installed = ["LaunchPilot", "LaunchPilot", "settings.json"];
+        for (name, installed) in names.iter().zip(installed) {
+            assert_eq!(*name == installed, REAL_APP, "{name}");
+        }
+        assert_eq!(crate::updater::INSTALL_ENABLED, REAL_APP);
     }
 }

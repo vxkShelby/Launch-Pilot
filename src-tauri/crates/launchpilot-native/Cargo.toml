@@ -2,7 +2,7 @@
 name = "launchpilot-native"
 # Shown in the window. A test keeps it equal to the Tauri app's version.
 version = "0.9.7"
-description = "LaunchPilot native front end (egui), preview, not shipped"
+description = "LaunchPilot native front end (egui)"
 license = "MIT"
 edition = "2021"
 publish = false
@@ -12,9 +12,11 @@ name = "launchpilot-native"
 path = "src/main.rs"
 
 [features]
-# Lets this build install LaunchPilot updates. Off until the bridge release
-# (docs/native-updater-migration.md): it would replace the installed app.
-self-install = []
+# The one switch from preview to the real LaunchPilot: names, "Start with
+# Windows" entry, settings files, taking over the web app's preferences and
+# installing updates (`REAL_APP` in src/shell.rs). Only
+# .github/scripts/package-native.ps1 sets it.
+real-app = []
 
 [dependencies]
 launchpilot-core = { path = "../launchpilot-core" }
@@ -28,6 +30,8 @@ semver = "1"
 # Decodes and shrinks covers. eframe already brings this crate with its png feature;
 # jpeg adds zune-jpeg and zune-core to this program (both were in Cargo.lock).
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+# Compressed blocks of the web app's localStorage (src/web_prefs.rs).
+snap = "1"
 # glow (OpenGL) instead of the default wgpu: smaller exe; accesskit for UI Automation;
 # clipboard for Copy report and text-field paste.
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow"] }
@@ -37,6 +41,11 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globali
 # The versions tauri and tauri-plugin-notification already bring into Cargo.lock.
 tray-icon = { version = "0.27", default-features = false }
 tauri-winrt-notification = "0.8"
+
+[build-dependencies]
+# build.rs; the versions tauri-build already brings into Cargo.lock.
+static_vcruntime = "3"
+tauri-winres = "0.3"
 
 [dev-dependencies]
 egui_kittest = "0.38.1"

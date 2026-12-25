@@ -1,4 +1,5 @@
-//! LaunchPilot native front end (egui/eframe + AccessKit). Not shipped: see
+//! LaunchPilot native front end (egui/eframe + AccessKit). A preview unless built
+//! with `--features real-app` (`shell::REAL_APP`); see
 //! .research/native-progress.md for status, measurements and gaps.
 //!
 //! `--minimized` (what "Start with Windows" passes): with the tray icon on, no
@@ -12,7 +13,7 @@
 //!                       Update/Launch then do nothing. Without a valid N the
 //!                       app exits with code 2; it never falls back to real data
 //!   --metrics FILE      append timing numbers to FILE on exit
-//!   --no-persist        do not read or write native-ui.json or native-settings.json, no
+//!   --no-persist        do not read or write the preference and settings files, no
 //!                       tray and no toasts (measurement runs)
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -24,6 +25,9 @@ mod shell;
 mod theme;
 mod updater;
 mod view;
+// A preview compiles and tests it but never calls it.
+#[cfg_attr(not(feature = "real-app"), allow(dead_code))]
+mod web_prefs;
 
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -229,7 +233,7 @@ fn main() {
         }
     }
     let mut vp = egui::ViewportBuilder::default()
-        .with_title("LaunchPilot (native preview)")
+        .with_title(shell::WINDOW_TITLE)
         .with_inner_size([1100.0, 720.0])
         .with_min_inner_size([800.0, 500.0]);
     if let Ok(icon) = shell::app_icon() {

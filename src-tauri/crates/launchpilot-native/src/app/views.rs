@@ -121,7 +121,7 @@ impl App {
         let narrow = ui.available_width() < 100.0;
         if !narrow {
             ui.heading("LaunchPilot");
-            ui.small(concat!("v", env!("CARGO_PKG_VERSION"), " (native preview)"));
+            ui.small(crate::shell::VERSION_LABEL);
             ui.add_space(6.0);
         }
         let foot = egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 6));

@@ -1,8 +1,7 @@
 //! What the web UI kept in localStorage (`lp.*` keys), persisted to
-//! `%APPDATA%\LaunchPilot\native-ui.json`. A missing or corrupt file means
-//! defaults, like localStorage being empty. The web UI's localStorage lives in
-//! the WebView2 profile and is NOT migrated (UNVERIFIED whether it could be
-//! read without WebView2; not attempted).
+//! `%APPDATA%\LaunchPilot\ui.json` (preview: native-ui.json). A missing or
+//! corrupt file means defaults, like localStorage being empty. The real app
+//! takes the web UI's values over once (web_prefs.rs).
 
 use launchpilot_core::logic::{parse_clock, HistoryEntry, IgnoredEntry, StoredSnapshot, MAX_HISTORY};
 use serde::{Deserialize, Serialize};
@@ -94,6 +93,8 @@ pub struct Prefs {
     pub single_keys: bool,
     /// The introduction was closed once.
     pub intro_seen: bool,
+    /// The web app's choices were taken over (web_prefs.rs).
+    pub web_imported: bool,
 }
 
 impl Default for Prefs {
@@ -116,6 +117,7 @@ impl Default for Prefs {
             quiet_to: "08:00".into(),
             single_keys: true,
             intro_seen: false,
+            web_imported: false,
         }
     }
 }
@@ -141,15 +143,18 @@ impl Prefs {
 }
 
 fn path() -> Option<std::path::PathBuf> {
-    Some(launchpilot_core::data_dir()?.join("native-ui.json"))
+    Some(launchpilot_core::data_dir()?.join(crate::shell::PREFS_FILE))
 }
 
 pub fn load() -> Prefs {
-    path()
+    let mut p = path()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str::<Prefs>(&s).ok())
-        .unwrap_or_default()
-        .sanitized()
+        .unwrap_or_default();
+    if crate::shell::REAL_APP && !p.web_imported {
+        crate::web_prefs::import(&mut p);
+    }
+    p.sanitized()
 }
 
 pub fn save(p: &Prefs) -> Result<(), String> {

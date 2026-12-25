@@ -281,7 +281,11 @@ mod tests {
             let start = Instant::now();
             let good = files.iter().filter(|b| decode(b, art).is_some()).count();
             let ms = start.elapsed().as_millis();
-            eprintln!("COVERS {art:?}: {} games, {} files, {good} decoded in {ms} ms", games.len(), files.len());
+            eprintln!(
+                "COVERS {art:?}: {} games, {} files, {good} decoded in {ms} ms",
+                games.len(),
+                files.len()
+            );
             assert_eq!(good, files.len());
         }
     }

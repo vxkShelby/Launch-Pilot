@@ -77,6 +77,10 @@ jobs:
       - name: Rust tests (native front end)
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml -p launchpilot-native
 
+      # The same code with the names and preferences of the app it will replace.
+      - name: Rust tests (native front end as the real app)
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -p launchpilot-native --features real-app
+
   # RustSec advisories and duplicate-crate report for the Windows dependency
   # graph (deny.toml). Separate job: the action is a Docker container action,
   # which needs a Linux runner; it only reads Cargo.lock metadata, nothing is

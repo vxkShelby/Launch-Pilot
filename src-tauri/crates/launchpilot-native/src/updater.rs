@@ -22,10 +22,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 
-/// The build-time switch. Without `--features self-install` this preview only
-/// tells that there is a newer LaunchPilot: the installer named in latest.json
-/// belongs to the installed app and would replace it.
-pub const INSTALL_ENABLED: bool = cfg!(feature = "self-install");
+/// A preview only tells that there is a newer LaunchPilot: the installer named
+/// in latest.json belongs to the installed app and would replace it.
+pub const INSTALL_ENABLED: bool = crate::shell::REAL_APP;
 const SWITCHED_OFF: &str = "installing is switched off in this build";
 
 /// Both are the ones in tauri.conf.json (tested below).
@@ -121,7 +120,9 @@ fn client() -> Result<Client, String> {
 /// The body, or an error as soon as it is larger than `cap`, whatever the
 /// server says about its length.
 fn fetch(client: &Client, url: &str, cap: u64, timeout: Duration, progress: Progress) -> Result<Vec<u8>, String> {
-    let sent = client.get(url).timeout(timeout).send();
+    // tauri-action names api.github.com asset URLs in latest.json; without this
+    // header they answer with a JSON description instead of the file.
+    let sent = client.get(url).header("Accept", "application/octet-stream").timeout(timeout).send();
     let mut answer = sent.and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?;
     let total = answer.content_length();
     let too_large = || format!("the download is larger than {} KiB", cap / 1024);
@@ -478,13 +479,29 @@ mod tests {
         assert!(verify(b"Test", &sig, &key, &v("9.9.9")).unwrap_err().contains("does not match"));
     }
 
+    /// Made with `tauri signer sign --app-version 9.9.9` (tauri-cli 2.13.1, the
+    /// release's) and a throwaway key: the bundler signs with the same function.
+    #[test]
+    fn a_signature_of_the_tauri_cli_passes() {
+        const KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM3REIxMDRFRjdERjlEMkUKUldRdW5kLzNUaERiTjh6ZGFTNHNZSWxseVBvMmpsdlJCZTZjbjdwWFBLZDhMSHdjVmo1VDR3cHgK";
+        const SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRdW5kLzNUaERiTjYzMnp1Wjl3S255WHZtWVF0UFNQMy9SUVBaYU1QZWduM2V1TmQ0Z1AreGJyUi9XVVBWdi92akpNc0hKcWNWM2U4QXd0RmJwaXRyY2NncXJWcEovWHdBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MjE0MDQ3CWZpbGU6TGF1bmNoUGlsb3RfOS45LjlfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjkuOS45CkF1UDZBYnlsNmJNYjR2ZzhHcVhTQzNwYm4rRWZyOXdObms2dzJybFRGdmRKVXZCdlJERCt1QThyYlB1Y2lENkJ4VGkrNUNOb3pNQjFTcGViTlhuMENRPT0K";
+        assert_eq!(verify(b"installer", SIGNATURE, KEY, &v("9.9.9")), Ok(()));
+        assert!(verify(b"installer", SIGNATURE, KEY, &v("9.9.8"))
+            .unwrap_err()
+            .contains("signed as 9.9.9"));
+        assert!(verify(b"Installer", SIGNATURE, KEY, &v("9.9.9")).is_err());
+    }
+
     /// Answers one request with `head` and `body`; returns its URL.
     fn serve(head: String, body: Vec<u8>) -> String {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/file", server.local_addr().unwrap());
         std::thread::spawn(move || {
             let (mut s, _) = server.accept().unwrap();
-            let _ = s.read(&mut [0; 4096]);
+            let mut request = [0; 4096];
+            let n = s.read(&mut request).unwrap();
+            let request = String::from_utf8_lossy(&request[..n]).to_lowercase();
+            assert!(request.contains("accept: application/octet-stream"), "{request}"); // no answer
             let _ = s.write_all(format!("HTTP/1.1 {head}\r\nConnection: close\r\n\r\n").as_bytes());
             let _ = s.write_all(&body); // fails when the client stops at the cap
         });
@@ -621,7 +638,7 @@ mod tests {
         assert_eq!(args(&["/S", "a b\\", "q\"", ""]), r#"/P /UPDATE /R /ARGS "/S" "a b\\" q\" """#);
     }
 
-    #[cfg(not(feature = "self-install"))]
+    #[cfg(not(feature = "real-app"))]
     #[test]
     fn this_build_cannot_install() {
         assert!(crate::app::Backend::real().install.is_none());
