@@ -368,3 +368,46 @@ fn a_narrow_window_keeps_every_view_reachable_by_name() {
     let game = h.get_by_label("epic e, Up to date, Epic Games").rect();
     assert!(game.right() <= 420.0, "{game:?}");
 }
+
+/// Every theme of Windows' high contrast is read without pictures and tints.
+#[test]
+fn high_contrast_asks_for_no_pictures() {
+    let asked: Arc<Mutex<usize>> = Arc::default();
+    let count = asked.clone();
+    let mut h = harness_with(Backend {
+        art: Arc::new(move |_, _, _| {
+            *count.lock().unwrap() += 1;
+            None
+        }),
+        ..two_launchers(Arc::default())
+    });
+    until(&mut h, "the first look for pictures", |_| *asked.lock().unwrap() > 0);
+    until(&mut h, "all of them", |a| a.covers.idle());
+    *h.state().contrast.lock().unwrap() = Some(contrast::Palette {
+        window: egui::Color32::BLACK,
+        window_text: egui::Color32::WHITE,
+        highlight: egui::Color32::YELLOW,
+        highlight_text: egui::Color32::BLACK,
+        gray_text: egui::Color32::GREEN,
+        hot_light: egui::Color32::YELLOW,
+    });
+    h.run();
+    let before = *asked.lock().unwrap();
+    // Cards and the banner of a game's window use other pictures than the grid.
+    h.state_mut().view = View::Overview;
+    h.run();
+    h.state_mut().view = View::All;
+    h.run();
+    click(&mut h, "steam a, Update available, Steam");
+    h.run();
+    assert_eq!(*asked.lock().unwrap(), before);
+}
+
+#[test]
+fn without_animations_in_windows_nothing_moves() {
+    let mut h = harness_with(two_launchers(Arc::default()));
+    h.state_mut().animations = false;
+    h.state_mut().look = None;
+    h.run();
+    assert_eq!(h.ctx.global_style().animation_time, 0.0);
+}

@@ -11,10 +11,10 @@ Installer under test: `LaunchPilot_<version>_x64-setup.exe` from the
 matters only for parts C and D. Windows SmartScreen may warn, as with every
 LaunchPilot installer without a certificate.
 
-The native app draws with OpenGL; the web app did not need it. A VM without 3D
-acceleration may show "could not open the window". Turn acceleration on for the
-test, but write that result down: a user's PC without an OpenGL driver would lose
-LaunchPilot with the update.
+The native app draws with Direct3D 12 and falls back to the software renderer of
+Windows, so a VM without 3D acceleration should open it too. Test it once with
+acceleration off and once with it on. "Could not open the window" fails the test:
+a user's PC like that would lose LaunchPilot with the update.
 
 ## Prepare
 
@@ -38,6 +38,8 @@ With 0.9.7 running, in a command prompt:
       `LaunchPilot`, with no "preview" anywhere (header, Settings, introduction).
 - [ ] The introduction does not appear again.
 - [ ] Every choice from step 3 is there, the ignored update included.
+      Two differ on purpose: layout compact became List, and "updates first" is
+      gone because waiting games always come first in the default order.
 - [ ] `%LOCALAPPDATA%\LaunchPilot` holds one `launchpilot.exe` and `uninstall.exe`.
 - [ ] Settings > Apps lists LaunchPilot once, with its icon and the new version.
 - [ ] Start menu, desktop and taskbar shortcuts work, show the icon, and the

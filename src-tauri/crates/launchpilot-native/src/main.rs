@@ -19,6 +19,7 @@
 
 mod app;
 mod contrast;
+mod gpu;
 mod prefs;
 mod refresh;
 mod shell;
@@ -140,7 +141,7 @@ impl eframe::App for NativeApp {
         self.app.ui(ui);
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
         self.app.remove_tray();
         if let Some(path) = &self.metrics_file {
             let m = &self.app.metrics;
@@ -248,6 +249,7 @@ fn main() {
     }
     let options = eframe::NativeOptions {
         viewport: vp,
+        wgpu_options: gpu::options(),
         ..Default::default()
     };
     let metrics_file = arg("--metrics");
@@ -263,7 +265,7 @@ fn main() {
             Ok(Box::new(NativeApp { app, metrics_file }))
         }),
     );
-    // For example no usable OpenGL driver.
+    // For example no usable Direct3D 12 device.
     if let Err(e) = result {
         let message = format!("could not open the window: {e}");
         launchpilot_core::log_crash(&format!("native: {message}"));

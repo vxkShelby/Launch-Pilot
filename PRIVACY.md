@@ -110,7 +110,7 @@ loaded, and free space per drive. Text pasted into Compare is only read in the
 window and is not saved.
 
 **Covers (native app, not released yet).** For installed Steam games the native
-app shows pictures that Steam has already cached on this PC. It reads them from
+app shows covers, banners and logos that Steam has already cached on this PC. It reads them from
 `<Steam>\appcache\librarycache\<appid>\` and from nowhere else, keeps the ones
 on screen in memory only, and never downloads, copies or changes them. A game
 whose picture is not in that folder, and every game of another launcher, is

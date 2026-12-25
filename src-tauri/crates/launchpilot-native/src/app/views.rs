@@ -411,19 +411,29 @@ impl App {
             games.is_none_or(|r| r.games.is_empty())
         };
         let tools = !matches!(&self.view, View::Launcher(id) if empty(id));
-        egui::Frame::new().inner_margin(inner).show(ui, |ui| {
-            if tools {
-                self.toolbar(ui);
-                ui.add_space(5.0);
-            }
-            self.news_ui(ui);
-            if self.prefs.layout == GameLayout::List && tools {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
-                theme::list_header(ui, rect, &theme::Columns::new(rect.left(), rect.width()));
-            }
-        });
+        let head = |app: &mut Self, ui: &mut egui::Ui| {
+            egui::Frame::new().inner_margin(inner).show(ui, |ui| {
+                if tools {
+                    app.toolbar(ui);
+                    ui.add_space(5.0);
+                }
+                app.news_ui(ui);
+                if app.prefs.layout == GameLayout::List && tools {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
+                    theme::list_header(ui, rect, &theme::Columns::new(rect.left(), rect.width()));
+                }
+            });
+        };
+        // With large text in a small window it would leave no room for the games.
+        let low = page.height() < 400.0;
+        if !low {
+            head(self, ui);
+        }
         let mut shown = 0;
         self.scroll(ui, |app, ui| {
+            if low {
+                head(app, ui);
+            }
             // The outline of a cover lies around it.
             let inner = egui::Margin {
                 top: if app.prefs.layout == GameLayout::Covers { 4 } else { 0 },
