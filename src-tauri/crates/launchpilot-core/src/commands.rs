@@ -213,6 +213,13 @@ pub fn game_icon(launcher: &str, game_id: &str) -> Option<IconPixels> {
     icon_pixels(&path)
 }
 
+/// None where nothing can be concluded: no process name to look for, or an empty
+/// `running`, which means the list could not be read.
+fn is_any_running(names: &[&str], running: &std::collections::HashSet<String>) -> Option<bool> {
+    let known = !names.is_empty() && !running.is_empty();
+    known.then(|| names.iter().any(|n| running.contains(&n.to_ascii_lowercase())))
+}
+
 /// Per-launcher detect() + list_games() + running-check, so a front end can
 /// run one of these per launcher in parallel and render each as it finishes
 /// rather than waiting for the slowest provider. None for an undetected
@@ -225,14 +232,7 @@ pub fn provider_data(launcher: &str) -> Option<ProviderResult> {
     let is_running = if let Some(special) = provider.is_running() {
         Some(special)
     } else {
-        let running = running_process_names();
-        // Empty = the list could not be read, which proves nothing.
-        (!running.is_empty()).then(|| {
-            provider
-                .process_names()
-                .iter()
-                .any(|name| running.contains(&name.to_ascii_lowercase()))
-        })
+        is_any_running(provider.process_names(), &running_process_names())
     };
     // A failed read is reported, not swallowed: the frontend can tell
     // "installed, check failed" apart from "installed, zero games".
@@ -450,6 +450,15 @@ fn permanent_unknown_reason(id: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_launcher_is_called_not_running_only_when_it_was_looked_for() {
+        let some = ["steam.exe".to_string()].into();
+        assert_eq!(is_any_running(&["Steam.exe"], &some), Some(true));
+        assert_eq!(is_any_running(&["Other.exe"], &some), Some(false));
+        assert_eq!(is_any_running(&[], &some), None, "no name to look for");
+        assert_eq!(is_any_running(&["Steam.exe"], &Default::default()), None, "no list");
+    }
 
     #[test]
     fn permanent_unknown_reasons_cover_only_launchers_without_update_data() {

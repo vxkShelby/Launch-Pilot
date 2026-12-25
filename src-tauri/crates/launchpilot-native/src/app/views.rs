@@ -722,6 +722,27 @@ impl App {
         mark_heading(&r, &g.name);
     }
 
+    /// Launchers whose games are not known, or not for sure, besides failed checks.
+    fn gaps(&self) -> Vec<String> {
+        let (mut checking, mut no_list, mut noted) = (Vec::new(), Vec::new(), Vec::new());
+        for id in &self.ids {
+            match self.lanes.get(id) {
+                Some(Lane::Loading) => checking.push(self.label(id)),
+                Some(Lane::Ok { result, .. }) if result.games.is_empty() => no_list.push(self.label(id)),
+                // For example Steam is closed, so its statuses may be old.
+                Some(Lane::Ok { result, .. }) if result.notice.is_some() => noted.push(self.label(id)),
+                _ => {}
+            }
+        }
+        let all = [
+            ("still checking", checking),
+            ("no games listed by", no_list),
+            ("see the note below on", noted),
+        ];
+        let some = all.into_iter().filter(|(_, names)| !names.is_empty());
+        some.map(|(what, names)| format!("{what} {}", names.join(", "))).collect()
+    }
+
     /// Nothing waits, or nothing is known yet.
     fn quiet_hero_ui(&mut self, ui: &mut egui::Ui, played: Option<&Item>, c: &logic::OverviewCounts) {
         let visible = self.visible_games().count();
@@ -744,11 +765,13 @@ impl App {
             "No games to check"
         } else {
             let on = format!("{} on {}", plural(visible, "game"), plural(read, "launcher"));
-            if c.unknown == 0 && failed.is_empty() {
+            let gaps = self.gaps();
+            if c.unknown == 0 && failed.is_empty() && gaps.is_empty() {
                 bits.push(format!("{on}, nothing to download"));
                 "Everything is up to date"
             } else {
                 bits.push(on);
+                bits.extend(gaps);
                 if c.unknown > 0 {
                     bits.push(format!("{} with unknown status", c.unknown));
                 }

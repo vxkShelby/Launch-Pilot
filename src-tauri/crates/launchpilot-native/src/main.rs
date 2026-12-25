@@ -167,9 +167,11 @@ impl eframe::App for NativeApp {
 
 /// `panic = "abort"` still runs this hook first: one line in the log and a
 /// message box, as in the Tauri app, instead of a window that just disappears.
+/// Only a panic while reading a cover does not end the app.
 fn install_crash_logger() {
     std::panic::set_hook(Box::new(|info| {
         launchpilot_core::log_crash(&format!("native: {info}"));
+        app::covers::stop_if_worker();
         if !launchpilot_core::fatal::suppress_fatal_box(STARTUP_DONE.load(Ordering::SeqCst), flag("--minimized")) {
             launchpilot_core::fatal::show_fatal_error(&launchpilot_core::fatal::panic_message(info.payload()));
         }

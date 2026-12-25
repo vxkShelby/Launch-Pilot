@@ -45,7 +45,11 @@ pub fn write_json_atomic<T: Serialize>(path: &std::path::Path, value: &T) -> Res
     let dir = path.parent().ok_or("no settings directory")?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    // On the disk before the rename, or a power loss could leave an empty file.
+    std::fs::File::create(&tmp)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, &bytes).and_then(|()| f.sync_all()))
+        .map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 

@@ -21,7 +21,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-mod covers;
+pub mod covers;
 mod dialogs;
 mod list;
 mod self_update;
@@ -1343,7 +1343,7 @@ impl App {
         );
         // PORT: egui does not say whether the clipboard took the text.
         ctx.copy_text(report);
-        self.say("Library report copied to the clipboard.");
+        self.say("Library report sent to the clipboard.");
     }
 
     fn settings_ui(&mut self, ui: &mut egui::Ui) {

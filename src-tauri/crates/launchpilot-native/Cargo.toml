@@ -32,8 +32,8 @@ semver = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 # Compressed blocks of the web app's localStorage (src/web_prefs.rs).
 snap = "1"
-# wgpu with Direct3D 12 only: unlike OpenGL it needs no graphics driver, because
-# Windows brings a software one (src/gpu.rs). accesskit for UI Automation; clipboard
+# wgpu with Direct3D 12 only: Windows also has a software renderer for it, meant for
+# PCs without a working graphics driver (src/gpu.rs, UNVERIFIED with a window). accesskit for UI Automation; clipboard
 # for Copy report and text-field paste.
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "wgpu_no_default_features"] }
 # Only to choose its features; the version eframe uses.

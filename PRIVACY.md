@@ -119,7 +119,9 @@ shown without one. This adds **no network request** and stores nothing.
 The native app keeps its preferences in `%APPDATA%\LaunchPilot\native-ui.json`:
 the same kinds of settings as in the table above, plus the launchers you chose to
 hide and the latest 200 entries of **Recent changes** (game name, what changed,
-and when a check noticed it), which you can clear in that dialog.
+and when a check noticed it), which you can clear in that dialog. If a part of
+that file cannot be read, a copy of it as it was stays next to it
+(`native-ui.json.bad`).
 
 ## Changes to this policy
 

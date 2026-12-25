@@ -115,6 +115,40 @@ fn everything_up_to_date_is_said_only_when_every_game_was_read_and_is() {
     on_overview(failed).get_by_label("No launcher found");
 }
 
+/// Each launcher whose games are not known for sure is named instead.
+#[test]
+fn a_launcher_without_a_sure_answer_takes_everything_is_up_to_date_away() {
+    for (what, note) in [
+        ("loading", "still checking Epic Games"),
+        ("empty", "no games listed by Epic Games"),
+        ("notice", "see the note below on Epic Games"),
+    ] {
+        let base = two_launchers(Arc::default());
+        let fetch = base.fetch.clone();
+        let mut h = on_overview(Backend {
+            fetch: Arc::new(move |id| {
+                let mut r = fetch(id)?;
+                r.games.iter_mut().for_each(|g| g.status = UpdateStatus::UpToDate);
+                if id == "epic" && what == "empty" {
+                    r.games.clear();
+                } else if id == "epic" && what == "notice" {
+                    r.notice = Some("Its list may be old".into());
+                }
+                Some(r)
+            }),
+            ..base
+        });
+        if what == "loading" {
+            h.get_by_label("Everything is up to date");
+            h.state_mut().lanes.insert("epic".into(), Lane::Loading);
+            h.run();
+        }
+        h.get_by_label("No updates pending");
+        h.get_by_label_contains(note);
+        assert!(h.query_by_label("Everything is up to date").is_none());
+    }
+}
+
 /// The picture decides who goes first among the waiting games, not who waits.
 #[test]
 fn a_waiting_game_with_a_picture_goes_first_and_gives_the_accent() {
@@ -251,6 +285,10 @@ fn update_all_sends_only_the_ticked_games() {
     let calls: Arc<Mutex<Vec<String>>> = Arc::default();
     let mut h = harness_with(updates(calls.clone(), false));
     click(&mut h, "Update all, 6 games");
+    // Its answer adds lines, which would move a row away from under a click.
+    until(&mut h, "the free space", |a| {
+        matches!(a.dialog, Some(Dialog::UpdateAll { space: Some(_), .. }))
+    });
     let seq = h.state().dialog_seq;
     for (game, size) in [("ea 1", "Download size unknown"), ("ea 2", "Download size unknown")] {
         click(&mut h, &format!("{game}, EA app, {size}"));

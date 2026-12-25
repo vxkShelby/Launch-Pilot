@@ -23,9 +23,12 @@ const LOG_BLOCK: usize = 32 * 1024;
 const TABLE_MAGIC: u64 = 0xdb47_7524_8b80_fb57;
 /// Far above what LevelDB writes; a damaged length must not reserve gigabytes.
 const MAX_BLOCK: usize = 32 * 1024 * 1024;
+/// Per file. LevelDB starts a new one after a few megabytes; larger ones are left out.
+const MAX_FILE: u64 = 64 * 1024 * 1024;
 
 /// Raw key -> (sequence number, value; `None` = deleted). The highest number wins,
-/// so files left over from a compaction do no harm.
+/// so an old file left over from a compaction can at most bring back a value that
+/// was deleted since; the web app only ever overwrites its own.
 type Found = HashMap<Vec<u8>, (u64, Option<Vec<u8>>)>;
 
 fn profile_dir() -> Option<PathBuf> {
@@ -64,6 +67,9 @@ fn read(dir: &Path) -> std::io::Result<HashMap<String, String>> {
     let mut found = Found::new();
     for file in files {
         let path = file?.path();
+        if std::fs::metadata(&path)?.len() > MAX_FILE {
+            continue;
+        }
         match path.extension().and_then(|e| e.to_str()) {
             Some("log") => read_log(&std::fs::read(&path)?, &mut found),
             // A damaged table ends the reading of that file only.
@@ -219,7 +225,8 @@ fn apply(p: &mut Prefs, web: &HashMap<String, String>) {
     }
     w.sort = get("sort")
         .and_then(|s| serde_json::from_value::<SortMode>(s.into()).ok())
-        .unwrap_or_default();
+        // The web app's own default, which it never stored.
+        .unwrap_or(if web.is_empty() { default.sort } else { SortMode::Name });
     w.single_keys = get("singleKeys") != Some("0");
     w.intro_seen = get("onboardingSeen").is_some_and(|s| !s.is_empty());
     if let Value::Array(ids) = json("laneOrder") {
@@ -329,9 +336,35 @@ mod tests {
         let mut p = Prefs::default();
         apply(&mut p, &web.iter().map(|(k, v)| (format!("lp.{k}"), v.to_string())).collect());
         let old = std::mem::take(&mut p.ignored);
-        assert_eq!(p, Prefs::default());
+        let expected = Prefs {
+            sort: SortMode::Name,
+            ..Default::default()
+        };
+        assert_eq!(p, expected);
         assert_eq!(old.len(), 1);
         assert_eq!((old["steam:1"].label.as_str(), &old["steam:1"].build), ("Old form", &None));
+    }
+
+    #[test]
+    fn someone_who_never_sorted_in_the_web_app_keeps_its_order_and_a_new_user_gets_ours() {
+        for (web, sort) in [(&[("lp.theme", "dark")][..], SortMode::Name), (&[], SortMode::Status)] {
+            let mut p = Prefs::default();
+            apply(&mut p, &web.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect());
+            assert_eq!(p.sort, sort);
+        }
+    }
+
+    #[test]
+    fn a_file_far_too_large_is_left_out() {
+        let dir = std::env::temp_dir().join(format!("lp-web-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("000006.log"), LOG).unwrap();
+        let some = read(&dir).unwrap().len();
+        let file = std::fs::OpenOptions::new().write(true).open(dir.join("000006.log")).unwrap();
+        file.set_len(MAX_FILE + 1).unwrap();
+        drop(file);
+        assert!(some > 0 && read(&dir).unwrap().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

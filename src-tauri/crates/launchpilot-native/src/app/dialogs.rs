@@ -20,7 +20,7 @@ const LONG_LIST: usize = 200;
 #[cfg(feature = "real-app")]
 macro_rules! own_update {
     () => {
-        "A newer LaunchPilot is downloaded from GitHub only after you press Install & restart."
+        "A newer LaunchPilot is downloaded only after you press Install & restart, from the address that its release on GitHub names, and is installed only if its signature is valid."
     };
 }
 #[cfg(not(feature = "real-app"))]
@@ -222,7 +222,7 @@ impl App {
         }
         ctx.copy_text(library_json(&games));
         self.say(format!(
-            "Library copied as JSON ({}; names, ids, status and build only, no folder paths).{}",
+            "Library sent to the clipboard as JSON ({}; names, ids, status and build only, no folder paths).{}",
             plural(games.len(), "game"),
             self.hidden_note(" Hidden launchers are left out")
         ));
@@ -318,7 +318,7 @@ impl App {
                                         .map(|l| l.path_display.as_str())
                                         .collect();
                                     ctx.copy_text(paths.join("\r\n"));
-                                    self.say(format!("Copied {}.", plural(paths.len(), "path")));
+                                    self.say(format!("Sent {} to the clipboard.", plural(paths.len(), "path")));
                                 }
                                 actions.push(all.id);
                             }
@@ -492,18 +492,19 @@ impl App {
             if item.ignored || item.waits() {
                 // One id for both, so the focus stays when one becomes the other.
                 ui.scope_builder(egui::UiBuilder::new().scope_id(Id::unique("ignore or restore")), |ui| {
-                    let (text, name) = if item.ignored {
-                        ("Restore", format!("Restore {}: stop ignoring its update", g.name))
+                    let (text, name, tip) = if item.ignored {
+                        let tip = "Count this update again, and include it in notifications and Update all.";
+                        ("Restore", format!("Restore {}: stop ignoring its update", g.name), tip)
                     } else {
-                        ("Ignore", format!("Ignore this update of {}", g.name))
+                        ("Ignore", format!("Ignore this update of {}", g.name), IGNORE_TIP)
                     };
-                    let b = theme::button(ui, true, egui::Button::new(text));
+                    let b = theme::button(ui, true, egui::Button::new(text)).on_hover_text(tip);
                     b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, &name));
                     ids.push(b.id);
                     if b.clicked() && item.ignored {
                         app.prefs.ignored.remove(key);
                         app.save_prefs();
-                    } else if b.on_hover_text(IGNORE_TIP).clicked() {
+                    } else if b.clicked() {
                         app.ignore(g, &item.from.name);
                     }
                 });
@@ -537,7 +538,7 @@ impl App {
                 ui.label(text);
             });
         }
-        ui.label("A green dot at a launcher in the sidebar: that launcher's process is running. Without it, it is not, or LaunchPilot has no process name to check (Rockstar Games Launcher).");
+        ui.label("A green dot at a launcher in the sidebar: that launcher's process is running. Without it, it is not, LaunchPilot has no process name to check (Rockstar Games Launcher), or the list of processes could not be read.");
         ui.add_space(6.0);
         ui.label("Fields a launcher doesn't provide (size, last played, build) are left out, never guessed. Use Ignore on a pending update to leave that update out of the counts, notifications and Update all; it stays listed at the end, and its window has a Restore button. A tray icon, new-update notifications and Start with Windows are also in Settings; all three are off until you turn them on.");
         ui.add_space(6.0);
@@ -581,7 +582,7 @@ impl App {
                     b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, &name));
                     if b.clicked() {
                         ui.ctx().copy_text(l.path_display.clone());
-                        self.say(format!("Copied: {}", l.path_display));
+                        self.say(format!("Sent to the clipboard: {}", l.path_display));
                     }
                 });
             }

@@ -39,7 +39,7 @@ With 0.9.7 running, in a command prompt:
 - [ ] The introduction does not appear again.
 - [ ] Every choice from step 3 is there, the ignored update included.
       Two differ on purpose: layout compact became List, and "updates first" is
-      gone because waiting games always come first in the default order.
+      gone: the native app has no such setting.
 - [ ] `%LOCALAPPDATA%\LaunchPilot` holds one `launchpilot.exe` and `uninstall.exe`.
 - [ ] Settings > Apps lists LaunchPilot once, with its icon and the new version.
 - [ ] Start menu, desktop and taskbar shortcuts work, show the icon, and the

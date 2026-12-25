@@ -84,6 +84,17 @@ struct Queue {
     end: bool,
 }
 
+const WORKER: &str = "covers";
+
+/// For the panic hook: never returns on the worker thread. A picture that makes
+/// the decoder panic would else end the app (`panic = "abort"`), and again at
+/// every start; so there are only no more covers until the next start.
+pub fn stop_if_worker() {
+    while std::thread::current().name() == Some(WORKER) {
+        std::thread::park();
+    }
+}
+
 type Shared = Arc<(Mutex<Queue>, Condvar)>;
 
 pub(super) struct Covers {
@@ -102,7 +113,7 @@ impl Covers {
         let (tx, ready) = channel();
         let queue = shared.clone();
         // Without the thread there are no covers.
-        let _ = spawn(move || {
+        let _ = std::thread::Builder::new().name(WORKER.into()).spawn(move || {
             while let Some((key, scale)) = next(&queue) {
                 let ready = read(&key.0, &key.1, key.2.art()).and_then(|b| decode(&b, key.2, scale));
                 if tx.send((key, scale, ready)).is_err() {
@@ -306,6 +317,46 @@ pub(super) fn test_picture(width: u32, height: u32, color: [u8; 3], format: imag
 mod tests {
     use super::*;
     use image::ImageFormat::{Jpeg, Png};
+
+    /// The hook of main.rs without its log and message box. That it also saves a
+    /// release build (`panic = "abort"`) follows from the hook never returning.
+    /// In a process of its own: the test runner cannot end while a hook is held.
+    #[test]
+    fn a_panic_on_a_picture_stops_only_the_covers() {
+        const CHILD: &str = "LP_TEST_COVER_PANIC";
+        if std::env::var_os(CHILD).is_none() {
+            let name = "app::covers::tests::a_panic_on_a_picture_stops_only_the_covers";
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            let out = child.args(["--exact", name, "--nocapture"]).env(CHILD, "1").output().unwrap();
+            assert!(String::from_utf8_lossy(&out.stdout).contains("the app goes on"), "{out:?}");
+            return assert!(out.status.success(), "{out:?}");
+        }
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            stop_if_worker();
+            before(info);
+        }));
+        let (tx, reached) = channel();
+        let read: ReadArt = Arc::new(move |_, _, _| {
+            tx.send(()).unwrap();
+            panic!("a decoder that cannot cope")
+        });
+        let mut covers = Covers::new(read, Arc::new(|| {}));
+        let ctx = egui::Context::default();
+        covers.poll(&ctx);
+        assert!(covers.get("steam", "1", Use::Tile).is_none());
+        covers.end_frame();
+        reached.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        // An unwound thread would have dropped its end of the channel.
+        assert_eq!(covers.ready.try_recv().err(), Some(std::sync::mpsc::TryRecvError::Empty));
+        covers.poll(&ctx);
+        assert!(covers.get("steam", "2", Use::Tile).is_none());
+        covers.end_frame();
+        assert!(covers.queue.0.lock().is_ok());
+        println!("the app goes on");
+        std::process::exit(0);
+    }
 
     #[test]
     fn pictures_are_made_smaller_and_garbage_is_refused() {

@@ -192,6 +192,9 @@ impl LauncherProvider for UbisoftProvider {
         // No client process at all: answer from the process snapshot without
         // starting PowerShell/WMI.
         let running = super::running_process_names();
+        if running.is_empty() {
+            return None; // the list could not be read
+        }
         if !running.contains("upc.exe") && !running.contains("ubisoftconnect.exe") {
             return Some(false);
         }

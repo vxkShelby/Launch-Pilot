@@ -1,6 +1,10 @@
 //! What the window is drawn with: Direct3D 12 on the graphics card, else on
-//! Windows' own software renderer (WARP), so a PC without a working graphics
-//! driver can still open LaunchPilot.
+//! Windows' own software renderer (WARP). That is meant for a PC without a working
+//! graphics driver. UNVERIFIED: a window on WARP was never opened, only pictures
+//! were drawn with it without one; part of docs/native-vm-test.md.
+//!
+//! shortcut: a device that is listed but cannot be created is an error, WARP is not
+//! tried after it; eframe cannot start twice, so try the devices here if that happens.
 
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use std::sync::Arc;

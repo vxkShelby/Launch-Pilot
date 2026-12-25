@@ -254,9 +254,10 @@ The web app keeps them in WebView2's localStorage (`lp.*`). On its first start t
 real app reads them from
 `%LOCALAPPDATA%\dev.mmedv.launchpilot\EBWebView\Default\Local Storage\leveldb`
 (`src/web_prefs.rs`): theme, text size, refresh interval, layout, sort, launcher
-order, updates first, ignored updates, quiet hours, single-key shortcuts, "introduction
-seen" and the last check. The web app has no hidden launchers, so there is nothing
-to take over for those.
+order, ignored updates, quiet hours, single-key shortcuts, "introduction seen" and the
+last check. A user who never chose a sort keeps the web app's default, by name.
+"Updates first" is not taken over: the native app has no such setting. The web app
+has no hidden launchers, so there is nothing to take over for those.
 
 Why not a last web release that exports a file: `latest.json` names only the newest
 release, so everyone who does not start LaunchPilot between that release and the
