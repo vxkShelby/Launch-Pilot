@@ -1,6 +1,7 @@
 //! The egui window: per-launcher lanes, rows, refresh, settings, keyboard.
 //! Behaviour follows src/main.ts v0.9.7; differences are marked `PORT:`.
 
+use crate::contrast::{self, Palette};
 use crate::prefs::{self, Prefs, SortMode, Theme, REFRESH_CHOICES, TEXT_STEPS};
 use crate::refresh::{now_ms, Lane, Refresher, PROVIDER_TIMEOUT};
 use crate::shell::{Shell, ShellEvent, ShellParts};
@@ -264,6 +265,10 @@ pub struct App {
     load_tx: Sender<(u64, Loaded)>,
     load_rx: Receiver<(u64, Loaded)>,
     pub metrics: Metrics,
+    /// The Windows contrast theme in use, if any; main.rs keeps it current.
+    pub contrast: contrast::Current,
+    /// What `apply_look` last set.
+    look: Option<Option<Palette>>,
     /// `--exit-after-ms`: quit then, like Quit in the tray menu.
     pub exit_at: Option<Instant>,
     /// Called from worker threads when there is something for `tick`.
@@ -357,6 +362,8 @@ impl App {
                 start: Some(Instant::now()),
                 ..Default::default()
             },
+            contrast: Default::default(),
+            look: None,
             exit_at: None,
             wake,
         };
@@ -1017,15 +1024,31 @@ impl App {
     }
 
     // ------------------------------------------------------------ UI
-    pub fn apply_look(&self, ctx: &egui::Context) {
+    pub fn apply_look(&mut self, ctx: &egui::Context) {
         ctx.set_theme(match self.prefs.theme {
             Theme::System => egui::ThemePreference::System,
             Theme::Dark => egui::ThemePreference::Dark,
             Theme::Light => egui::ThemePreference::Light,
         });
-        for (theme, color) in WEAK_TEXT {
-            if ctx.style_of(theme).visuals.weak_text_color != Some(color) {
-                ctx.style_mut_of(theme, |s| s.visuals.weak_text_color = Some(color));
+        let contrast = self.contrast.lock().map_or(None, |c| *c);
+        if self.look != Some(contrast) {
+            self.look = Some(contrast);
+            contrast::set(ctx, contrast);
+            ctx.request_repaint(); // this frame's `Ui` still has the old style
+            for (theme, weak) in WEAK_TEXT {
+                ctx.style_mut_of(theme, |s| {
+                    s.spacing.scroll = Default::default();
+                    if let Some(p) = contrast {
+                        s.visuals = p.visuals();
+                        // The scroll bar must not fade into the background.
+                        s.spacing.scroll.dormant_handle_opacity = 1.0;
+                        s.spacing.scroll.active_handle_opacity = 1.0;
+                        s.spacing.scroll.interact_handle_opacity = 1.0;
+                    } else {
+                        s.visuals = theme.default_visuals();
+                        s.visuals.weak_text_color = Some(weak);
+                    }
+                });
             }
         }
         let z = self.prefs.text_pct as f32 / 100.0;
@@ -1237,6 +1260,7 @@ impl App {
             .response
             .rect;
         self.dialogs_ui(&ctx);
+        focus_ring(&ctx);
         if self.focus_next.is_some() {
             ctx.request_repaint();
         }
@@ -1268,7 +1292,7 @@ impl App {
                     ),
                 };
                 let idle = self.update_all.is_none();
-                let b = ui.add_enabled(idle, egui::Button::new(text));
+                let b = add_button(ui, idle, egui::Button::new(text));
                 b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, idle, &name));
                 self.update_all_btn = Some(b.id);
                 if b.clicked() {
@@ -1375,11 +1399,7 @@ impl App {
         let mut add = |text: &str, color| job.append(text, 0.0, egui::TextFormat::simple(font.clone(), color));
         let plain = ui.visuals().text_color();
         add(&format!("{} · ", plural(games, "game")), plain);
-        let amber = if available > 0 {
-            pending_text(ui.visuals().dark_mode)
-        } else {
-            plain
-        };
+        let amber = if available > 0 { pending_color(ui) } else { plain };
         add(if pending.is_empty() { "no updates" } else { &pending }, amber);
         if ignored > 0 {
             add(&format!(" · {ignored} ignored"), plain);
@@ -1561,7 +1581,7 @@ impl App {
             let name = self.label(id);
             ui.scope_builder(line(ui, Id::unique(("order", id))), |ui| {
                 let button = |ui: &mut egui::Ui, text: &str, dir: i32, on: bool| {
-                    let b = ui.add_enabled(on, egui::Button::new(text).small());
+                    let b = add_button(ui, on, egui::Button::new(text).small());
                     let label = format!("Move {name} {}", text.to_lowercase());
                     b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, on, &label));
                     (b.clicked().then_some(dir), b.id)
@@ -1608,6 +1628,9 @@ impl App {
         }
         // Quiet hours only affect notifications: not offered while those are off.
         ui.add_enabled_ui(self.settings.notify, |ui| {
+            if let Some(p) = contrast::of(ui.ctx()).filter(|_| !ui.is_enabled()) {
+                p.gray_out(ui.visuals_mut());
+            }
             dirty |= ui
                 .checkbox(&mut self.prefs.quiet_on, "Quiet hours: no notifications between these times")
                 .changed();
@@ -1727,7 +1750,38 @@ fn act(action: &Action, launcher: &str, game_id: &str, update: bool) -> Result<(
     })
 }
 
+/// `ui.add_enabled` that shows a disabled button in GrayText in a contrast theme.
+fn add_button(ui: &mut egui::Ui, enabled: bool, button: egui::Button<'_>) -> egui::Response {
+    let Some(p) = contrast::of(ui.ctx()).filter(|_| !enabled) else {
+        return ui.add_enabled(enabled, button);
+    };
+    let before = ui.visuals().clone();
+    p.gray_out(ui.visuals_mut());
+    let r = ui.add_enabled(false, button);
+    *ui.visuals_mut() = before;
+    r
+}
+
+/// In a contrast theme the focused control gets a ring of its own: frameless
+/// rows and headers would otherwise show no focus at all there.
+fn focus_ring(ctx: &egui::Context) {
+    let Some(p) = contrast::of(ctx) else { return };
+    let focused = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id));
+    if let Some(r) = focused.filter(|r| r.interact_rect.is_positive()) {
+        ctx.layer_painter(r.layer_id).rect_stroke(
+            r.interact_rect.expand(2.0),
+            0.0,
+            egui::Stroke::new(2.0, p.window_text),
+            egui::StrokeKind::Outside,
+        );
+    }
+}
+
 /// Colour of "3 updates" in the toolbar and lane headers.
+fn pending_color(ui: &egui::Ui) -> Color32 {
+    contrast::of(ui.ctx()).map_or_else(|| pending_text(ui.visuals().dark_mode), |p| p.window_text)
+}
+
 fn pending_text(dark: bool) -> Color32 {
     if dark {
         Color32::from_rgb(255, 200, 110)
@@ -1737,7 +1791,7 @@ fn pending_text(dark: bool) -> Color32 {
 }
 
 fn error_color(ui: &egui::Ui) -> Color32 {
-    error_text(ui.visuals().dark_mode)
+    contrast::of(ui.ctx()).map_or_else(|| error_text(ui.visuals().dark_mode), |p| p.window_text)
 }
 
 fn error_text(dark: bool) -> Color32 {
@@ -1763,7 +1817,11 @@ fn chip_colors(status: UpdateStatus, dark: bool) -> (Color32, Color32) {
 }
 
 fn status_chip(ui: &mut egui::Ui, g: &Game) {
-    let (fill, text) = chip_colors(g.status, ui.visuals().dark_mode);
+    // In a contrast theme the words alone tell the statuses apart.
+    let ((fill, text), border) = match contrast::of(ui.ctx()) {
+        Some(p) => ((p.window, p.window_text), egui::Stroke::new(1.0, p.window_text)),
+        None => (chip_colors(g.status, ui.visuals().dark_mode), egui::Stroke::NONE),
+    };
     let tip = g.status_reason.clone().unwrap_or_else(|| {
         if g.status == UpdateStatus::Unknown {
             view::UNKNOWN_TIP.into()
@@ -1773,6 +1831,7 @@ fn status_chip(ui: &mut egui::Ui, g: &Game) {
     });
     let r = egui::Frame::new()
         .fill(fill)
+        .stroke(border)
         .corner_radius(4)
         .inner_margin(egui::Margin::symmetric(6, 1))
         .show(ui, |ui| ui.label(RichText::new(status_label(g.status)).color(text).small()))
@@ -3118,6 +3177,74 @@ mod ui_tests {
         h.get_by_label(&name(500)).click_accesskit();
         h.run_steps(10);
         assert!(h.get_by_label("Update Game 0500: asks Steam to verify it").is_focused());
+    }
+
+    /// Every opaque colour in the last frame: fills, borders and text.
+    fn colors(h: &Harness<'static, App>) -> BTreeSet<[u8; 4]> {
+        fn walk(s: &egui::Shape, out: &mut Vec<Color32>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Rect(r) => {
+                    out.push(r.fill);
+                    if r.stroke.width > 0.0 {
+                        out.push(r.stroke.color);
+                    }
+                }
+                egui::Shape::Text(t) => out.extend(t.override_text_color.map_or_else(
+                    || {
+                        let own = t.galley.job.sections.iter().map(|s| s.format.color);
+                        own.map(|c| if c == Color32::PLACEHOLDER { t.fallback_color } else { c }).collect()
+                    },
+                    |c| vec![c],
+                )),
+                egui::Shape::LineSegment { stroke, .. } => out.push(stroke.color),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        h.output().shapes.iter().for_each(|s| walk(&s.shape, &mut out));
+        out.iter().filter(|c| c.a() == 255).map(|c| c.to_array()).collect()
+    }
+
+    #[test]
+    fn a_contrast_theme_replaces_every_colour_while_running_and_leaves_no_trace() {
+        let p = contrast::TEST_PALETTE;
+        let system: BTreeSet<_> = [p.window, p.window_text, p.highlight, p.highlight_text, p.gray_text, p.hot_light]
+            .map(|c| c.to_array())
+            .into();
+        let mut h = harness(Default::default());
+        let normal = colors(&h);
+        assert!(normal.is_disjoint(&system));
+        *h.state().contrast.lock().unwrap() = Some(p);
+        h.run();
+        let list = colors(&h);
+        assert!(list.is_subset(&system), "{:?}", list.difference(&system));
+        // The filter that is on is selected.
+        assert!(list.contains(&p.highlight.to_array()) && list.contains(&p.highlight_text.to_array()));
+        assert!(!list.contains(&p.gray_text.to_array()), "nothing is disabled here");
+        // A focused row has no frame of its own; the ring shows it.
+        let rings = |h: &Harness<'static, App>| {
+            let ring = egui::Stroke::new(2.0, p.window_text);
+            let shapes = &h.output().shapes;
+            shapes
+                .iter()
+                .filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke == ring))
+                .count()
+        };
+        assert_eq!(rings(&h), 0);
+        h.get_by_label("Counter-Strike 2, Update available, Steam").focus();
+        h.run();
+        assert_eq!(rings(&h), 1);
+        // Settings has disabled controls: the first launcher cannot move up.
+        click(&mut h, "Settings");
+        let dialog = colors(&h);
+        assert!(dialog.is_subset(&system), "{:?}", dialog.difference(&system));
+        assert!(dialog.contains(&p.gray_text.to_array()));
+        press(&mut h, "Close");
+        h.run();
+        *h.state().contrast.lock().unwrap() = None;
+        h.run();
+        assert!(colors(&h).is_disjoint(&system));
     }
 
     /// Measurement, not a check: `cargo test frame_time -- --ignored --nocapture`.

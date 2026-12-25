@@ -17,6 +17,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod contrast;
 mod prefs;
 mod refresh;
 mod shell;
@@ -205,9 +206,10 @@ fn main() {
         settings: if real { shell::load_settings() } else { Default::default() },
         events,
     };
-    let waker = wake.clone();
+    let (waker, repaint) = (wake.clone(), wake.clone());
     let mut app = app::App::new(backend, prefs, parts, Arc::new(move || waker.wake()));
     app.metrics.start = Some(t0);
+    app.contrast = contrast::watch(move || repaint.wake());
     if real && !app.prefs.intro_seen {
         app.open_intro();
     }

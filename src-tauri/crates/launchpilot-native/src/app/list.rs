@@ -246,7 +246,7 @@ impl App {
     fn retry_button(&mut self, ui: &mut egui::Ui, retrying: bool, id: &str, name: &str, retry: &mut Option<String>) {
         let scope = egui::UiBuilder::new().scope_id(Id::unique(("retry", id)));
         ui.scope_builder(scope, |ui| {
-            let b = ui.add_enabled(!retrying, egui::Button::new(if retrying { "Retrying…" } else { "Retry" }));
+            let b = add_button(ui, !retrying, egui::Button::new(if retrying { "Retrying…" } else { "Retry" }));
             b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, !retrying, format!("Retry {name}")));
             let lane = self.stops.order.len().checked_sub(1);
             self.stops.at.insert(b.id, lane);
@@ -270,7 +270,7 @@ impl App {
                     "no installed games found"
                 });
                 let idle = !self.busy_actions.contains(&key);
-                let b = ui.add_enabled(idle, egui::Button::new("Open"));
+                let b = add_button(ui, idle, egui::Button::new("Open"));
                 b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, idle, format!("Open {name}")));
                 self.stops.at.insert(b.id, None);
                 if b.clicked() {
@@ -385,11 +385,7 @@ impl App {
         let (strong, weak, alert) = (
             v.strong_text_color(),
             v.weak_text_color(),
-            if stale.is_some() {
-                error_color(ui)
-            } else {
-                pending_text(v.dark_mode)
-            },
+            if stale.is_some() { error_color(ui) } else { pending_color(ui) },
         );
         let font = |style: egui::TextStyle| style.resolve(ui.style());
         let (big, small) = (font(egui::TextStyle::Button), font(egui::TextStyle::Small));
@@ -570,7 +566,7 @@ impl App {
                         format!("Open {launcher_name} to update it there"),
                     )
                 };
-                let b = ui.add_enabled(!busy, egui::Button::new(text)).on_hover_text(tip);
+                let b = add_button(ui, !busy, egui::Button::new(text)).on_hover_text(tip);
                 b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, !busy, &name));
                 ids.push(b.id);
                 if b.clicked() {
@@ -613,7 +609,7 @@ impl App {
                 ui.skip_ahead_auto_ids(1);
             }
             if r.can_launch {
-                let b = ui.add_enabled(!busy, egui::Button::new("Launch"));
+                let b = add_button(ui, !busy, egui::Button::new("Launch"));
                 b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, !busy, format!("Launch {}", g.name)));
                 ids.push(b.id);
                 if b.clicked() {
