@@ -5,6 +5,19 @@ LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md
 is updated in the same release. Releases before v0.7.0 have no entries here
 (see the git history).
 
+## 0.10.0 - 2026-12-25
+
+LaunchPilot is rewritten as a native Rust app. UNVERIFIED: nothing in this
+section was seen in the installed app; it has automated tests and pictures drawn
+without a window.
+
+### Changed
+- The app is a native program drawn with Direct3D 12; it no longer uses WebView2.
+- New look: game covers from Steam's local cache, with Covers and List layouts.
+  The launcher-grouped layouts and the "updates first" setting are gone.
+- **Privacy:** on the first start your choices are copied from the old app's local
+  storage to `%APPDATA%\LaunchPilot\ui.json`.
+
 ## 0.9.7 - 2026-12-23
 
 UNVERIFIED: nothing in this section was seen in the running app. The sort and
