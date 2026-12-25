@@ -1,6 +1,6 @@
 name: ci
 
-# Runs the checks that release.yml runs, but before a tag exists, so a broken
+# Runs the checks that release.yml runs, and more, before a tag exists, so a broken
 # build or test is caught on the branch instead of on a pushed release tag.
 # No secrets are used here.
 on:
@@ -61,12 +61,14 @@ jobs:
       - name: Rust tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml -p launchpilot -p launchpilot-core
 
-      # cargo fmt --check is not run: the tree is not rustfmt-clean today
-      # (checked locally before this workflow was added). Add it after a
-      # one-time `cargo fmt` commit.
+      # Checks what release.yml writes into latest.json before it drafts a release.
+      - name: Release script tests
+        run: node --test .github/scripts/latest-json.test.mjs
 
-  # The egui front end (not shipped). Its own job, so its extra packages are
-  # never built next to the app and never in release.yml, which holds the key.
+      # The web app's own crate is not linted: it is no longer released.
+
+  # The app that release.yml ships (launchpilot-native with real-app), and the
+  # preview build of the same code.
   native:
     runs-on: windows-latest
     steps:
@@ -74,12 +76,34 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Rust tests (native front end)
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+
+      - name: Formatting
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml -p launchpilot-core -p launchpilot-native --check
+
+      # Also lints launchpilot-core, a path dependency.
+      - name: Clippy (preview)
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml -p launchpilot-native --all-targets -- -D warnings
+
+      - name: Clippy (real app)
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml -p launchpilot-native --all-targets --features real-app -- -D warnings
+
+      - name: Rust tests (preview)
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml -p launchpilot-native
 
-      # The same code with the names and preferences of the app it will replace.
-      - name: Rust tests (native front end as the real app)
+      - name: Rust tests (real app)
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml -p launchpilot-native --features real-app
+
+      # The exact build that package-native.ps1 makes.
+      - name: Release build (real app)
+        run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml -p launchpilot-native --features real-app
 
   # RustSec advisories and duplicate-crate report for the Windows dependency
   # graph (deny.toml). Separate job: the action is a Docker container action,

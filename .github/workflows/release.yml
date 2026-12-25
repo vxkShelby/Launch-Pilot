@@ -1,5 +1,8 @@
 name: release
 
+# Builds, signs and drafts the native app (launchpilot-native with real-app) as the
+# installer that updates 0.9.x in place. It publishes nothing: the owner does that
+# by hand, after the VM test in docs/native-vm-test.md.
 on:
   push:
     tags:
@@ -32,7 +35,7 @@ jobs:
       # this job sees the updater signing key. Dependabot bumps the pins.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          persist-credentials: false # don't leave the write token in .git/config for npm install scripts
+          persist-credentials: false # don't leave the write token in .git/config for install and build scripts
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -56,6 +59,7 @@ jobs:
       # installer + latest.json under an already published tag. Only a
       # missing release or an existing draft may be (re)built.
       - name: Refuse to overwrite a published release
+        id: existing
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -70,6 +74,7 @@ jobs:
               exit 1
             fi
             echo "release $TAG exists as a draft; it will be updated"
+            echo "draft=true" >> "$GITHUB_OUTPUT"
           elif grep -qx 'release not found' "$RUNNER_TEMP/gh-err.txt"; then
             echo "release $TAG does not exist yet"
           else
@@ -78,50 +83,67 @@ jobs:
             exit 1
           fi
 
-      # Release body = this version's CHANGELOG.md section. tauri-action also
-      # writes the body into latest.json "notes" (src/index.ts passes it to
-      # uploadVersionJSON), which the in-app update banner shows. An existing
-      # draft's body is replaced by it. No section -> empty body + a warning.
+      # Release body = this version's CHANGELOG.md section, also the "notes" of
+      # latest.json. An existing draft's body is replaced by it. No section ->
+      # empty body + a warning.
       - name: Release notes from CHANGELOG.md
-        id: notes
         shell: bash
         env:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          notes=$(sed 's/\r$//' .github/scripts/release-notes.sh | bash -s -- "${TAG#v}" CHANGELOG.md)
-          [ -n "$notes" ] || echo "::warning::CHANGELOG.md has no section for ${TAG#v}; release notes will be empty"
-          eof="EOF_${GITHUB_RUN_ID}_${RANDOM}${RANDOM}"
-          { echo "body<<$eof"; printf '%s\n' "$notes"; echo "$eof"; } >> "$GITHUB_OUTPUT"
+          sed 's/\r$//' .github/scripts/release-notes.sh | bash -s -- "${TAG#v}" CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          [ -s "$RUNNER_TEMP/notes.md" ] || echo "::warning::CHANGELOG.md has no section for ${TAG#v}; release notes will be empty"
 
-      - name: Install frontend dependencies
+      - name: Install the Tauri CLI (package-lock.json)
         run: npm ci
 
-      # Tauri's generate_context! needs the built frontend (frontendDist) to
-      # exist, so build it before compiling the crate for tests.
-      - name: Build frontend
-        run: npm run build
+      - name: Rust tests (core)
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -p launchpilot-core
 
-      - name: Frontend logic tests
-        run: npm test
+      - name: Rust tests (native app, as released)
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -p launchpilot-native --features real-app
 
-      - name: Rust tests
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -p launchpilot -p launchpilot-core
-
-      # The signing key is in this step's environment, and `tauri build` would
-      # run beforeBuildCommand (npm run build: tsc + vite and their deps) inside
-      # it. tauri-bundle-only.json unsets that hook, so the bundler reuses the
-      # dist/ built above. Cargo build scripts still see the key; only splitting
-      # build and `tauri signer sign` into separate steps would avoid that.
-      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+      # The only step that gets the signing key. The script takes it out of the
+      # environment while cargo runs, so build scripts and proc macros of
+      # dependencies do not inherit it; only the Tauri CLI, which signs, does.
+      - name: Build, pack and sign
+        id: pack
+        shell: pwsh
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          tagName: ${{ steps.version.outputs.tag }}
-          releaseName: "LaunchPilot ${{ steps.version.outputs.tag }}"
-          releaseBody: ${{ steps.notes.outputs.body }}
-          releaseDraft: true
-          prerelease: false
-          args: --config .github/tauri-bundle-only.json
+        run: |
+          $out = .github/scripts/package-native.ps1 | Select-Object -Last 1
+          "out=$out" >> $env:GITHUB_OUTPUT
+
+      # Stops here if an installed copy would refuse the update, for example
+      # because the secret is not the key those copies trust.
+      - name: Complete and check latest.json
+        shell: bash
+        env:
+          OUT: ${{ steps.pack.outputs.out }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: node .github/scripts/latest-json.mjs "$OUT" "$TAG" "$RUNNER_TEMP/notes.md" src-tauri/tauri.conf.json
+
+      - name: Create or update the draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OUT: ${{ steps.pack.outputs.out }}
+          TAG: ${{ steps.version.outputs.tag }}
+          EXISTS: ${{ steps.existing.outputs.draft }}
+        run: |
+          set -euo pipefail
+          setup="$OUT/LaunchPilot_${TAG#v}_x64-setup.exe"
+          files=("$setup" "$setup.sig" "$OUT/latest.json")
+          about=(--draft --title "LaunchPilot $TAG" --notes-file "$RUNNER_TEMP/notes.md")
+          if [ "$EXISTS" = "true" ]; then
+            # It may have been published while this job was building.
+            [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = "true" ] || { echo "::error::release $TAG was published meanwhile"; exit 1; }
+            gh release edit "$TAG" "${about[@]}"
+            gh release upload "$TAG" --clobber "${files[@]}"
+          else
+            gh release create "$TAG" --verify-tag "${about[@]}" "${files[@]}"
+          fi

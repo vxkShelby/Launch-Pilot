@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prints the CHANGELOG.md section for one version, without its heading, so the
-# release workflow can use it as the release body. tauri-action also copies
+# release workflow can use it as the release body. latest-json.mjs also copies
 # that body into latest.json's "notes" (the in-app update banner), which was
 # empty for every release up to 0.9.2.
 # Usage: release-notes.sh <version> [changelog]   (version without the "v")
