@@ -129,14 +129,17 @@ running. There is no fallback path.
    does the same check [P] `verify_signed_version`, and makes it mandatory only
    with `requireSignedVersion`.
 
-**Running the installer without a swap window.** Between check and start, any
-process of the same user could replace a file at a known path; if LaunchPilot
-runs elevated that is a privilege escalation. The plugin has this gap: it closes
-the file before starting it [P] `write_to_temp`. So:
+**Starting the file that was checked.** Between check and start, any process of
+the same user could replace a file at a known path; if LaunchPilot runs elevated
+that is a privilege escalation. The plugin has this gap: it closes the file
+before starting it [P] `write_to_temp`. So:
 
 - Verify in memory first. Then create a new, randomly named directory under
-  `%TEMP%` and create the file in it with `create_new`; if it already exists,
-  stop.
+  `%TEMP%`; if it already exists, stop. Open that directory at once, itself and
+  not what a link points to, without delete sharing; stop if it is a junction or
+  another reparse point. **Keep this handle open** as long as the file's: the
+  directory cannot be renamed, deleted or swapped for a junction meanwhile.
+- Create the file in it with `create_new`; if it already exists, stop.
 - Write, flush, then reopen for reading with a share mode that allows only
   other readers (`FILE_SHARE_READ`, no write, no delete). Read the bytes back
   through that handle, compare with the verified bytes, and **keep the handle
@@ -145,8 +148,21 @@ the file before starting it [P] `write_to_temp`. So:
 - The write handle has to be closed first, because an image cannot be started
   a writable handle is open; the comparison is what covers that moment.
   [U: that ShellExecute starts a file held this way needs a test on a VM.]
+- Start it with `ShellExecuteExW` and `SEE_MASK_NOASYNC`, so the call does not
+  return, and the handles are not closed, while Windows still works on the start.
 - Leftover directories of earlier updates are removed at the next start, only by
-  their own exact name prefix.
+  their own exact name prefix, and never through a junction or symlink.
+
+What this covers: the path that is started names the verified bytes from the
+moment the file is locked and read back until the installer was started. What it
+does not cover:
+
+- **Files next to the installer.** Any process of the user can still add a DLL to
+  the directory, and the installer may load it. Without elevation that process
+  gains nothing it could not do anyway. Therefore the updater refuses to install
+  while LaunchPilot runs elevated, or when it cannot tell.
+- **Links above the directory.** If a folder in the path of `%TEMP%` is itself a
+  junction, whoever may change that junction can point it elsewhere.
 
 **Installer arguments**, the same as the plugin in passive mode [P]
 `nsis_args`, `updater_parameters`: `/P /UPDATE /R /ARGS <current arguments>`.
@@ -160,9 +176,9 @@ the file before starting it [P] `write_to_temp`. So:
 
 The arguments are escaped the way the plugin does
 (`escape_nsis_current_exe_arg` [P]). The app exits only after ShellExecute
-reported success (result above 32); otherwise it keeps running and says so.
+reported success; otherwise it keeps running and says so.
 
-**Tests that must exist with the code**, none of which may start a process. All
+**Tests that must exist with the code**, none of which may start an installer. All
 exist except the two marked *missing*:
 
 - wrong key; one flipped byte; truncated file; missing, empty and undecodable

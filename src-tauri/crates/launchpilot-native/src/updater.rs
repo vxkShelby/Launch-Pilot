@@ -20,6 +20,7 @@ use std::io::{Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 
 /// The build-time switch. Without `--features self-install` this preview only
 /// tells that there is a newer LaunchPilot: the installer named in latest.json
@@ -60,9 +61,7 @@ pub fn check() -> Result<Option<Release>, String> {
 
 /// Downloads, verifies and starts the installer. After `Ok` the app must exit.
 pub fn install(release: &Release, progress: Progress) -> Result<(), String> {
-    if !INSTALL_ENABLED {
-        return Err(SWITCHED_OFF.into());
-    }
+    permitted(INSTALL_ENABLED, is_elevated())?;
     let bytes = download(&client()?, release, PUBLIC_KEY, progress)?;
     let staged = stage(&std::env::temp_dir(), &bytes)?;
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -71,6 +70,38 @@ pub fn install(release: &Release, progress: Progress) -> Result<(), String> {
         staged.discard();
     }
     started // on success the file stays locked up to here: the installer runs by now
+}
+
+/// Never elevated: any process of the user can put a DLL next to the installer,
+/// and it would then be loaded with administrator rights.
+fn permitted(enabled: bool, elevated: bool) -> Result<(), String> {
+    if !enabled {
+        return Err(SWITCHED_OFF.into());
+    }
+    if elevated {
+        return Err("LaunchPilot runs as administrator; close it, start it normally and try again".into());
+    }
+    Ok(())
+}
+
+/// In doubt true.
+fn is_elevated() -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let mut token = std::ptr::null_mut();
+    let mut answer = TOKEN_ELEVATION { TokenIsElevated: 1 };
+    let mut size = std::mem::size_of::<TOKEN_ELEVATION>() as u32;
+    // SAFETY: out pointers to locals, `size` is that of `answer`; the token is
+    // closed once, and only if it was opened.
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return true;
+        }
+        let ok = GetTokenInformation(token, TokenElevation, (&raw mut answer).cast(), size, &mut size);
+        CloseHandle(token);
+        ok == 0 || answer.TokenIsElevated != 0
+    }
 }
 
 fn running() -> Version {
@@ -173,33 +204,61 @@ fn verify(bytes: &[u8], signature: &str, key: &str, announced: &Version) -> Resu
     Ok(())
 }
 
-/// A verified installer on disk. While this exists Windows lets nobody write,
-/// rename or delete the file.
+/// A verified installer on disk. While this exists nobody can write, rename or
+/// delete the file, or rename, delete or replace its directory, so `path` stays
+/// the verified file. Not covered: other files (DLLs) can be added to the
+/// directory, see `permitted`; and a junction further up in %TEMP%'s own path
+/// can be pointed elsewhere by whoever may change it.
 struct Staged {
     path: PathBuf,
     lock: File,
+    dir: File,
 }
 
 impl Staged {
     fn discard(self) {
         drop(self.lock);
-        remove(&self.path);
+        drop(self.dir);
+        if let Some(dir) = self.path.parent() {
+            remove(dir);
+        }
     }
 }
 
-/// Deletes one stored installer and its directory, and nothing else in there.
-fn remove(installer: &Path) {
-    let _ = std::fs::remove_file(installer);
-    if let Some(dir) = installer.parent() {
-        let _ = std::fs::remove_dir(dir);
+/// Opens a file or directory itself, never what a junction or symlink points to
+/// (that is an error), and lets others only do what `share` says meanwhile.
+fn pin(path: &Path, share: u32) -> std::io::Result<File> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT};
+    let f = OpenOptions::new()
+        .read(true)
+        .share_mode(share)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if f.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(std::io::Error::other("it is a link to another place"));
     }
+    Ok(f)
+}
+
+fn pin_dir(dir: &Path) -> std::io::Result<File> {
+    pin(dir, FILE_SHARE_READ | FILE_SHARE_WRITE)
+}
+
+/// Deletes one stored installer and its directory, and nothing else in there.
+/// Leaves a link alone, with everything behind it.
+fn remove(dir: &Path) {
+    let Ok(pinned) = pin_dir(dir) else { return };
+    let _ = std::fs::remove_file(dir.join(FILE_NAME));
+    drop(pinned);
+    let _ = std::fs::remove_dir(dir); // only if empty; of a link, only the link
 }
 
 /// At start: removes installers of earlier updates. One still in use stays.
 pub fn clean_up(temp: &Path) {
     for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
         if entry.file_name().to_string_lossy().starts_with(DIR_PREFIX) {
-            remove(&entry.path().join(FILE_NAME));
+            remove(&entry.path());
         }
     }
 }
@@ -211,21 +270,25 @@ fn stage(temp: &Path, verified: &[u8]) -> Result<Staged, String> {
 }
 
 fn write_locked(dir: &Path, verified: &[u8]) -> std::io::Result<Staged> {
-    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
     std::fs::create_dir(dir)?; // fails if it exists
+    write_into(dir, verified)
+}
+
+fn write_into(dir: &Path, verified: &[u8]) -> std::io::Result<Staged> {
+    let pinned = pin_dir(dir)?; // it may have been swapped for a link since
     let path = dir.join(FILE_NAME);
     let mut file = OpenOptions::new().write(true).create_new(true).open(&path)?;
     file.write_all(verified)?;
     file.sync_all()?;
     drop(file); // Windows starts no program that is open for writing
-    let mut lock = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&path)?;
+    let mut lock = pin(&path, FILE_SHARE_READ)?;
     // It was unlocked for a moment: read it back through the lock.
     let mut stored = Vec::new();
     lock.read_to_end(&mut stored)?;
     if stored != verified {
         return Err(std::io::Error::other("it changed while it was written"));
     }
-    Ok(Staged { path, lock })
+    Ok(Staged { path, lock, dir: pinned })
 }
 
 /// Passive install in update mode, then start LaunchPilot again with `args`:
@@ -260,27 +323,29 @@ fn escape(arg: &str) -> String {
 
 fn start(installer: &Path, args: &str) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     if !INSTALL_ENABLED {
         return Err(SWITCHED_OFF.into());
     }
     let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
     let (verb, file, args) = (wide("open".as_ref()), wide(installer.as_os_str()), wide(args.as_ref()));
-    // SAFETY: NUL-terminated strings that outlive the call; no window, no directory.
-    let code = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            verb.as_ptr(),
-            file.as_ptr(),
-            args.as_ptr(),
-            std::ptr::null(),
-            SW_SHOWNORMAL,
-        )
-    } as isize;
-    if code > 32 {
+    // SAFETY: a plain struct for which zero means "not used"; the strings are
+    // NUL-terminated and outlive the call.
+    let ok = unsafe {
+        let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOASYNC; // returns only when it is done with the file
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.lpParameters = args.as_ptr();
+        info.nShow = SW_SHOWNORMAL;
+        ShellExecuteExW(&mut info)
+    };
+    if ok != 0 {
         Ok(())
     } else {
-        Err(format!("Windows did not start the installer (code {code})"))
+        Err(format!("Windows did not start the installer: {}", std::io::Error::last_os_error()))
     }
 }
 
@@ -499,6 +564,52 @@ mod tests {
         assert!(!dir.exists() && mine.exists());
         std::fs::remove_file(&mine).unwrap();
         std::fs::remove_dir(&temp).unwrap();
+    }
+
+    /// A junction needs no special rights, unlike a symlink.
+    fn junction(link: &Path, target: &Path) {
+        let mut cmd = std::process::Command::new("cmd");
+        let made = cmd.args(["/c", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+
+    #[test]
+    fn a_junction_is_neither_written_into_nor_cleaned_up() {
+        let temp = std::env::temp_dir().join(format!("lp-native-updater-links-{}", std::process::id()));
+        let target = temp.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        // Swapped in after create_dir.
+        let link = temp.join(format!("{DIR_PREFIX}0000"));
+        junction(&link, &target);
+        assert!(write_into(&link, b"installer").is_err());
+        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+        // Left by someone else, with a file of our name behind it.
+        let theirs = target.join(FILE_NAME);
+        std::fs::write(&theirs, "x").unwrap();
+        clean_up(&temp);
+        assert!(theirs.exists() && link.exists());
+        std::fs::remove_dir(&link).unwrap(); // the junction only
+
+        // A pinned directory cannot be moved out of the way for one.
+        let (dir, moved) = (temp.join("dir"), temp.join("moved"));
+        std::fs::create_dir(&dir).unwrap();
+        let pinned = pin_dir(&dir).unwrap();
+        assert!(std::fs::rename(&dir, &moved).is_err());
+        assert!(std::fs::remove_dir(&dir).is_err());
+        drop(pinned);
+        std::fs::rename(&dir, &moved).unwrap();
+
+        std::fs::remove_dir(&moved).unwrap();
+        std::fs::remove_file(&theirs).unwrap();
+        std::fs::remove_dir(&target).unwrap();
+        std::fs::remove_dir(&temp).unwrap();
+    }
+
+    #[test]
+    fn installing_needs_the_switch_and_no_administrator_rights() {
+        assert!(permitted(true, false).is_ok());
+        assert!(permitted(true, true).unwrap_err().contains("administrator"));
+        assert_eq!(permitted(false, false).unwrap_err(), SWITCHED_OFF);
     }
 
     #[test]
