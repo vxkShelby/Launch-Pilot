@@ -20,7 +20,8 @@ pub struct ProviderResult {
     pub id: &'static str,
     pub name: &'static str,
     pub games: Vec<Game>,
-    pub running: bool,
+    /// `None` when the process list could not be read.
+    pub running: Option<bool>,
     pub can_launch: bool,
     /// False when the launcher has no honest update trigger (Epic): the
     /// frontend should not offer an "Update" action for it.
@@ -222,13 +223,16 @@ pub fn provider_data(launcher: &str) -> Option<ProviderResult> {
         return None;
     }
     let is_running = if let Some(special) = provider.is_running() {
-        special
+        Some(special)
     } else {
         let running = running_process_names();
-        provider
-            .process_names()
-            .iter()
-            .any(|name| running.contains(&name.to_ascii_lowercase()))
+        // Empty = the list could not be read, which proves nothing.
+        (!running.is_empty()).then(|| {
+            provider
+                .process_names()
+                .iter()
+                .any(|name| running.contains(&name.to_ascii_lowercase()))
+        })
     };
     // A failed read is reported, not swallowed: the frontend can tell
     // "installed, check failed" apart from "installed, zero games".
@@ -237,7 +241,7 @@ pub fn provider_data(launcher: &str) -> Option<ProviderResult> {
         Err(e) => (Vec::new(), Some(redact_user_paths(&e))),
     };
 
-    let mut notice = provider.notice();
+    let mut notice = provider.notice(&games);
     // An empty list has no section to put the notice in; report it as the reason.
     if games.is_empty() && error.is_none() {
         error = notice.take();

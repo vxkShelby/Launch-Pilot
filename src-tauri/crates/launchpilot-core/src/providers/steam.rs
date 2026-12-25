@@ -135,8 +135,23 @@ fn game_from_state(state: &std::collections::HashMap<String, vdf::Value>) -> Opt
         } else {
             None
         },
+        latest_build: target_buildid
+            .filter(|t| !t.is_empty() && *t != "0" && buildid.is_some_and(|b| b != *t))
+            .map(String::from),
         ..Game::default()
     })
+}
+
+/// Joins the skipped-libraries text with a note that Steam is not running.
+/// `running` empty = the process list could not be read: no note. No games:
+/// no note either, there are no statuses for it to be about.
+fn steam_notice(skipped: Option<String>, running: &std::collections::HashSet<String>, has_games: bool) -> Option<String> {
+    let closed = has_games && !running.is_empty() && !running.contains("steam.exe");
+    let note = closed.then(|| "Steam is not running: statuses come from what Steam last wrote to disk".to_string());
+    match (skipped, note) {
+        (Some(s), Some(n)) => Some(format!("{s}. {n}")),
+        (s, n) => s.or(n),
+    }
 }
 
 pub struct SteamProvider;
@@ -266,8 +281,9 @@ impl LauncherProvider for SteamProvider {
         Ok(steam_common::unique_rows(rows))
     }
 
-    fn notice(&self) -> Option<String> {
-        steam_common::skipped_libraries_notice(&self.steam_path()?)
+    fn notice(&self, games: &[Game]) -> Option<String> {
+        let skipped = steam_common::skipped_libraries_notice(&self.steam_path()?);
+        steam_notice(skipped, &super::running_process_names(), !games.is_empty())
     }
 
     fn process_names(&self) -> &'static [&'static str] {
@@ -401,6 +417,36 @@ mod tests {
         assert_eq!(g.last_played, Some(1793305048));
         assert_eq!(g.last_updated, Some(1794469273));
         assert_eq!(g.size_bytes, Some(15014558867));
+    }
+
+    #[test]
+    fn latest_build_is_the_target_only_when_it_differs() {
+        let latest = |build, target| game_from_manifest(&manifest(6, build, target, 0, 0, 0, 0)).unwrap().latest_build;
+        assert_eq!(latest(26598758, 26748068).as_deref(), Some("26748068"));
+        assert_eq!(latest(5, 5), None);
+        assert_eq!(latest(5, 0), None); // "0" = nothing queued
+        let no_installed = manifest(6, 5, 7, 0, 0, 0, 0).replace("\"buildid\"", "\"other\"");
+        assert_eq!(game_from_manifest(&no_installed).unwrap().latest_build, None);
+    }
+
+    #[test]
+    fn steam_closed_note_joins_the_skipped_libraries_notice() {
+        let set = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<std::collections::HashSet<_>>();
+        let (closed, open, unreadable) = (set(&["explorer.exe", "steamwebhelper.exe"]), set(&["steam.exe"]), set(&[]));
+        let skipped = || Some("1 Steam library is not shown".to_string());
+        let note = "Steam is not running: statuses come from what Steam last wrote to disk";
+        assert_eq!(steam_notice(None, &closed, true).as_deref(), Some(note));
+        assert_eq!(
+            steam_notice(skipped(), &closed, true),
+            Some(format!("1 Steam library is not shown. {note}"))
+        );
+        for running in [&open, &unreadable] {
+            assert_eq!(steam_notice(None, running, true), None);
+            assert_eq!(steam_notice(skipped(), running, true), skipped());
+        }
+        // An empty list shows the notice as "Check failed": a closed Steam is not a failure.
+        assert_eq!(steam_notice(None, &closed, false), None);
+        assert_eq!(steam_notice(skipped(), &closed, false), skipped());
     }
 
     #[test]

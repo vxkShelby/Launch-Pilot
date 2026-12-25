@@ -314,7 +314,7 @@ mod tests {
             id,
             name: id,
             games: vec![],
-            running: false,
+            running: Some(false),
             can_launch: false,
             can_update: true,
             error: error.map(Into::into),

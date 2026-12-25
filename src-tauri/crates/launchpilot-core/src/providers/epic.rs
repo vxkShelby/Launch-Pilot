@@ -120,7 +120,7 @@ impl LauncherProvider for EpicProvider {
         read_manifests(&dir, eglv2_dir().as_deref())
     }
 
-    fn notice(&self) -> Option<String> {
+    fn notice(&self, _games: &[Game]) -> Option<String> {
         old_list_notice(&self.manifests_dir()?, &eglv2_dir()?)
     }
 

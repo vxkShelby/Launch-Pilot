@@ -142,8 +142,9 @@ fn build_number(version: &str) -> Option<u64> {
 /// called "update available" only with ordered evidence: the remote
 /// `BuildId` is greater than the installed build number. Anything else (no
 /// row for the region, a lower or equal remote build, unparseable numbers) is
-/// Unknown with a reason — never a guess.
-fn compare_build(local: &LocalBuild, versions: &str) -> (UpdateStatus, Option<String>) {
+/// Unknown with a reason — never a guess. The third value is the row's
+/// `VersionsName`, only when an update is available.
+fn compare_build(local: &LocalBuild, versions: &str) -> (UpdateStatus, Option<String>, Option<String>) {
     let rows = parse_pipe_table(versions);
     let Some(remote) = rows
         .iter()
@@ -152,21 +153,27 @@ fn compare_build(local: &LocalBuild, versions: &str) -> (UpdateStatus, Option<St
         return (
             UpdateStatus::Unknown,
             Some(format!("Blizzard's version list has no row for region \"{}\"", local.branch)),
+            None,
         );
     };
     let Some(remote_key) = remote.get("BuildConfig").filter(|k| !k.is_empty()) else {
-        return (UpdateStatus::Unknown, Some("Blizzard's version list has no build key".into()));
+        return (UpdateStatus::Unknown, Some("Blizzard's version list has no build key".into()), None);
     };
     if remote_key.eq_ignore_ascii_case(&local.build_key) {
-        return (UpdateStatus::UpToDate, None);
+        return (UpdateStatus::UpToDate, None, None);
     }
     let installed = local.version.as_deref().and_then(build_number);
     let latest = remote.get("BuildId").and_then(|b| b.parse::<u64>().ok());
     match (installed, latest) {
-        (Some(i), Some(l)) if l > i => (UpdateStatus::UpdateAvailable, None),
+        (Some(i), Some(l)) if l > i => (
+            UpdateStatus::UpdateAvailable,
+            None,
+            remote.get("VersionsName").filter(|v| !v.is_empty()).cloned(),
+        ),
         _ => (
             UpdateStatus::Unknown,
             Some("installed build differs from Blizzard's current build, but is not older by build number".into()),
+            None,
         ),
     }
 }
@@ -252,17 +259,19 @@ pub(super) fn age_text(age: std::time::Duration) -> String {
     }
 }
 
-/// Status for one install folder: read `.build.info`, ask Blizzard.
+/// (status, installed version, status reason, version an update leads to) for
+/// one install folder: read `.build.info`, ask Blizzard.
 fn update_status(
     client: Option<&reqwest::blocking::Client>,
     install_dir: Option<&str>,
     uid: &str,
-) -> (UpdateStatus, Option<String>, Option<String>) {
+) -> (UpdateStatus, Option<String>, Option<String>, Option<String>) {
     let Some(dir) = install_dir.filter(|d| super::is_local_drive_path(d)) else {
         return (
             UpdateStatus::Unknown,
             None,
             Some("install folder not known (or not on a local drive)".into()),
+            None,
         );
     };
     let local = match super::read_text_capped(std::path::Path::new(dir).join(".build.info")) {
@@ -271,7 +280,7 @@ fn update_status(
     };
     let local = match local {
         Ok(l) => l,
-        Err(e) => return (UpdateStatus::Unknown, None, Some(e)),
+        Err(e) => return (UpdateStatus::Unknown, None, Some(e), None),
     };
     let version = local.version.clone();
     // `Product` is empty in StarCraft II's file; its uninstall uid (`s2`)
@@ -279,7 +288,7 @@ fn update_status(
     // product code, but its file carries `Product=pro`.
     let product = local.product.clone().unwrap_or_else(|| uid.to_string());
     let Some(client) = client else {
-        return (UpdateStatus::Unknown, version, Some("HTTP client could not start".into()));
+        return (UpdateStatus::Unknown, version, Some("HTTP client could not start".into()), None);
     };
     static CACHE: VersionsCache = std::sync::Mutex::new(std::collections::BTreeMap::new());
     let key = format!("{}/{product}", local.branch);
@@ -289,11 +298,11 @@ fn update_status(
     });
     match answer {
         Ok((text, None)) => {
-            let (status, reason) = compare_build(&local, &text);
-            (status, version, reason)
+            let (status, reason, latest) = compare_build(&local, &text);
+            (status, version, reason, latest)
         }
         Ok((text, Some(age))) => {
-            let (status, reason) = compare_build(&local, &text);
+            let (status, reason, latest) = compare_build(&local, &text);
             let stale = format!(
                 "{}; compared with Blizzard's answer from {} ago",
                 fetch_error.as_deref().unwrap_or("Blizzard could not be reached"),
@@ -303,9 +312,9 @@ fn update_status(
                 Some(r) => format!("{r} ({stale})"),
                 None => stale,
             };
-            (status, version, Some(reason))
+            (status, version, Some(reason), latest)
         }
-        Err(e) => (UpdateStatus::Unknown, version, Some(e)),
+        Err(e) => (UpdateStatus::Unknown, version, Some(e), None),
     }
 }
 
@@ -443,16 +452,18 @@ impl LauncherProvider for BattleNetProvider {
                 .into_iter()
                 .map(|h| {
                     h.join()
-                        .unwrap_or((UpdateStatus::Unknown, None, Some("version check failed".into())))
+                        .unwrap_or((UpdateStatus::Unknown, None, Some("version check failed".into()), None))
                 })
                 .collect()
         });
-        for ((mut game, _), (status, version, reason)) in found.into_iter().zip(results) {
+        for ((mut game, _), (status, version, reason, latest)) in found.into_iter().zip(results) {
             game.installed_build = version.or(game.installed_build);
-            // A live "updating" from the client log outranks the table.
+            // A live "updating" from the client log outranks the table; the
+            // log does not name the version, so none is given then.
             if game.status != UpdateStatus::Updating {
                 game.status = status;
                 game.status_reason = reason;
+                game.latest_build = latest;
             }
             games.push(game);
         }
@@ -539,18 +550,28 @@ mod tests {
         let l = local_build(BUILD_INFO_S2, "s2").unwrap();
         assert_eq!(
             compare_build(&l, &versions("7a5f5cc89bdea88ce578d43e6834dd26", "98745")),
-            (UpdateStatus::UpToDate, None)
+            (UpdateStatus::UpToDate, None, None)
         );
     }
 
     #[test]
     fn different_key_needs_a_higher_remote_build_number() {
         let l = local_build(BUILD_INFO_S2, "s2").unwrap();
-        assert_eq!(compare_build(&l, &versions("ffff", "99000")).0, UpdateStatus::UpdateAvailable);
+        let newer = versions("ffff", "99000");
+        assert_eq!(
+            compare_build(&l, &newer),
+            (UpdateStatus::UpdateAvailable, None, Some("5.0.17.99000".into()))
+        );
+        // An empty VersionsName: still an update, without a version.
+        assert_eq!(
+            compare_build(&l, &newer.replace("5.0.17.99000", "")),
+            (UpdateStatus::UpdateAvailable, None, None)
+        );
         // Different key but not a newer build: no guess.
-        let (s, why) = compare_build(&l, &versions("ffff", "98745"));
+        let (s, why, latest) = compare_build(&l, &versions("ffff", "98745"));
         assert_eq!(s, UpdateStatus::Unknown);
         assert!(why.is_some());
+        assert_eq!(latest, None);
         assert_eq!(compare_build(&l, &versions("ffff", "90000")).0, UpdateStatus::Unknown);
     }
 

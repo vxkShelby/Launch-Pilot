@@ -46,13 +46,33 @@ struct BuildsResponse {
 /// branch; `total_count` > `count` with `has_private_branches` shows other
 /// branches exist but are not listed. A named branch (beta) is never the
 /// update target for a default-branch install.
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone, Debug, PartialEq)]
 struct BuildItem {
     build_id: String,
     #[serde(default)]
     branch: Option<String>,
     #[serde(default = "default_true")]
     public: bool,
+    /// Empty on old builds.
+    #[serde(default)]
+    version_name: Option<String>,
+    /// `2018-03-13T12:35:59+0000`
+    #[serde(default)]
+    date_published: Option<String>,
+}
+
+impl BuildItem {
+    /// "1.16 (2018-03-13)": the version name, else the build id, then the
+    /// publish date (as GOG gives it) when it has the observed shape.
+    fn label(&self) -> String {
+        let version = self.version_name.as_deref().map(str::trim).filter(|v| !v.is_empty());
+        let name = version.unwrap_or(&self.build_id);
+        let date = self.date_published.as_deref().and_then(|d| d.get(..19));
+        match date.and_then(|d| valid_install_date(&d.replace('T', " "))) {
+            Some(d) => format!("{name} ({})", &d[..10]),
+            None => name.to_string(),
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -62,16 +82,12 @@ fn default_true() -> bool {
 /// Newest default-branch, public build id (items are newest-first).
 #[cfg(test)]
 fn latest_default_branch_build(resp: BuildsResponse) -> Option<String> {
-    default_branch_builds(resp).into_iter().next()
+    default_branch_builds(resp).into_iter().next().map(|b| b.build_id)
 }
 
-/// Public default-branch build ids, newest first.
-fn default_branch_builds(resp: BuildsResponse) -> Vec<String> {
-    resp.items
-        .into_iter()
-        .filter(|b| b.branch.is_none() && b.public)
-        .map(|b| b.build_id)
-        .collect()
+/// Public default-branch builds, newest first.
+fn default_branch_builds(resp: BuildsResponse) -> Vec<BuildItem> {
+    resp.items.into_iter().filter(|b| b.branch.is_none() && b.public).collect()
 }
 
 /// Installed `BUILDID` against the default branch's builds (review L4). The
@@ -79,14 +95,14 @@ fn default_branch_builds(resp: BuildsResponse) -> Vec<String> {
 /// installed build appears: newest -> up to date; an older default-branch
 /// build -> update available; not listed (a beta/private-branch build, or an
 /// unpublished one) -> Unknown with a reason, never "update available".
-fn status_against_default_branch(installed: Option<&str>, builds: Option<&[String]>) -> (UpdateStatus, Option<String>) {
+fn status_against_default_branch(installed: Option<&str>, builds: Option<&[BuildItem]>) -> (UpdateStatus, Option<String>) {
     let Some(installed) = installed else {
         return (UpdateStatus::Unknown, Some("installed build id not found in the registry".into()));
     };
     let Some(builds) = builds else {
         return (UpdateStatus::Unknown, Some("GOG build list could not be fetched".into()));
     };
-    match builds.iter().position(|b| b == installed) {
+    match builds.iter().position(|b| b.build_id == installed) {
         Some(0) => (UpdateStatus::UpToDate, None),
         Some(_) => (UpdateStatus::UpdateAvailable, None),
         None if builds.is_empty() => (UpdateStatus::Unknown, Some("GOG lists no public build for this game".into())),
@@ -112,7 +128,7 @@ enum LookupError {
 
 /// A build list and, when it is an old answer used because asking again
 /// failed, its age. `None` = no list.
-type BuildsAnswer = Option<(Vec<String>, Option<std::time::Duration>)>;
+type BuildsAnswer = Option<(Vec<BuildItem>, Option<std::time::Duration>)>;
 
 /// Build list per product id, in order. Good answers are reused like
 /// Battle.net's (10 minutes, up to 6 hours when GOG cannot be reached). Once
@@ -120,8 +136,8 @@ type BuildsAnswer = Option<(Vec<String>, Option<std::time::Duration>)>;
 /// refresh (review R11 L3); cached answers are still used.
 fn lookup_builds(
     ids: &[&str],
-    cache: &VersionsCache<Vec<String>>,
-    fetch: impl Fn(&str) -> Result<Vec<String>, LookupError> + Sync,
+    cache: &VersionsCache<Vec<BuildItem>>,
+    fetch: impl Fn(&str) -> Result<Vec<BuildItem>, LookupError> + Sync,
 ) -> Vec<BuildsAnswer> {
     let mut out = Vec::with_capacity(ids.len());
     let mut offline = false;
@@ -178,7 +194,7 @@ impl GogProvider {
     /// in memory (plus, as with any request, the user's IP
     /// address and reqwest's default headers). No account, cookie, token,
     /// machine id or other local data is sent.
-    fn default_builds(client: &reqwest::blocking::Client, product_id: &str) -> Result<Vec<String>, LookupError> {
+    fn default_builds(client: &reqwest::blocking::Client, product_id: &str) -> Result<Vec<BuildItem>, LookupError> {
         super::uri_safe_id(product_id).map_err(|_| LookupError::BadAnswer)?; // id goes into the URL path
         let url = format!("https://content-system.gog.com/products/{product_id}/os/windows/builds?generation=2");
         let resp = client.get(url).send().map_err(|_| LookupError::NoAnswer)?;
@@ -265,7 +281,7 @@ impl LauncherProvider for GogProvider {
         // rather than a thread and a fresh client per game (process-wide,
         // shared with Battle.net).
         let client = super::http_client();
-        static CACHE: VersionsCache<Vec<String>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+        static CACHE: VersionsCache<Vec<BuildItem>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
         let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
         let latest = lookup_builds(&ids, &CACHE, |id| Self::default_builds(client.ok_or(LookupError::NoAnswer)?, id));
 
@@ -286,6 +302,10 @@ impl LauncherProvider for GogProvider {
                     id: entry.id,
                     name: entry.name,
                     installed_build: entry.version,
+                    latest_build: list
+                        .filter(|_| status == UpdateStatus::UpdateAvailable)
+                        .and_then(|b| b.first())
+                        .map(BuildItem::label),
                     install_date: entry.install_date,
                     ..Game::default()
                 }
@@ -376,8 +396,18 @@ impl LauncherProvider for GogProvider {
 mod tests {
     use super::*;
 
+    fn item(id: &str) -> BuildItem {
+        BuildItem {
+            build_id: id.to_string(),
+            branch: None,
+            public: true,
+            version_name: Some(format!("v{id}")),
+            date_published: None,
+        }
+    }
+
     fn status(installed: Option<&str>, builds: Option<&[&str]>) -> UpdateStatus {
-        let builds: Option<Vec<String>> = builds.map(|b| b.iter().map(|s| s.to_string()).collect());
+        let builds: Option<Vec<BuildItem>> = builds.map(|b| b.iter().map(|s| item(s)).collect());
         status_against_default_branch(installed, builds.as_deref()).0
     }
 
@@ -394,7 +424,7 @@ mod tests {
     #[test]
     fn beta_build_not_on_the_default_branch_is_unknown_with_a_reason() {
         assert_eq!(status(Some("999"), Some(&["101", "100"])), UpdateStatus::Unknown);
-        assert!(status_against_default_branch(Some("999"), Some(&["101".to_string()]))
+        assert!(status_against_default_branch(Some("999"), Some(&[item("101")]))
             .1
             .unwrap()
             .contains("beta"));
@@ -420,6 +450,18 @@ mod tests {
             {"build_id":"1411","product_id":"1207658762","os":"windows","branch":null,"version_name":"","tags":[],"public":true,"date_published":"2015-01-04T23:27:17+0000","generation":1,"legacy_build_id":26785637}],
             "has_private_branches":true}"#;
         assert_eq!(latest_default_branch_build(builds(real)), Some("51034416826149239".to_string()));
+        let labels: Vec<String> = default_branch_builds(builds(real)).iter().map(BuildItem::label).collect();
+        assert_eq!(labels, ["1.16 (2018-03-13)", "1411 (2015-01-04)"]); // no version name: the build id
+    }
+
+    #[test]
+    fn missing_or_odd_label_fields_do_not_break_the_list() {
+        let json = r#"{"items":[
+            {"build_id":"3","version_name":null,"date_published":null},
+            {"build_id":"2","version_name":" 1.2 ","date_published":"13 March 2018, noon"},
+            {"build_id":"1"}]}"#;
+        let labels: Vec<String> = default_branch_builds(builds(json)).iter().map(BuildItem::label).collect();
+        assert_eq!(labels, ["3", "1.2", "1"]);
     }
 
     #[test]
@@ -439,8 +481,8 @@ mod tests {
     /// Runs `lookup_builds` and returns the answers and the ids asked for.
     fn lookup(
         ids: &[&str],
-        cache: &VersionsCache<Vec<String>>,
-        answer: impl Fn(&str) -> Result<Vec<String>, LookupError> + Sync,
+        cache: &VersionsCache<Vec<BuildItem>>,
+        answer: impl Fn(&str) -> Result<Vec<BuildItem>, LookupError> + Sync,
     ) -> (Vec<BuildsAnswer>, usize) {
         let asked = std::sync::atomic::AtomicUsize::new(0);
         let answers = lookup_builds(ids, cache, |id| {
@@ -455,14 +497,14 @@ mod tests {
         use std::time::{Duration, Instant};
         let ids: Vec<String> = (0..30).map(|i| i.to_string()).collect();
         let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-        let cache: VersionsCache<Vec<String>> = VersionsCache::default();
+        let cache: VersionsCache<Vec<BuildItem>> = VersionsCache::default();
         let hour_ago = Instant::now().checked_sub(Duration::from_secs(3600)).unwrap();
-        cache.lock().unwrap().insert("29".into(), (hour_ago, vec!["old".into()]));
+        cache.lock().unwrap().insert("29".into(), (hour_ago, vec![item("old")]));
         let (answers, asked) = lookup(&ids, &cache, |_| Err(LookupError::NoAnswer));
         assert_eq!((answers.len(), asked), (30, MAX_CONCURRENT_LOOKUPS));
         assert!(answers[..29].iter().all(Option::is_none));
         let (builds, age) = answers[29].clone().unwrap();
-        assert_eq!(builds, ["old"]);
+        assert_eq!(builds[0].label(), "vold"); // a cached answer keeps the version name
         assert!(age.unwrap() >= Duration::from_secs(3600));
     }
 
@@ -474,10 +516,10 @@ mod tests {
         let (answers, asked) = lookup(&ids, &cache, |id| match id.parse::<u32>().unwrap() {
             0..8 => Err(LookupError::BadAnswer), // a whole batch of delisted games
             8 => Err(LookupError::NoAnswer),     // one timeout among good answers
-            _ => Ok(vec![id.to_string()]),
+            _ => Ok(vec![item(id)]),
         });
         assert_eq!(asked, 20);
-        assert_eq!(answers[19], Some((vec!["19".to_string()], None)));
+        assert_eq!(answers[19], Some((vec![item("19")], None)));
         // Good answers are kept, failures are asked again.
         assert_eq!(lookup(&ids, &cache, |_| Err(LookupError::BadAnswer)).1, 9);
     }

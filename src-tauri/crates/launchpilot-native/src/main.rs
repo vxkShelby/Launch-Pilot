@@ -98,7 +98,7 @@ fn demo_backend(n: usize) -> app::Backend {
                 id: lid,
                 name: lid,
                 games,
-                running: false,
+                running: Some(false),
                 can_launch: true,
                 can_update: true,
                 error: None,

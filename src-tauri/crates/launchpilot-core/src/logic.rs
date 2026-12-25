@@ -166,6 +166,21 @@ pub fn keep_failed_lanes(prev: Option<&StoredSnapshot>, next: StoredSnapshot) ->
     StoredSnapshot { at: next.at, ok, games }
 }
 
+/// Hidden launchers leave the stored check: shown again, they start afresh
+/// instead of being compared with an old read.
+pub fn without_launchers(s: &StoredSnapshot, hidden: impl Fn(&str) -> bool) -> StoredSnapshot {
+    StoredSnapshot {
+        at: s.at,
+        ok: s.ok.iter().filter(|l| !hidden(l)).cloned().collect(),
+        games: s
+            .games
+            .iter()
+            .filter(|(k, _)| !hidden(launcher_of(k)))
+            .map(|(k, g)| (k.clone(), g.clone()))
+            .collect(),
+    }
+}
+
 fn names(list: &[String], max: usize) -> String {
     let shown = list.iter().take(max).cloned().collect::<Vec<_>>().join(", ");
     if list.len() > max {
@@ -201,6 +216,118 @@ pub fn changes_text(c: &Changes) -> String {
         ));
     }
     parts.join(" · ")
+}
+
+// ---------------------------------------------------------- change history
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ChangeKind {
+    NewUpdates,
+    Finished,
+    NewGames,
+}
+
+/// One game of what `diff_snapshots` found.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct HistoryEntry {
+    /// When the check that noticed it finished (ms), not when it happened.
+    pub at: u64,
+    pub kind: ChangeKind,
+    pub name: String,
+}
+
+pub const MAX_HISTORY: usize = 200;
+
+/// Newest first.
+pub fn add_to_history(history: &mut Vec<HistoryEntry>, c: &Changes, at: u64) {
+    let kinds = [
+        (ChangeKind::NewUpdates, &c.new_updates),
+        (ChangeKind::Finished, &c.finished),
+        (ChangeKind::NewGames, &c.new_games),
+    ];
+    let new = kinds
+        .into_iter()
+        .flat_map(|(kind, names)| names.iter().map(move |n| HistoryEntry { at, kind, name: n.clone() }));
+    history.splice(0..0, new.collect::<Vec<_>>());
+    history.truncate(MAX_HISTORY);
+}
+
+// ------------------------------------------------------ Update all choices
+/// Which games start ticked. A first opening ticks all. When the dialog comes
+/// back because the list changed (`prev` = shown, chosen), what was unticked
+/// stays so, and a new game is ticked only if nothing had been unticked.
+pub fn initial_choice(keys: &[String], prev: Option<(&[String], &BTreeSet<String>)>) -> BTreeSet<String> {
+    let Some((shown, chosen)) = prev else {
+        return keys.iter().cloned().collect();
+    };
+    let had_all = shown.iter().all(|k| chosen.contains(k));
+    let ticked = |k: &&String| chosen.contains(*k) || (had_all && !shown.contains(k));
+    keys.iter().filter(ticked).cloned().collect()
+}
+
+// ---------------------------------------------------------------- overview
+/// The Overview's numbers: counted from the games of the last check, nothing
+/// derived beyond a sum. Bytes cover only the `*_known` games whose launcher
+/// reports them. Waiting: the full download. Running: what is left.
+#[derive(Default, Debug, PartialEq, Clone, Copy)]
+pub struct OverviewCounts {
+    pub available: usize,
+    pub updating: usize,
+    pub up_to_date: usize,
+    pub unknown: usize,
+    pub available_bytes: u64,
+    pub available_known: usize,
+    pub updating_bytes: u64,
+    pub updating_known: usize,
+}
+
+pub fn overview_counts<'a>(games: impl IntoIterator<Item = &'a crate::providers::Game>) -> OverviewCounts {
+    let mut c = OverviewCounts::default();
+    for g in games {
+        match (g.status, g.update_bytes_total) {
+            (UpdateStatus::UpToDate, _) => c.up_to_date += 1,
+            (UpdateStatus::Unknown, _) => c.unknown += 1,
+            (UpdateStatus::Updating, total) => {
+                c.updating += 1;
+                if let (Some(total), Some(done)) = (total, g.update_bytes_done) {
+                    c.updating_known += 1;
+                    c.updating_bytes = c.updating_bytes.saturating_add(total.saturating_sub(done));
+                }
+            }
+            (UpdateStatus::UpdateAvailable, total) => {
+                c.available += 1;
+                if let Some(total) = total {
+                    c.available_known += 1;
+                    c.available_bytes = c.available_bytes.saturating_add(total);
+                }
+            }
+        }
+    }
+    c
+}
+
+/// Tiles layout, Up / Down: the stop in the next row on screen nearest to the
+/// current one's left edge. `stops` = (left, top) in reading order; items of one
+/// grid row share their top. Stays put at either end.
+pub fn row_step(stops: &[(f32, f32)], i: usize, down: bool) -> usize {
+    let cur = stops[i];
+    let mut best = i;
+    let mut j = i;
+    loop {
+        let next = if down { j + 1 } else { j.wrapping_sub(1) };
+        let Some(s) = stops.get(next) else { return best };
+        j = next;
+        if (s.1 - cur.1).abs() < 1.0 {
+            continue;
+        }
+        if best == i {
+            best = j;
+        } else if (s.1 - stops[best].1).abs() >= 1.0 {
+            return best;
+        } else if (s.0 - cur.0).abs() < (stops[best].0 - cur.0).abs() {
+            best = j;
+        }
+    }
 }
 
 // -------------------------------------------------------------- lane order
@@ -978,5 +1105,131 @@ mod tests {
         };
         let d = compare_libraries(&[], &[e("old"), e("new")]);
         assert_eq!(d.only_there.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["new"]);
+    }
+
+    fn history_names(h: &[HistoryEntry]) -> Vec<(u64, ChangeKind, &str)> {
+        h.iter().map(|e| (e.at, e.kind, e.name.as_str())).collect()
+    }
+
+    #[test]
+    fn history_is_newest_first_and_capped() {
+        let v = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut h = Vec::new();
+        let c = Changes {
+            new_updates: v(&["A"]),
+            new_games: v(&["B"]),
+            ..Default::default()
+        };
+        add_to_history(&mut h, &c, 10);
+        add_to_history(
+            &mut h,
+            &Changes {
+                finished: v(&["A"]),
+                ..Default::default()
+            },
+            20,
+        );
+        assert_eq!(
+            history_names(&h),
+            [
+                (20, ChangeKind::Finished, "A"),
+                (10, ChangeKind::NewUpdates, "A"),
+                (10, ChangeKind::NewGames, "B")
+            ]
+        );
+        let many = (0..MAX_HISTORY + 5).map(|i| format!("G{i}")).collect();
+        add_to_history(
+            &mut h,
+            &Changes {
+                new_games: many,
+                ..Default::default()
+            },
+            30,
+        );
+        assert_eq!((h.len(), h[0].name.as_str()), (MAX_HISTORY, "G0"));
+    }
+
+    #[test]
+    fn a_hidden_launcher_leaves_the_stored_check_so_showing_it_again_reports_nothing() {
+        let g = |status| SnapEntry { name: "A".into(), status };
+        let snap = |at, games: &[(&str, UpdateStatus)]| StoredSnapshot {
+            at,
+            ok: games.iter().map(|(k, _)| launcher_of(k).to_string()).collect(),
+            games: games.iter().map(|(k, s)| (k.to_string(), g(*s))).collect(),
+        };
+        let prev = snap(1, &[("steam:1", UpdateStatus::UpToDate), ("gog:1", UpdateStatus::UpToDate)]);
+        let p = without_launchers(&prev, |l| l == "gog");
+        assert_eq!(p, snap(1, &[("steam:1", UpdateStatus::UpToDate)]));
+        // Hidden during one check, back in the next one with an update waiting.
+        let kept = keep_failed_lanes(Some(&p), snap(2, &[("steam:1", UpdateStatus::UpToDate)]));
+        let next = snap(3, &[("steam:1", UpdateStatus::UpToDate), ("gog:1", UpdateStatus::UpdateAvailable)]);
+        let c = diff_snapshots(&kept.games, &next.games, |l| kept.ok.iter().any(|x| x == l), |_| false);
+        assert_eq!(changes_text(&c), "");
+    }
+
+    #[test]
+    fn a_reopened_update_all_keeps_what_was_unticked() {
+        let v = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let set = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
+        let ab = v(&["a", "b"]);
+        assert_eq!(initial_choice(&ab, None), set(&["a", "b"]));
+        // Nothing was unticked: a new game is ticked too.
+        assert_eq!(
+            initial_choice(&v(&["a", "b", "c"]), Some((&ab, &set(&["a", "b"])))),
+            set(&["a", "b", "c"])
+        );
+        // A hand-picked choice never grows, and a game that is gone leaves it.
+        assert_eq!(initial_choice(&v(&["a", "b", "c"]), Some((&ab, &set(&["a"])))), set(&["a"]));
+        assert_eq!(initial_choice(&v(&["b", "c"]), Some((&ab, &set(&["a"])))), set(&[]));
+    }
+
+    #[test]
+    fn overview_counts_sum_only_reported_sizes() {
+        use UpdateStatus::*;
+        let g = |status, update_bytes_total, update_bytes_done| crate::providers::Game {
+            status,
+            update_bytes_total,
+            update_bytes_done,
+            ..Default::default()
+        };
+        let games = [
+            g(UpdateAvailable, Some(1000), None),
+            g(UpdateAvailable, None, None),
+            g(Updating, Some(500), Some(200)),
+            g(Updating, Some(100), Some(400)),
+            g(Updating, Some(700), None),
+            g(UpToDate, Some(999), None),
+            g(Unknown, None, None),
+        ];
+        let c = OverviewCounts {
+            available: 2,
+            updating: 3,
+            up_to_date: 1,
+            unknown: 1,
+            available_bytes: 1000,
+            available_known: 1,
+            updating_bytes: 300,
+            updating_known: 2,
+        };
+        assert_eq!(overview_counts(&games), c);
+        assert_eq!(overview_counts([]), OverviewCounts::default());
+    }
+
+    #[test]
+    fn up_and_down_keep_the_column_in_a_grid_of_tiles() {
+        // header, three tiles, two tiles, header
+        let s = [(0., 0.), (0., 40.), (300., 40.), (600., 40.), (0., 200.), (300., 200.), (0., 360.)];
+        for (i, down, want) in [
+            (0, true, 1),
+            (2, true, 5),
+            (3, true, 5), // shorter row: its nearest tile
+            (4, true, 6),
+            (5, false, 2),
+            (6, false, 4),
+            (0, false, 0),
+            (6, true, 6),
+        ] {
+            assert_eq!(row_step(&s, i, down), want, "{i} {down}");
+        }
     }
 }

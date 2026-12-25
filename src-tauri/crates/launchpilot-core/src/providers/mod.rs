@@ -38,6 +38,7 @@ pub enum UpdateStatus {
 /// | `last_played`        | Steam (LastPlayed), PrismLauncher instances (lastLaunchTime) |
 /// | `install_date`       | GOG only (INSTALLDATE, local time string)                 |
 /// | `update_bytes_total`, `update_bytes_done`, `update_scheduled` | Steam only, and only while `status` is `update_available` / `updating` |
+/// | `latest_build`       | Steam (TargetBuildID), GOG, Battle.net (VersionsName), only with a pending update |
 ///
 /// Deliberately NOT populated (no verified source): Epic last-played;
 /// Battle.net / Ubisoft / Wargaming sizes (their Uninstall `EstimatedSize` is
@@ -66,6 +67,11 @@ pub struct Game {
     /// Steam pending update: unix seconds Steam plans to start the update
     /// (`ScheduledAutoUpdate`); `null` when nothing is scheduled (0).
     pub update_scheduled: Option<u64>,
+    /// What a pending update leads to, as text to show; never compare it with
+    /// `installed_build`. Steam: a build id. Battle.net: a version. GOG: the
+    /// version name, else the build id, plus the publish date when known
+    /// ("1.16 (2018-03-13)"), because two builds can share a version name.
+    pub latest_build: Option<String>,
     /// Steam only: `Playtime` from `userdata\<ActiveUser>\config\
     /// localconfig.vdf`. Unit INFERRED as minutes (CS2 on the reference
     /// machine: 41045 = 684 h as minutes, 11 h as seconds); no Valve document
@@ -92,7 +98,9 @@ pub trait LauncherProvider: Send + Sync {
     fn list_games(&self) -> Result<Vec<Game>, String>;
     /// Something the user should know about an otherwise good list, e.g. why
     /// part of the library is not in it. No full paths. None = nothing to say.
-    fn notice(&self) -> Option<String> {
+    /// `games` is what `list_games` returned; for an empty list the text is
+    /// shown as a failed check, so return only a reason for the emptiness.
+    fn notice(&self, _games: &[Game]) -> Option<String> {
         None
     }
     /// Best-effort update trigger. Empty game_id targets the launcher itself
@@ -568,10 +576,10 @@ fn drive_type_is_scannable(kind: u32) -> bool {
 /// 45-160 s per call on the reference machine (measured: `tasklist /FO CSV
 /// /NH` 162 s vs. `Get-Process` 0.05 s) and, being shared behind one lock,
 /// held every launcher's running-check — and so its whole result — for that
-/// long. No child process, no console window.
+/// long. No child process, no console window. Empty = could not be read.
 #[cfg(windows)]
 fn snapshot_process_names() -> std::collections::HashSet<String> {
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
     };
@@ -592,6 +600,10 @@ fn snapshot_process_names() -> std::collections::HashSet<String> {
             let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
             names.insert(String::from_utf16_lossy(&entry.szExeFile[..len]).to_ascii_lowercase());
             more = Process32NextW(snapshot, &mut entry);
+        }
+        // A list cut short by an error must not prove that something is not running.
+        if GetLastError() != ERROR_NO_MORE_FILES {
+            names.clear();
         }
         CloseHandle(snapshot);
     }

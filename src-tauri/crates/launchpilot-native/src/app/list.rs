@@ -263,7 +263,11 @@ impl App {
         group(ui, ("open", r.id), egui::accesskit::Role::ListItem, &name, |ui| {
             ui.horizontal_wrapped(|ui| {
                 self.icon_ui(ui, r.id, None);
-                ui.label(if r.running { format!("{name} · running") } else { name.clone() });
+                ui.label(if r.running == Some(true) {
+                    format!("{name} · running")
+                } else {
+                    name.clone()
+                });
                 ui.weak(if view::DETECT_ONLY.contains(&r.id) {
                     "detected; LaunchPilot can't read this launcher's game list"
                 } else {
@@ -342,7 +346,7 @@ impl App {
 
         // Two lines: name, state / counts, size, age.
         let mut state = String::new();
-        if r.running {
+        if r.running == Some(true) {
             state.push_str(" · running");
         }
         let badge = if stale.is_some() {

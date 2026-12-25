@@ -279,6 +279,9 @@ pub fn sub_line(g: &Game, can_update: bool, now_secs: u64) -> Vec<Part> {
     if let Some(b) = &g.installed_build {
         parts.push(part(format!("Build {b}")));
     }
+    if let Some(b) = &g.latest_build {
+        parts.push(part(format!("Update to {b}")));
+    }
     if let Some(d) = g.last_updated.filter(|t| *t > 0).and_then(format_date) {
         parts.push(part(format!("Updated {d}")));
     }
@@ -366,8 +369,8 @@ pub fn build_report(
         String::new(),
         format!("Generated {generated}. {}.", plural(total, "game")),
         String::new(),
-        "| Launcher | Game | Status | Size | Build | Last played | Last updated | Play time | Status note |".into(),
-        "|---|---|---|---|---|---|---|---|---|".into(),
+        "| Launcher | Game | Status | Size | Build | Update to | Last played | Last updated | Play time | Status note |".into(),
+        "|---|---|---|---|---|---|---|---|---|---|".into(),
     ];
     let mut any_play_time = false;
     for (launcher, games) in lanes {
@@ -376,13 +379,14 @@ pub fn build_report(
         for g in &games {
             any_play_time |= g.play_time_minutes.is_some();
             lines.push(format!(
-                "| {} | {} | {}{} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {}{} | {} | {} | {} | {} | {} | {} | {} |",
                 md_cell(launcher),
                 md_cell(&g.name),
                 launchpilot_core::logic::status_label(g.status),
                 if is_ignored(g) { " (ignored)" } else { "" },
                 size_text(g).unwrap_or_else(|| dash.into()),
                 md_cell(g.installed_build.as_deref().unwrap_or(dash)),
+                md_cell(g.latest_build.as_deref().unwrap_or(dash)),
                 g.last_played.and_then(format_date).unwrap_or_else(|| dash.into()),
                 g.last_updated
                     .filter(|t| *t > 0)
