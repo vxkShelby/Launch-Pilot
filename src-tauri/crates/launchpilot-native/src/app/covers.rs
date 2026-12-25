@@ -270,6 +270,22 @@ mod tests {
         assert_eq!(c.seen.len(), 4);
     }
 
+    /// A look at this PC's real Steam cache, read only; prints counts, no names.
+    #[test]
+    #[ignore = "reads the Steam installed on this PC"]
+    fn pictures_of_the_installed_steam_games() {
+        let games = launchpilot_core::commands::provider_data("steam").map_or(Vec::new(), |r| r.games);
+        for art in [Art::Portrait, Art::Hero, Art::Header] {
+            let files = games.iter().filter_map(|g| launchpilot_core::art::game_art("steam", &g.id, art));
+            let files: Vec<_> = files.collect();
+            let start = Instant::now();
+            let good = files.iter().filter(|b| decode(b, art).is_some()).count();
+            let ms = start.elapsed().as_millis();
+            eprintln!("COVERS {art:?}: {} games, {} files, {good} decoded in {ms} ms", games.len(), files.len());
+            assert_eq!(good, files.len());
+        }
+    }
+
     #[test]
     fn a_game_without_a_picture_is_asked_again_only_after_a_refresh() {
         let asked: Arc<Mutex<u32>> = Arc::default();

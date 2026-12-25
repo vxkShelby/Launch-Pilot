@@ -284,7 +284,7 @@ impl App {
             let title = ui.heading(self.view_title());
             mark_heading(&title, &self.view_title());
             // At the right edge if they fit next to the title.
-            if let Some(space) = known.map(|w| ui.available_width() - w - 1.0).filter(|s| *s > 0.0) {
+            if let Some(space) = known.map(|w| ui.available_width() - w - 2.0 * theme::GAP).filter(|s| *s > 0.0) {
                 ui.add_space(space);
             }
             let mut width = self.search_ui(ui) + theme::GAP + self.update_all_ui(ui);
