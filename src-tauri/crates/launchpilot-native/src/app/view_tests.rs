@@ -713,3 +713,41 @@ fn a_cover_has_no_update_button_where_no_update_can_be_started() {
     h.get_by_label("steam a, Update available, Steam");
     assert!(h.query_by_label_contains("Update steam").is_none());
 }
+
+#[test]
+fn a_right_click_offers_only_what_the_game_can_do() {
+    let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sent = calls.clone();
+    let mut h = harness_with(Backend {
+        action: Arc::new(move |l, g, u| {
+            sent.lock().unwrap().push(format!("{l}:{g}:{u}"));
+            Ok(())
+        }),
+        ..two_launchers(Arc::default())
+    });
+    h.set_size(egui::vec2(1100.0, 720.0));
+    for layout in GameLayout::ALL {
+        h.state_mut().prefs.layout = layout.0;
+        h.run();
+        h.get_by_label("steam c, Up to date, Steam").click_secondary();
+        h.run();
+        h.get_by_label("Launch steam c");
+        assert!(h.query_by_label("Ignore this update of steam c").is_none());
+        assert!(h.query_by_label_contains("Update steam c").is_none());
+        assert!(h.state().dialog.is_none());
+        click(&mut h, "Launch steam c");
+        until(&mut h, "the answer", |a| a.busy_actions.is_empty());
+        assert!(h.query_by_label("Launch steam c").is_none(), "it closes");
+        assert_eq!(std::mem::take(&mut *calls.lock().unwrap()), ["steam:c:false"]);
+    }
+    h.get_by_label("steam a, Update available, Steam").click_secondary();
+    h.run();
+    click(&mut h, "Ignore this update of steam a");
+    assert!(h.state().prefs.ignored.contains_key("steam:a"));
+    h.get_by_label("steam a, Update available, Steam, ignored").click_secondary();
+    h.run();
+    assert!(h.query_by_label_contains("Update steam a").is_none());
+    click(&mut h, "Restore steam a: stop ignoring its update");
+    assert!(h.state().prefs.ignored.is_empty());
+    assert!(calls.lock().unwrap().is_empty());
+}

@@ -498,21 +498,7 @@ impl App {
             if item.ignored || item.waits() {
                 // One id for both, so the focus stays when one becomes the other.
                 ui.scope_builder(egui::UiBuilder::new().scope_id(Id::unique("ignore or restore")), |ui| {
-                    let (text, name, tip) = if item.ignored {
-                        let tip = "Count this update again, and include it in notifications and Update all.";
-                        ("Restore", format!("Restore {}: stop ignoring its update", g.name), tip)
-                    } else {
-                        ("Ignore", format!("Ignore this update of {}", g.name), IGNORE_TIP)
-                    };
-                    let b = theme::button(ui, true, egui::Button::new(text)).on_hover_text(tip);
-                    b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, &name));
-                    ids.push(b.id);
-                    if b.clicked() && item.ignored {
-                        app.prefs.ignored.remove(key);
-                        app.save_prefs();
-                    } else if b.clicked() {
-                        app.ignore(g, &item.from.name);
-                    }
+                    ids.push(app.ignore_button(ui, item));
                 });
             }
         });

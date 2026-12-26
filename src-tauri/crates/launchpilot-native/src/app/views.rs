@@ -885,6 +885,7 @@ impl App {
             launcher_icon: self.icons.get(g.launcher, None),
         };
         let mut line = theme::card(ui, &r, &card);
+        self.menu(&r, item);
         if g.status == UpdateStatus::Updating {
             let left = view::bytes_left(g).map_or(String::new(), |b| format!("{} left", format_size(Some(b))));
             let words = view::percent(g).unwrap_or(theme::status_word(g.status).into());

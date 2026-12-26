@@ -574,6 +574,10 @@ impl App {
             button: button.as_ref().map(|b| (b, update_words(g, &item.from.name).0)),
         };
         theme::tile(ui, r, &tile);
+        self.menu(r, item);
+        if let Some(b) = &button {
+            self.menu(b, item);
+        }
         r.clone().on_hover_ui(|ui| self.tip_ui(ui, item));
     }
 
@@ -674,6 +678,7 @@ impl App {
             .unwrap_or("–".into()),
         };
         theme::row(ui, r, columns, &row);
+        self.menu(r, item);
         r.clone().on_hover_ui(|ui| {
             self.tip_ui(ui, item);
             if let Some(m) = self.row_msgs.get(key) {
@@ -744,6 +749,44 @@ impl App {
             g.name
         ));
         self.save_prefs();
+    }
+
+    /// Ignores the waiting update when it is pressed, or takes that back.
+    pub(super) fn ignore_button(&mut self, ui: &mut egui::Ui, item: &Item) -> Id {
+        let g = item.g;
+        let (text, name, tip) = if item.ignored {
+            let tip = "Count this update again, and include it in notifications and Update all.";
+            ("Restore", format!("Restore {}: stop ignoring its update", g.name), tip)
+        } else {
+            ("Ignore", format!("Ignore this update of {}", g.name), views::IGNORE_TIP)
+        };
+        let b = theme::button(ui, true, egui::Button::new(text)).on_hover_text(tip);
+        b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, &name));
+        if b.clicked() && item.ignored {
+            self.prefs.ignored.remove(&item.key());
+            self.save_prefs();
+        } else if b.clicked() {
+            self.ignore(g, &item.from.name);
+        }
+        b.id
+    }
+
+    /// A right click on a game: what its window offers too, only what is possible.
+    pub(super) fn menu(&mut self, r: &egui::Response, item: &Item) {
+        let can_launch = self.lanes.get(item.g.launcher).and_then(Lane::result).is_some_and(|l| l.can_launch);
+        if !(item.can_start() || can_launch || item.ignored || item.waits()) {
+            return;
+        }
+        r.context_menu(|ui| {
+            let look = |_: &egui::Ui, text: &str| egui::Button::new(text.to_string());
+            if item.can_start() {
+                self.update_button(ui, item, look);
+            }
+            self.launch_button(ui, item.g, "Launch", look);
+            if item.ignored || item.waits() {
+                self.ignore_button(ui, item);
+            }
+        });
     }
 
     pub(super) fn row_msg_ui(&self, ui: &mut egui::Ui, key: &str) {
