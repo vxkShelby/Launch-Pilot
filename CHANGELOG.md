@@ -37,6 +37,8 @@ run on the real files of one PC, and the window parts have automated tests.
   Steam row. They are still listed under both launchers.
 - "Install & restart" shows the window again also when LaunchPilot was started with
   Windows. UNVERIFIED with a real installer.
+- The games of a launcher you uninstalled leave the stored last check, so they cause no
+  wrong "Recent changes" lines if it comes back.
 
 ## 0.10.0 - 2026-12-25
 

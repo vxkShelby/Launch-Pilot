@@ -159,6 +159,28 @@ fn whats_new_opens_the_news_page_and_shows_a_cached_post_only_with_its_date() {
 }
 
 #[test]
+fn an_uninstalled_launcher_leaves_the_stored_check() {
+    let base = two_launchers(Arc::default());
+    let (fetch, installed) = (base.fetch.clone(), Arc::new(Mutex::new(true)));
+    let there = installed.clone();
+    let mut h = on_overview(Backend {
+        fetch: Arc::new(move |id| fetch(id).filter(|_| id != "epic" || *there.lock().unwrap())),
+        ..base
+    });
+    let stored = |h: &Ui| {
+        let seen = h.state().prefs.last_seen.clone().unwrap();
+        (seen.ok.contains(&"epic".to_string()), seen.games.contains_key("epic:e"))
+    };
+    assert_eq!(stored(&h), (true, true));
+    *installed.lock().unwrap() = false;
+    refresh_and_wait(&mut h);
+    assert_eq!(stored(&h), (false, false));
+    *installed.lock().unwrap() = true;
+    refresh_and_wait(&mut h);
+    assert!(h.state().prefs.history.is_empty(), "back again: nothing to compare with");
+}
+
+#[test]
 fn everything_up_to_date_is_said_only_when_every_game_was_read_and_is() {
     let games: Games = Arc::new(Mutex::new(vec![("A", UpdateStatus::UpToDate)]));
     let mut h = on_overview(changing(games.clone()));

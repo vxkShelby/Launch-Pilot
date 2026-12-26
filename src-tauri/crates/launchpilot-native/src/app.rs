@@ -1023,8 +1023,9 @@ impl App {
             self.snapshot_from_earlier_session = true;
         }
         let next = self.take_snapshot(now);
-        let hidden = |id: &str| self.prefs.hidden.contains(id);
-        let prev = self.last_snapshot.as_ref().map(|s| without_launchers(s, hidden));
+        // An uninstalled launcher is not a failed check: nothing of it is kept.
+        let gone = |id: &str| self.prefs.hidden.contains(id) || matches!(self.lanes.get(id), Some(Lane::Absent));
+        let prev = self.last_snapshot.as_ref().map(|s| without_launchers(s, gone));
         let stored = keep_failed_lanes(prev.as_ref(), next.clone());
         self.last_snapshot = Some(stored.clone());
         self.prefs.last_seen = Some(stored);
