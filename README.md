@@ -15,9 +15,9 @@ See what needs updating across Steam, Epic, GOG, EA, Ubisoft Connect, Battle.net
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6)
 ![Rust](https://img.shields.io/badge/native-Rust-B7410E)
 
-<img src="docs/screenshot.png" width="700" alt="LaunchPilot dashboard screenshot" />
+<img src="docs/screenshot.png" width="700" alt="Overview of LaunchPilot 0.10.1 with made-up games: one waiting update large at the top, three more under Also waiting, and covers of games that are up to date" />
 
-<sub>Screenshot from v0.9.0, the web-based app. Since v0.10.0 LaunchPilot is a native app and looks different.</sub>
+<sub>LaunchPilot 0.10.1 with made-up games and pictures, drawn by the app's own code without opening a window. In real use, only Steam games have covers.</sub>
 
 </div>
 
@@ -31,15 +31,19 @@ whether an update is pending, LaunchPilot says **Unknown** instead of guessing.
 
 ## What it does
 
-- A native Windows program written in Rust, drawn with Direct3D 12. No browser engine: it does not need WebView2. Without a usable graphics card it is meant to fall back to Windows' own software renderer (UNVERIFIED with a real window).
-- Lists installed games of all launchers together or per launcher (sidebar: **Overview**, **All games** and each launcher), as **Covers** or as a **List**. Covers of Steam games are the ones Steam has already stored on this PC (see below).
+- A native Windows program written in Rust, drawn with Direct3D 12. No browser engine: it does not need WebView2. Without a usable graphics card, or when the window cannot be opened with it, it is meant to use Windows' own software renderer (UNVERIFIED with a real window).
+- Lists installed games of all launchers together or per launcher (sidebar: **Overview**, **All games** and each launcher), as **Covers** or as a **List**. Covers of Steam games are the ones Steam has already stored on this PC (see below). With a Windows contrast theme, All games and the launcher pages always use the list.
+- The Overview starts with one game: a waiting update, else a running one, else the game played last. What Steam calls a tool or an application is never that game (needs a Steam client that has `appcache\appinfo\`).
 - Sorts by status, name, last played, last updated (Steam), play time (Steam) or size. Launchers can be put in another order or hidden; a hidden one is not checked at all.
 - **Recent changes**: what differed between LaunchPilot's own checks (new updates, finished updates, new games), the latest 200.
 - Themes System, Dark and Light, and text sizes from 100 to 200 %.
-- Shows a status per game: **Up to date**, **Update available**, **Updating…**, or **Unknown**.
+- Shows a status per game: **Up to date**, **Update available**, **Updating**, or **Unknown**. A Steam update that is paused or not running now is shown as waiting, with a note (UNVERIFIED with a real paused update).
 - **Update** button (Steam) or **Open** button (other launchers) on games with an update available, and **Update all (N)** for every pending one in sequence. Only Steam receives a per-game request (`steam://validate/<appid>`, Steam's verify-files command); GOG Galaxy opens on the game's page; EA, Ubisoft, Battle.net, PrismLauncher, Wargaming, Riot and Age of the Ring are just opened, and you start the update there. Update all sends the Steam requests and opens every other launcher once (GOG Galaxy included). Epic has no Update button; Riot and Rockstar have no game rows, only an Open button for the launcher (see the table). LaunchPilot never downloads games itself.
+- Under the cover of a waiting Steam game, the strip is its Update button. A right-click on a game offers Update or Open, Launch, Ignore and Restore, as far as they apply to it.
+- While Update all sends its requests, the taskbar button shows how many are done (UNVERIFIED on a real taskbar).
 - **Launch** button on games for Steam (`steam://rungameid`), GOG Galaxy (the exe GOG registers), EA app (the exe in the game's uninstall entry) and Ubisoft Connect (best-match exe in the install folder: the exe named like the folder, else the largest one; Ubisoft games installed through Steam are launched via Steam). Other launchers get no Launch button.
 - Shows whether each launcher's process is running (a green dot in the sidebar). Not available for the Rockstar Games Launcher (never a dot); the process names for GOG Galaxy, Epic and Riot are taken from other projects and were not seen running on the test machine.
+- Shows when a game was last played, for Steam, Battle.net, PrismLauncher instances and Epic (only from the older Epic launcher's files).
 - **What's new** on Steam games: opens the game's Steam news page in your browser, next to the title and date of the newest update post Steam has cached on this PC (often older than a waiting update).
 - Filter box, manual refresh (**Check now**, F5), and auto-refresh (Off / 15 / 30 / 60 minutes, default 30).
 - Steam rows note Workshop items whose installed version differs from the latest one Steam has seen (from `steamapps\workshop\appworkshop_<appid>.acf`; never changes the game's status, and that "differs" state has not been seen on a real install yet).

@@ -88,7 +88,7 @@ Rules for every shot:
 - First-comment / tagline text must match README claims. Do not state numbers of users, downloads or supported games
   unless read from the live release page at the time of posting.
 - **Retake every screenshot after each release that changes UI text**, from the installed release build.
-  `docs/screenshot.png` (landing page + README) and all `docs/ph/*.png` currently show v0.9.0 (header reads
+  All `docs/ph/*.png` currently show v0.9.0 (header reads
   "LaunchPilot v0.9.0") and pre-0.9.2 wording (e.g. the old "nothing about your library ever leaves this machine"
   onboarding line in shot 05, Riot listed with games in shot 03). Retake them after the 0.9.2 release, and re-render
   `03-truth-table.png` from `docs/ph/truth-table.html`. If image dimensions change, update the `width`/`height`
@@ -101,7 +101,7 @@ the one pending update (War Thunder, Steam) was genuinely pending at capture tim
 Caveat: captured from `tauri dev`, not the release build the plan asks for; re-shoot from the shipped build if that matters.
 
 Produced:
-- Shot 1 hero: `docs/ph/01-hero-updates.png` (also copied to `docs/screenshot.png`; landing `<img>` set to 1270x760).
+- Shot 1 hero: `docs/ph/01-hero-updates.png` (`docs/screenshot.png` was a copy of it until 0.10.1; it is now drawn from made-up games by the test `save_public_shot`).
 - Shot 2 unknown: `docs/ph/02-unknown-not-guess.png`. Full window, not a close crop: GOG "Up to date" next to Ubisoft Connect "Unknown" rows. Crop at edit time if wanted.
 - Shot 5 privacy: `docs/ph/05-first-run-privacy.png`. **OUTDATED, do not publish:** it shows the 0.9.0 sentence
   "nothing about your library ever leaves this machine", which is no longer true (GOG product ids, Battle.net

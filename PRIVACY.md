@@ -70,7 +70,8 @@ which game's page it is.
 
 **No web view.** The app is a native program drawn with Direct3D 12. It does not
 use the Microsoft Edge WebView2 Runtime, and its installer is set not to download
-it (UNVERIFIED on a PC without WebView2). Fonts and the app's own icons are built in.
+it (UNVERIFIED on a PC without WebView2). Fonts and the app's own icons are built in;
+Chinese, Japanese and Korean names use the fonts of Windows.
 
 ## What is stored on your PC
 
