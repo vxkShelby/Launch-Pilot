@@ -1249,3 +1249,33 @@ fn a_ubisoft_game_installed_through_steam_is_listed_once_while_steam_lists_it() 
     assert_eq!(ubisoft(&h), 5);
     assert_eq!(new(&h), ["30"]);
 }
+
+#[test]
+fn a_finished_refresh_says_which_checks_failed() {
+    let base = two_launchers(Arc::default());
+    let (fetch, broken) = (base.fetch.clone(), Arc::new(Mutex::new(false)));
+    let fails = broken.clone();
+    let mut h = harness_with(Backend {
+        fetch: Arc::new(move |id| {
+            let mut r = fetch(id)?;
+            r.error = (id == "steam" && *fails.lock().unwrap()).then(|| "config locked".into());
+            Some(r)
+        }),
+        ..base
+    });
+    *broken.lock().unwrap() = true;
+    let answered = "no updates on the launchers that answered. Check failed: Steam.";
+    // By itself, then by F5 with the same failure: Steam's two updates stay listed.
+    refresh_and_wait(&mut h);
+    assert_eq!(last_said(&h), answered.replacen('n', "N", 1));
+    h.key_press(Key::F5);
+    h.run();
+    until(&mut h, "the refresh", |a| !a.refresher.busy());
+    assert_eq!(last_said(&h), format!("Refresh finished. 1 game, {answered}"));
+    assert_eq!(h.state().tray_pending(), 2);
+    *broken.lock().unwrap() = false;
+    h.key_press(Key::F5);
+    h.run();
+    until(&mut h, "the refresh", |a| !a.refresher.busy());
+    assert_eq!(last_said(&h), "Refresh finished. 5 games, 2 updates.");
+}

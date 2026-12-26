@@ -23,6 +23,8 @@ UNVERIFIED: nothing in this section was seen in the running app. It has automate
   place in Update all.
 - EA games installed through Steam are no longer listed under the EA app too. UNVERIFIED with
   a real game: none is installed on the PC this was made on.
+- When a check failed, the message after a refresh says so and no longer just "no updates",
+  while the list still shows updates from the check before.
 
 ## 0.10.1 - 2026-12-26
 

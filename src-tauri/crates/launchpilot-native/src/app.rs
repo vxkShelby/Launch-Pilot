@@ -949,12 +949,19 @@ impl App {
         let changed = self.show_changes(now);
         let (available, updating) = self.pending_counts();
         let games = self.visible_games().count();
-        let label = pending_label(available, updating);
+        let mut label = pending_label(available, updating);
+        if label.is_empty() {
+            label = "no updates".into();
+        }
+        // The list and the tray still show what the failed ones had waiting.
+        let failed = self.failed_names();
+        if !failed.is_empty() {
+            label.push_str(&format!(" on the launchers that answered. Check failed: {}", failed.join(", ")));
+        }
         if self.user_started {
             self.say(format!(
-                "Refresh finished. {}, {}.{}",
+                "Refresh finished. {}, {label}.{}",
                 plural(games, "game"),
-                if label.is_empty() { "no updates" } else { &label },
                 if changed.is_empty() {
                     String::new()
                 } else {
@@ -963,7 +970,7 @@ impl App {
             ));
         } else if !changed.is_empty() || available != self.pending_before {
             self.say(if changed.is_empty() {
-                format!("{}.", if label.is_empty() { "No updates".into() } else { label })
+                format!("{}{}.", label[..1].to_uppercase(), &label[1..])
             } else {
                 format!("Changed: {changed}.")
             });
