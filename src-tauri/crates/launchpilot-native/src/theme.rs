@@ -976,6 +976,8 @@ const BUTTON: f32 = 70.0;
 
 impl Columns {
     pub fn new(left: f32, width: f32) -> Columns {
+        // Wider, the eye loses the row between the name and the rest.
+        let width = width.min(1180.0);
         let build = width >= 820.0;
         let played = width >= 620.0;
         // Only at 175 % text and more in the smallest window.
@@ -1580,5 +1582,12 @@ mod tests {
             }
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_wide_list_keeps_its_columns_together() {
+        let c = Columns::new(0.0, 1700.0);
+        assert!(c.status - c.name.0 < 520.0 && c.button < 1180.0);
+        assert_eq!(Columns::new(0.0, 900.0).button, 900.0 - BUTTON);
     }
 }
