@@ -331,8 +331,9 @@ fn real_library(done: bool) -> Backend {
         game("ea", "Battlefield 2042", Unknown, 96.9, 0, ""),
         game("battlenet", "Overwatch 2", UpToDate, 36.0, 22, "2.14"),
         game("ubisoft", "Anno 1800", UpToDate, 66.1, 15, "17.3"),
+        game("wargaming", "World of Warships", UpdateAvailable, 71.0, 9, "14.1"),
     ];
-    const IDS: [&str; 6] = ["steam", "epic", "gog", "ea", "battlenet", "ubisoft"];
+    const IDS: [&str; 8] = ["steam", "epic", "gog", "ea", "battlenet", "ubisoft", "rockstar", "wargaming"];
     Backend {
         ids: Arc::new(|| IDS.map(String::from).to_vec()),
         fetch: Arc::new(move |id: &str| {
@@ -515,6 +516,8 @@ fn save_shots() {
         save(&name("overview-text-200"), &mut s);
         show(&mut s, View::All, List);
         save(&name("all-games-list-text-200"), &mut s);
+        s.h.set_size(egui::vec2(1920.0, 1080.0));
+        save(&name("all-games-list-text-200-1920"), &mut s);
     }
     let slow = Backend {
         fetch: Arc::new(|_| {

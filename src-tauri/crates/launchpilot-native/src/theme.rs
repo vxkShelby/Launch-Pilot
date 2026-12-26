@@ -1267,8 +1267,26 @@ pub struct NavItem<'a> {
 
 pub fn nav_item(ui: &mut egui::Ui, id: Id, item: &NavItem) -> egui::Response {
     let p = of(ui);
-    let narrow = ui.available_width() < 100.0;
-    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 32.0));
+    let width = ui.available_width();
+    let narrow = width < 100.0;
+    let count = item.count.filter(|_| !narrow);
+    let size = if narrow { 10.0 } else { 12.0 };
+    let (number, number_font) = match count {
+        _ if item.failed => ("!".into(), bold(size)),
+        _ if item.waiting > 0 => (item.waiting.to_string(), bold(size)),
+        Some(n) => (n.to_string(), if item.selected { bold(size) } else { font(size) }),
+        None => (String::new(), font(size)),
+    };
+    let number = |ui: &egui::Ui, color| text(ui, &number, number_font.clone(), color, f32::INFINITY);
+    let number_width = number(ui, NONE).size().x;
+    let badge_size = vec2((number_width + 11.0).max(18.0), if narrow { 14.0 } else { 16.0 });
+    let badge = !item.failed && item.waiting > 0;
+    // A long name takes a second line; it is never cut.
+    let room = width - 37.0 - 8.0 - 6.0 - if badge { badge_size.x } else { number_width };
+    let name = |ui: &egui::Ui, f, color| ui.painter().layout(item.name.into(), f, color, room);
+    // As high as in bold, so that choosing an entry does not move the others.
+    let height = if narrow { 0.0 } else { name(ui, bold(13.0), NONE).size().y + 10.0 };
+    let (_, rect) = ui.allocate_space(vec2(width, height.max(32.0)));
     let r = ui.interact(rect, id, egui::Sense::click());
     let (fill, color) = match (item.selected, plain(ui)) {
         (true, true) => p.chosen,
@@ -1278,7 +1296,7 @@ pub fn nav_item(ui: &mut egui::Ui, id: Id, item: &NavItem) -> egui::Response {
     };
     ui.painter().rect_filled(rect, 6.0, fill);
     if item.selected {
-        let mark = Rect::from_min_size(pos2(rect.left() - 8.0, rect.top() + 7.0), vec2(3.0, 18.0));
+        let mark = Rect::from_min_size(pos2(rect.left() - 8.0, rect.center().y - 9.0), vec2(3.0, 18.0));
         ui.painter().rect_filled(mark, 1.0, accent(ui));
     }
     let y = rect.center().y;
@@ -1293,37 +1311,26 @@ pub fn nav_item(ui: &mut egui::Ui, id: Id, item: &NavItem) -> egui::Response {
         ui.painter()
             .circle(dot, 4.5, p.mark(UpdateStatus::UpToDate), Stroke::new(2.0, behind));
     }
-    let mut right = rect.right() - 8.0;
-    let number = |s: &str, font, c| text(ui, s, font, c, f32::INFINITY);
     // In a narrow sidebar the number stands on the corner of the icon.
-    let (edge, middle, size) = if narrow {
-        (rect.right(), rect.top() + 8.0, 10.0)
+    let (edge, middle) = if narrow {
+        (rect.right(), rect.top() + 8.0)
     } else {
-        (right, y, 12.0)
+        (rect.right() - 8.0, y)
     };
     if item.failed {
-        let g = number("!", bold(size), if fill == p.chosen.0 { color } else { p.error });
-        right = edge - g.size().x - if narrow { 2.0 } else { 0.0 };
-        put(ui, g, right, middle);
-    } else if item.waiting > 0 {
+        let g = number(ui, if fill == p.chosen.0 { color } else { p.error });
+        put(ui, g, edge - number_width - if narrow { 2.0 } else { 0.0 }, middle);
+    } else if badge {
         let (fill, color, line) = p.chips[0];
-        let g = number(&item.waiting.to_string(), bold(size), color);
-        let box_size = vec2((g.size().x + 11.0).max(18.0), if narrow { 14.0 } else { 16.0 });
-        let badge = Rect::from_min_size(pos2(edge - box_size.x, middle - box_size.y / 2.0), box_size);
+        let badge = Rect::from_min_size(pos2(edge - badge_size.x, middle - badge_size.y / 2.0), badge_size);
         ui.painter().rect(badge, 8.0, fill, Stroke::new(1.0, line), StrokeKind::Inside);
-        let x = badge.center().x - g.size().x / 2.0;
-        put(ui, g, x, middle);
-        right = badge.left();
-    } else if let Some(n) = item.count.filter(|_| !narrow) {
-        let f = if item.selected { bold(size) } else { font(size) };
-        let g = number(&n.to_string(), f, color);
-        right -= g.size().x;
-        put(ui, g, right, middle);
+        put(ui, number(ui, color), badge.center().x - number_width / 2.0, middle);
+    } else if count.is_some() {
+        put(ui, number(ui, color), edge - number_width, middle);
     }
     if !narrow {
-        let left = rect.left() + 37.0;
         let f = if item.selected { bold(13.0) } else { font(13.0) };
-        put(ui, text(ui, item.name, f, color, right - left - 6.0), left, y);
+        put(ui, name(ui, f, color), rect.left() + 37.0, y);
     }
     own_focus(ui, &r, 6);
     r

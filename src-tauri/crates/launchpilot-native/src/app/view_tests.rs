@@ -449,3 +449,62 @@ fn without_animations_in_windows_nothing_moves() {
     h.run();
     assert_eq!(h.ctx.global_style().animation_time, 0.0);
 }
+
+/// Every line of text in the last frame.
+fn painted(h: &Ui) -> Vec<(egui::Rect, Arc<egui::Galley>)> {
+    fn walk(s: &egui::Shape, out: &mut Vec<(egui::Rect, Arc<egui::Galley>)>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) => out.push((t.visual_bounding_rect(), t.galley.clone())),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|s| walk(&s.shape, &mut out));
+    out
+}
+
+#[test]
+fn a_long_launcher_name_is_never_cut_in_the_sidebar() {
+    const LONG: [(&str, &str); 2] = [("rockstar", "Rockstar Games Launcher"), ("wargaming", "Wargaming Game Center")];
+    let mut h = harness_with(Backend {
+        ids: Arc::new(|| LONG.map(|l| l.0.to_string()).to_vec()),
+        fetch: Arc::new(|id: &str| {
+            let id = LONG.iter().find(|l| l.0 == id)?.0;
+            // A badge of three digits takes the most room.
+            let games = (0..150).map(|i| Game {
+                launcher: id,
+                id: i.to_string(),
+                name: format!("Game {i}"),
+                status: UpdateStatus::UpdateAvailable,
+                ..Default::default()
+            });
+            Some(ProviderResult {
+                id,
+                name: id,
+                games: games.collect(),
+                running: None,
+                can_launch: true,
+                can_update: true,
+                error: None,
+                notice: None,
+            })
+        }),
+        ..Backend::offline()
+    });
+    h.set_size(egui::vec2(1100.0, 720.0));
+    for (id, name) in LONG {
+        // Chosen, it is bold.
+        for view in [View::All, View::Launcher(id.into())] {
+            h.state_mut().view = view;
+            h.run();
+            let entry = h.get_by_label(&format!("{name}, 150 games, 150 updates")).rect();
+            let texts = painted(&h);
+            let inside = |r: &egui::Rect| entry.contains(r.center());
+            let (at, text) = texts.iter().find(|(r, g)| inside(r) && g.text() == name).unwrap();
+            assert!(!text.elided && entry.contains_rect(*at), "{name}: {at:?} in {entry:?}");
+            let (badge, _) = texts.iter().find(|(r, g)| inside(r) && g.text() == "150").unwrap();
+            assert!(at.right() < badge.left(), "{name}: {at:?} under {badge:?}");
+        }
+    }
+}
