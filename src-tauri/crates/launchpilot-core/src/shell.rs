@@ -1,12 +1,10 @@
-//! Toolkit-free parts of the opt-in desktop-shell features (moved out of the
-//! Tauri crate's shell.rs): the persisted opt-ins in
+//! Toolkit-free parts of the opt-in desktop-shell features: the persisted opt-ins in
 //! `%APPDATA%\LaunchPilot\settings.json`, tray tooltip and toast text, and the
 //! Windows "start with Windows" HKCU Run entry. Everything is OFF by default.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
-/// Name of the HKCU Run value (the Tauri app passes its productName, which is this).
+/// Name of the HKCU Run value; the installer's product name, whose uninstaller removes it.
 pub const APP_NAME: &str = "LaunchPilot";
 
 /// Persisted opt-ins. Autostart is deliberately not stored here: the
@@ -20,24 +18,12 @@ pub struct Settings {
 
 pub const NO_APPDATA: &str = "settings not saved: the APPDATA folder is not set";
 
-fn settings_path() -> Option<PathBuf> {
-    Some(crate::data_dir()?.join("settings.json"))
-}
-
-pub fn load() -> Settings {
-    settings_path().map(|p| load_from(&p)).unwrap_or_default()
-}
-
 /// A missing or corrupt file means defaults (everything off).
 pub fn load_from(path: &std::path::Path) -> Settings {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
-}
-
-pub fn save(s: &Settings) -> Result<(), String> {
-    write_json_atomic(&settings_path().ok_or(NO_APPDATA)?, s)
 }
 
 /// Write-then-rename so a crash mid-write can't leave a truncated file.

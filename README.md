@@ -97,8 +97,7 @@ Bug reports and questions go through [SUPPORT.md](SUPPORT.md) (GitHub Issues + D
   requests or stored data)
 - [SECURITY.md](SECURITY.md): supported versions, how to report a vulnerability privately, what
   is in scope
-- [CONTRIBUTING.md](CONTRIBUTING.md): build setup, tests, the Tauri version-lock rule, adding a
-  launcher
+- [CONTRIBUTING.md](CONTRIBUTING.md): build setup, tests, the installer, adding a launcher
 
 ## Dev
 
@@ -113,12 +112,12 @@ cargo test -p launchpilot-core -p launchpilot-native
 ```
 
 Do not run a `real-app` build on a PC with LaunchPilot installed: it shares its settings and updates it.
-The web-based app of 0.9.x (`src/`, `src-tauri/src/`) is still in the repository but no longer released.
+The web-based app of 0.9.x is no longer in the repository; its last version is the tag `v0.9.7`. What is
+left of Tauri is its installer bundler, an npm package (`package.json`): only packing a release needs Node.
 
-CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`: for the native app
-`cargo fmt --check`, `cargo clippy -D warnings`, the tests and a release build, with and without
-`real-app` where it matters; for the web app `npm ci`, `npm audit --omit=dev --audit-level=high`,
-`npm run build` and its tests; and the version-consistency check, the release script tests and
+CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`: `cargo fmt --check`,
+`cargo clippy -D warnings`, the tests and a release build, with and without `real-app` where it
+matters; the version-consistency check, the release script tests and
 `cargo deny check advisories bans`. Build environment and details: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Self-update signing (CI secrets)
@@ -157,4 +156,4 @@ its configurable auto-refresh timer.
 
 ## License
 
-[MIT](LICENSE). Third-party crates and npm packages keep their own licenses.
+[MIT](LICENSE). Third-party crates keep their own licenses.

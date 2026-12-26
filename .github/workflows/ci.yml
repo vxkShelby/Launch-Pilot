@@ -40,32 +40,12 @@ jobs:
         shell: bash
         run: sed 's/\r$//' .github/scripts/check-version.sh | bash
 
-      - name: Install frontend dependencies
-        run: npm ci
-
-      # Blocks only on high/critical advisories in packages that ship (the
-      # @tauri-apps/* runtime deps). Dev tooling (vite, typescript) is not in
-      # the installer; Dependabot handles its advisories without failing CI.
-      - name: npm audit (runtime dependencies)
-        run: npm audit --omit=dev --audit-level=high
-
-      # Also required by cargo test: generate_context! needs ../dist.
-      - name: Build frontend
-        run: npm run build
-
-      # src/logic.test.mjs imports logic.ts directly; Node 22.18+ strips the
-      # types without a flag (setup-node "22" installs the newest 22.x).
-      - name: Frontend logic tests
-        run: npm test
-
-      - name: Rust tests
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -p launchpilot -p launchpilot-core
+      - name: Rust tests (core)
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -p launchpilot-core
 
       # Checks what release.yml writes into latest.json before it drafts a release.
       - name: Release script tests
         run: node --test .github/scripts/latest-json.test.mjs
-
-      # The web app's own crate is not linted: it is no longer released.
 
   # The app that release.yml ships (launchpilot-native with real-app), and the
   # preview build of the same code.

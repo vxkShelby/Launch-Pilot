@@ -299,9 +299,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_version_shown_is_the_tauri_apps() {
-        let tauri = include_str!("../../../Cargo.toml");
-        let line = tauri.lines().find(|l| l.starts_with("version = ")).unwrap();
+    fn the_version_shown_is_the_packed_one() {
+        let root = include_str!("../../../Cargo.toml");
+        let line = root.lines().find(|l| l.starts_with("version = ")).unwrap();
         assert_eq!(line, format!("version = \"{}\"", env!("CARGO_PKG_VERSION")));
     }
 

@@ -1,5 +1,7 @@
 # LaunchPilot: Product Hunt gallery plan
 
+Written for the web-based app (0.9.x); texts, sizes and steps have to be redone for the native app.
+
 Spec source: Product Hunt's product-page guide (recommended gallery size 1270x760 px; at least 1 image, 3 or more
 recommended; logo 240x240, JPG/PNG/GIF, up to 2 MB). Verify against the live guide before upload.
 
@@ -44,7 +46,7 @@ Rules for every shot:
 
 ## 4. Per-launcher truth table
 
-- State: designed graphic, not a screenshot. Built from the provider code (`src-tauri/src/providers/*.rs`), not from
+- State: designed graphic, not a screenshot. Built from the provider code (`src-tauri/crates/launchpilot-core/src/providers/*.rs`), not from
   README text, in the app palette: Game list / Update status / Launch button / Update button, one row per launcher.
   Source: `docs/ph/truth-table.html`; if a provider changes, update the HTML and re-render.
 - Status wording must stay as in README: Steam, GOG, Wargaming, Prism = update status; Epic, EA, Battle.net = live

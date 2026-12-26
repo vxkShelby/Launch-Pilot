@@ -20,11 +20,11 @@ must match what the code actually does today.
 
 ## Build environment (Windows)
 
-- Node.js 22 (what CI uses) and npm.
 - Rust stable with the `x86_64-pc-windows-msvc` toolchain (`rustup`).
 - Visual Studio 2022 Build Tools with the "Desktop development with C++"
   workload (MSVC linker and Windows SDK).
-- WebView2 runtime (part of Windows 11), only for the web-based app of 0.9.x.
+- Node.js 22 (what CI uses) with npm, only for the release scripts and to pack
+  the installer.
 
 If `cargo` cannot find `link.exe`, or a different `link` (Git Bash ships one)
 comes first on `PATH`, build from the "x64 Native Tools Command Prompt for
@@ -38,10 +38,6 @@ call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliar
 
 ```bash
 cd src-tauri && cargo run -p launchpilot-native   # the app, as a preview (README, "Dev")
-
-# The web-based app of 0.9.x, no longer released:
-npm install
-npm run tauri dev          # with hot reload
 ```
 
 ## Tests
@@ -50,20 +46,13 @@ Run these before opening a pull request; CI (`.github/workflows/ci.yml`) runs
 the same set.
 
 ```bash
-bash .github/scripts/check-version.sh   # versions agree, Tauri npm/crate minors match
-npm run build                           # tsc + vite; also needed by the Rust tests
+bash .github/scripts/check-version.sh   # versions agree
 node --test .github/scripts/latest-json.test.mjs   # release script
-cd src-tauri && cargo test --locked -p launchpilot -p launchpilot-core -p launchpilot-native
+cd src-tauri && cargo test --locked -p launchpilot-core -p launchpilot-native
 cargo test --locked -p launchpilot-native --features real-app   # as released
 cargo clippy --locked -p launchpilot-native --all-targets -- -D warnings   # and with --features real-app
 cargo fmt -p launchpilot-core -p launchpilot-native --check
-cd ..
-npm test                                # frontend logic tests (node --test src/logic.test.mjs)
 ```
-
-The frontend test imports `logic.ts` directly, so it needs a Node version
-that strips TypeScript types on its own (checked with Node 26; with older
-versions add `--experimental-strip-types`).
 
 Installer changes (`src-tauri/windows/hooks.nsh`, `bundle` in
 `tauri.conf.json`) have no automated test. Check by hand with a built
@@ -76,8 +65,7 @@ installer: install, start once, change a background setting so
 - uninstall with it ticked: the folder is gone, nothing else in `%APPDATA%`
   changed.
 
-CI also runs `npm audit --omit=dev --audit-level=high` and
-`cargo deny check advisories bans` (config in `deny.toml`).
+CI also runs `cargo deny check advisories bans` (config in `deny.toml`).
 
 ## Releases
 
@@ -87,37 +75,30 @@ create a GitHub environment `release` with deployment rule "tags `v*`" and a
 required reviewer, move `TAURI_SIGNING_PRIVATE_KEY` and its password into it,
 and uncomment `environment: release` in the workflow.
 
-## Tauri version lock
+## The installer
 
-The `@tauri-apps/*` npm packages and the matching crates must share
-major.minor, or `tauri build` refuses to build the release:
+`tauri bundle` packs the app: `@tauri-apps/cli` from `package.json`, configured by
+`src-tauri/tauri.conf.json`. No Tauri code is in the app. The bundler insists on a
+package named after the exe next to that file, which is why `src-tauri/Cargo.toml`
+is an empty program called `launchpilot`. Installed copies update through this
+installer, so before merging a new CLI version run `package-native.ps1` with the
+old and the new one and compare `target\release\nsis\x64\installer.nsi`: product
+name, identifier, install folder, uninstall key and hooks must not change.
 
-| npm (package-lock.json)       | crate (src-tauri/Cargo.lock) |
-|-------------------------------|------------------------------|
-| `@tauri-apps/api`             | `tauri`                      |
-| `@tauri-apps/plugin-updater`  | `tauri-plugin-updater`       |
-| `@tauri-apps/plugin-process`  | `tauri-plugin-process`       |
-
-Bump both sides in the same commit. `.github/scripts/check-version.sh` fails
-CI when they differ. Dependabot opens separate npm and cargo PRs for Tauri
-(group `tauri` in each); merge them together. `@tauri-apps/cli` is only
-reported when its minor differs from `tauri`, not failed.
-
-The app version lives in five places that must agree: `package.json`,
-`src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `index.html` (the same
-script checks these) and `src-tauri/crates/launchpilot-native/Cargo.toml` (a test
-of that crate does).
+The app version lives in three places that must agree: `src-tauri/tauri.conf.json`,
+`src-tauri/Cargo.toml` and `src-tauri/crates/launchpilot-native/Cargo.toml`.
+`.github/scripts/check-version.sh` checks them.
 
 ## Adding a launcher provider
 
-1. Create `src-tauri/src/providers/<id>.rs` with a struct that implements
-   `LauncherProvider` (`src-tauri/src/providers/mod.rs`). Required:
+1. Create `src-tauri/crates/launchpilot-core/src/providers/<id>.rs` with a struct
+   that implements `LauncherProvider` (`mod.rs` next to it). Required:
    `id`, `display_name`, `detect`, `list_games`, `trigger_update`. Override the
    optional methods (`launch`, `supports_launch`, `supports_update`,
    `process_names`, `is_running`, icons, `install_root`) only where the launcher really
    supports them; the defaults mean "not available".
 2. Add `pub mod <id>;` and register it in `all_providers()` in the same file.
-3. Add the display name for the id in `src/main.ts`.
+3. Add the display name for the id in `src-tauri/crates/launchpilot-native/src/view.rs`.
 4. Treat everything read from the launcher's files and registry as untrusted:
    no panics on malformed data, bounded parsing, ids checked before they go
    into a protocol link (`uri_safe_id`), exes started only from paths the

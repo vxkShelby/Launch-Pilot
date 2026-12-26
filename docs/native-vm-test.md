@@ -78,8 +78,10 @@ Uninstall, from A, twice (snapshot in between):
 ## C. The 0.9.x in-app update
 
 This needs a test key, a public throwaway GitHub repository `<test>` for the files,
-and a 0.9.7 that trusts them. No source change:
+and a 0.9.7 that trusts them. The web app is no longer on `main`, so build it from a
+checkout of the tag `v0.9.7`; no source change:
 
+    npm ci
     npx tauri signer generate -w vm.key
     npx tauri build --config vm.json
 
@@ -89,7 +91,7 @@ and a 0.9.7 that trusts them. No source change:
       "endpoints": ["https://github.com/<test>/releases/latest/download/latest.json"] } } }
 
 Then, on a scratch branch, set the version to 0.9.8 everywhere
-`check-version.sh` looks and in `crates/launchpilot-native/Cargo.toml`, put the test
+`check-version.sh` looks, put the test
 key and endpoint into `updater.rs` (`PUBLIC_KEY`, `ENDPOINT`), and run
 `package-native.ps1 -Config vm.json` with `TAURI_SIGNING_PRIVATE_KEY` set to the
 content of `vm.key`. Publish the installer and `latest.json` as a release of

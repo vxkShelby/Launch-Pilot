@@ -1,7 +1,6 @@
 //! LaunchPilot's backend without any UI toolkit: launcher providers, the
-//! command logic both front ends call, and the pure shell rules (settings
-//! file, tray/toast text, the HKCU Run entry). Used by the Tauri app
-//! (`src-tauri`) and the native app (`crates/launchpilot-native`).
+//! command logic the app calls, and the pure shell rules (settings file,
+//! tray/toast text, the HKCU Run entry). Used by `crates/launchpilot-native`.
 
 pub mod art;
 pub mod commands;

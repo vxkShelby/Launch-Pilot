@@ -46,6 +46,8 @@ files of one PC.
   is left out on the page of one launcher.
 - With a Windows contrast theme, games are always shown as a list, not as empty covers.
 - Settings use the same controls as the rest of the window.
+- The web-based app of 0.9.x is removed from the source code. The installed app
+  and its installer stay the same; the last web version is the tag `v0.9.7`.
 
 ### Fixes
 - A Steam update that is paused or suspended is no longer shown as "Updating". It is

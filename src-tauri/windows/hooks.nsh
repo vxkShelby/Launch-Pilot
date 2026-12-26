@@ -2,7 +2,7 @@
 ; Docs: https://v2.tauri.app/distribute/windows-installer/ ("Installer Hooks")
 ;
 ; The app keeps settings.json and crash.log in %APPDATA%\LaunchPilot
-; (src-tauri/src/lib.rs). Tauri's uninstaller only removes the bundle-id
+; (crates/launchpilot-core/src/lib.rs). Tauri's uninstaller only removes the bundle-id
 ; folders (%APPDATA% and %LOCALAPPDATA%\dev.mmedv.launchpilot), so this hook
 ; removes %APPDATA%\LaunchPilot under exactly the same condition the template
 ; uses for those: the user ticked "Delete the application data" (or passed
