@@ -59,10 +59,10 @@ pub struct Game {
     /// GOG's `INSTALLDATE`, `YYYY-MM-DD HH:MM:SS` in the machine's local time.
     /// The string carries no timezone, so it is not converted to an epoch.
     pub install_date: Option<String>,
-    /// Steam pending update: bytes Steam says it must download
-    /// (`BytesToDownload`). Only set while the status is pending/updating.
+    /// Steam pending update: bytes to download (`BytesToDownload`); while it
+    /// waits, without those already downloaded. Only set while the status is pending/updating.
     pub update_bytes_total: Option<u64>,
-    /// Steam pending update: bytes already downloaded (`BytesDownloaded`).
+    /// Steam running update: bytes already downloaded (`BytesDownloaded`).
     pub update_bytes_done: Option<u64>,
     /// Steam pending update: unix seconds Steam plans to start the update
     /// (`ScheduledAutoUpdate`); `null` when nothing is scheduled (0).

@@ -131,6 +131,10 @@ fn num(state: &std::collections::HashMap<String, vdf::Value>, key: &str) -> Opti
 /// in the future. Values mid-download (StateFlags 1030) were not observed
 /// first-hand.
 ///
+/// A waiting update reports what is left to download (UNVERIFIED for one that
+/// has started: no such manifest was seen). Nothing left is no size: idle
+/// manifests keep equal numbers from the update before.
+///
 /// `running` is asked only for an update that has started.
 ///
 /// `LastPlayed` / `ScheduledAutoUpdate` are 0 when unset, which is reported
@@ -154,7 +158,13 @@ fn game_from_state(state: &std::collections::HashMap<String, vdf::Value>, runnin
     let status = derive_status(flags, buildid, target_buildid, running);
     let pending = matches!(status, UpdateStatus::UpdateAvailable | UpdateStatus::Updating);
     let nonzero = |v: Option<u64>| v.filter(|n| *n != 0);
-    let to_download = if pending { nonzero(num(state, "BytesToDownload")) } else { None };
+    let total = if pending { nonzero(num(state, "BytesToDownload")) } else { None };
+    let done = total.and(num(state, "BytesDownloaded"));
+    // A waiting update shows what is left; only a running one has progress.
+    let (to_download, done) = match status {
+        UpdateStatus::Updating => (total, done),
+        _ => (nonzero(total.map(|t| t.saturating_sub(done.unwrap_or(0)))), None),
+    };
 
     Some(Game {
         launcher: "steam",
@@ -166,11 +176,7 @@ fn game_from_state(state: &std::collections::HashMap<String, vdf::Value>, runnin
         last_updated: num(state, "LastUpdated"),
         last_played: nonzero(num(state, "LastPlayed")),
         update_bytes_total: to_download,
-        update_bytes_done: if to_download.is_some() {
-            num(state, "BytesDownloaded")
-        } else {
-            None
-        },
+        update_bytes_done: done,
         update_scheduled: if pending {
             nonzero(num(state, "ScheduledAutoUpdate"))
         } else {
@@ -510,7 +516,7 @@ mod tests {
         let g = game_from_manifest(&manifest(6, 26598758, 26748068, 4869745696, 0, 1795929385, 1793305048)).unwrap();
         assert_eq!(g.status, UpdateStatus::UpdateAvailable);
         assert_eq!(g.update_bytes_total, Some(4869745696));
-        assert_eq!(g.update_bytes_done, Some(0));
+        assert_eq!(g.update_bytes_done, None);
         assert_eq!(g.update_scheduled, Some(1795929385));
         assert_eq!(g.last_played, Some(1793305048));
         assert_eq!(g.last_updated, Some(1794469273));
@@ -760,11 +766,12 @@ mod tests {
     }
 
     #[test]
-    fn a_suspended_update_keeps_its_numbers_and_says_why_it_waits() {
+    fn a_suspended_update_shows_what_is_left_and_says_why_it_waits() {
         let text = manifest(1030, 100, 101, 5000, 1200, 0, 0);
         let root = vdf::parse(&text).unwrap();
         let g = game_from_state(root["AppState"].as_block().unwrap(), |_| Some(false)).unwrap();
-        assert_eq!((g.status, g.update_bytes_total), (UpdateStatus::UpdateAvailable, Some(5000)));
+        assert_eq!((g.status, g.update_bytes_total), (UpdateStatus::UpdateAvailable, Some(3800)));
+        assert_eq!(g.update_bytes_done, None);
         assert!(g.status_reason.unwrap().contains("not running now"));
     }
 

@@ -30,7 +30,7 @@ run on the real files of one PC, and the window parts have automated tests.
 
 ### Fixes
 - A Steam update that is paused or suspended is no longer shown as "Updating…". It is
-  listed as waiting, with a note. **Privacy:** when an update has started, LaunchPilot
+  listed as waiting, with a note and the size that is left to download. **Privacy:** when an update has started, LaunchPilot
   reads Steam's local `logs\content_log.txt` (and `content_log.previous.txt`) to see whether Steam is working on it.
   UNVERIFIED with a paused update in a real game manifest.
 - Ubisoft games installed through Steam say that their update status is on their
