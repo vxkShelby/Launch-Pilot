@@ -13,7 +13,9 @@ use crate::contrast;
 use eframe::egui::epaint::text::{FallbackRequest, FontInsert, FontProvider, FontTweak, VariationCoords};
 use eframe::egui::epaint::{Mesh, RectShape};
 use eframe::egui::text::{FontData, FontDefinitions, LayoutJob, TextWrapping};
-use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, FontFamily, FontId, Id, Rect, Shape, Stroke, StrokeKind, TextStyle, Vec2};
+use eframe::egui::{
+    self, emath::easing, pos2, vec2, Color32, CornerRadius, FontFamily, FontId, Id, Rect, Shape, Stroke, StrokeKind, TextStyle, Vec2,
+};
 use launchpilot_core::logic::status_label;
 use launchpilot_core::providers::UpdateStatus;
 use std::path::PathBuf;
@@ -318,6 +320,10 @@ const CARD_TEXT: f32 = 68.0;
 pub const ROW: f32 = 28.0;
 pub const LAUNCHER_ICON: f32 = 20.0;
 const RADIUS: u8 = 7;
+/// Over a button that is held down.
+const PRESSED: Color32 = Color32::from_black_alpha(31);
+/// The height of a wide picture that stays when it is cut off.
+const BANNER_FOCUS: f32 = 0.22;
 
 /// Left and right of the content.
 pub fn margin(ui: &egui::Ui) -> i8 {
@@ -402,6 +408,129 @@ pub fn note(ui: &egui::Ui) -> egui::Frame {
         .stroke(Stroke::new(1.0, p.line))
         .corner_radius(8)
         .inner_margin(egui::Margin::symmetric(10, 6))
+}
+
+// ----------------------------------------------------------------- motion
+/// False with the animations of Windows off and in a contrast theme.
+pub fn moving(ctx: &egui::Context) -> bool {
+    contrast::of(ctx).is_none() && ctx.global_style().animation_time > 0.0
+}
+
+/// A value on its way to `to`. It starts from where it is, also when it turns
+/// round half way; egui's own `animate_bool` jumps there with an easing. The first
+/// time it is asked for it is there already. Asks for frames only on the way.
+fn glide(ctx: &egui::Context, id: Id, to: f32, seconds: f32, ease: fn(f32) -> f32) -> f32 {
+    let now = ctx.input(|i| i.time);
+    let known: Option<(f32, f32, f64, f32)> = ctx.data(|d| d.get_temp(id));
+    let (from, goal, start, length) = known.unwrap_or((to, to, now, 0.0));
+    let part = if length > 0.0 { (now - start) as f32 / length } else { 1.0 };
+    let mut value = if part < 1.0 { from + (goal - from) * ease(part) } else { goal };
+    let mut on_the_way = part < 1.0;
+    if known.is_none() || goal != to {
+        on_the_way = known.is_some() && seconds > 0.0 && moving(ctx);
+        if !on_the_way {
+            value = to;
+        }
+        ctx.data_mut(|d| d.insert_temp(id, (value, to, now, if on_the_way { seconds } else { 0.0 })));
+    }
+    if on_the_way {
+        ctx.request_repaint();
+    }
+    value
+}
+
+fn on(yes: bool) -> f32 {
+    f32::from(u8::from(yes))
+}
+
+/// What is known about a request to update a game; nothing about its download.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Phase {
+    Idle,
+    /// On its way; the dot that is lit.
+    Asking(usize),
+    Asked,
+    Failed,
+}
+
+/// How long a new phase takes to settle; every part of it is a part of this.
+const SETTLE: f32 = 0.2;
+
+/// 0 to 1 after a request went into this phase.
+pub fn settled(ctx: &egui::Context, id: Id, phase: Phase) -> f32 {
+    let all = [matches!(phase, Phase::Asking(_)), phase == Phase::Asked, phase == Phase::Failed];
+    let ages = all.map(|now| (now, on(now) * SETTLE));
+    let mut age = 1.0;
+    for (i, (now, seconds)) in ages.into_iter().enumerate() {
+        let t = glide(ctx, id.with(i), on(now), seconds, easing::linear);
+        if now {
+            age = t;
+        }
+    }
+    age
+}
+
+/// How much of new words is there: all of them after 140 ms.
+fn fresh(age: f32) -> f32 {
+    (age * SETTLE / 0.14).min(1.0)
+}
+
+/// The answer to a request comes in from 3 points below its place.
+pub fn arriving(ui: &mut egui::Ui, age: f32, add: impl FnOnce(&mut egui::Ui)) {
+    let below = egui::emath::TSTransform::from_translation(vec2(0.0, 3.0 * (1.0 - fresh(age))));
+    ui.with_visual_transform(below, |ui| {
+        ui.multiply_opacity(fresh(age));
+        add(ui);
+    });
+}
+
+/// The window of a game: how far it is on its way from the cover (0) to its place
+/// (1), and how much of its content is there. `to` is where it should be.
+pub fn opening(ctx: &egui::Context, id: Id, to: f32) -> (f32, f32) {
+    let open = to > 0.0;
+    let place = if open {
+        glide(ctx, id.with("place"), to, 0.2, easing::cubic_out)
+    } else {
+        glide(ctx, id.with("place"), to, 0.17, easing::cubic_in_out)
+    };
+    // From 115 to 260 ms; it goes at once.
+    let late = |t: f32| ((t - 0.44) / 0.56).max(0.0);
+    (place, glide(ctx, id.with("shown"), to, 0.26 * on(open), late))
+}
+
+/// The page behind that window.
+pub fn backdrop(place: f32) -> Color32 {
+    Color32::from_black_alpha((100.0 * place).round() as u8)
+}
+
+/// The empty window with its picture, between a cover and the open window.
+pub struct Flight {
+    pub frame: egui::Frame,
+    /// The whole tile; None: it is not to be seen, so the window only fades.
+    pub cover: Option<Rect>,
+    pub window: Rect,
+    pub banner: Rect,
+    pub picture: Option<egui::TextureHandle>,
+    pub name: String,
+}
+
+impl Flight {
+    pub fn paint(&self, painter: &egui::Painter, at: egui::layers::ShapeIdx, place: f32) {
+        // Near the cover it fades: that one lies under it.
+        let mut painter = painter.clone();
+        painter.set_opacity(if self.cover.is_some() { place / 0.25 } else { place });
+        let rect = self.cover.map_or(self.window, |c| c.lerp_towards(&self.window, place));
+        let mut out = vec![self.frame.paint(rect - self.frame.total_margin())];
+        let from = self.cover.map_or(self.banner, above_strip);
+        let rect = from.lerp_towards(&self.banner, place);
+        let radius = CornerRadius::same(RADIUS);
+        match &self.picture {
+            Some(t) => out.push(picture(rect, radius, t, vec2(0.5, 0.5 + (BANNER_FOCUS - 0.5) * place), 1.0)),
+            None if self.cover.is_some() => out.push(name_slope(rect, radius, &self.name)),
+            None => {}
+        }
+        painter.set(at, Shape::Vec(out));
+    }
 }
 
 // ----------------------------------------------------------- small helpers
@@ -562,11 +691,18 @@ fn fade(rect: Rect, [left_top, right_top, left_bottom, right_bottom]: [Color32; 
     Shape::mesh(mesh)
 }
 
-/// A picture filling `rect`; `focus` says which part stays when some is cut off.
-fn picture(rect: Rect, radius: CornerRadius, texture: &egui::TextureHandle, focus: Vec2) -> Shape {
+/// The colours of a game without a picture.
+fn name_slope(rect: Rect, radius: CornerRadius, name: &str) -> Shape {
+    let h = hue(name);
+    slope(rect, radius, hsl(h, 0.34, 0.25), hsl(h + 28.0, 0.30, 0.11))
+}
+
+/// A picture filling `rect`, or `zoom` times larger and cut off there; `focus`
+/// says which part stays when some is cut off.
+fn picture(rect: Rect, radius: CornerRadius, texture: &egui::TextureHandle, focus: Vec2, zoom: f32) -> Shape {
     let size = texture.resolution_vec2();
     let shown = (rect.size() / size).max_elem();
-    let part = rect.size() / (size * shown);
+    let part = rect.size() / (size * shown * zoom);
     let uv = Rect::from_min_size(((Vec2::splat(1.0) - part) * focus).to_pos2(), part);
     RectShape::filled(rect, radius, Color32::WHITE)
         .with_texture(texture.id(), uv)
@@ -615,13 +751,42 @@ fn glyph(ui: &egui::Ui, g: Glyph, center: egui::Pos2, color: Color32) {
     }
 }
 
+fn sign_line(ui: &egui::Ui, left: f32, y: f32, color: Color32, points: Vec<(f32, f32)>) {
+    let points = points.into_iter().map(|(x, dy)| pos2(left + x, y - 5.5 + dy)).collect();
+    ui.painter().add(Shape::line(points, Stroke::new(1.6, color)));
+}
+
+/// The sign of a request, in the place of the sign of a status.
+fn phase_sign(ui: &egui::Ui, phase: Phase, age: f32, left: f32, y: f32, color: Color32) {
+    let line = |points| sign_line(ui, left, y, color, points);
+    match phase {
+        Phase::Idle => {}
+        Phase::Asking(lit) => {
+            for i in 0..3 {
+                let color = if i == lit { color } else { color.gamma_multiply(0.35) };
+                ui.painter().circle_filled(pos2(left + 1.0 + 4.5 * i as f32, y), 1.5, color);
+            }
+        }
+        Phase::Asked => {
+            // The tick of `UpToDate`, drawn in 160 ms: its short part, then the long one.
+            let part = (age * SETTLE / 0.16).min(1.0) * 3.0;
+            let (a, b, c) = (pos2(1.5, 6.0), pos2(4.3, 8.8), pos2(9.5, 2.8));
+            let mut points = vec![a, a.lerp(b, part.min(1.0))];
+            if part > 1.0 {
+                points.push(b.lerp(c, (part - 1.0) / 2.0));
+            }
+            line(points.into_iter().map(|p| (p.x, p.y)).collect());
+        }
+        Phase::Failed => {
+            line(vec![(5.5, 1.0), (5.5, 6.8)]);
+            line(vec![(5.5, 9.0), (5.5, 10.3)]);
+        }
+    }
+}
+
 /// The sign of a status, 11 by 11, so that it does not depend on colour alone.
 fn sign(ui: &egui::Ui, s: UpdateStatus, left: f32, y: f32, color: Color32) {
-    let at = |(x, dy): (f32, f32)| pos2(left + x, y - 5.5 + dy);
-    let line = |points: Vec<(f32, f32)>| {
-        let points = points.into_iter().map(at).collect();
-        ui.painter().add(Shape::line(points, Stroke::new(1.6, color)));
-    };
+    let line = |points| sign_line(ui, left, y, color, points);
     let arc = |x: f32, y: f32, r: f32, from: f32, to: f32| {
         let turn = |i: usize| (from + (to - from) * i as f32 / 12.0).to_radians();
         (0..=12).map(|i| (x + r * turn(i).cos(), y + r * turn(i).sin())).collect()
@@ -677,17 +842,17 @@ enum Format {
 }
 
 /// The picture; without one, the name on colours made from it.
-fn art(ui: &egui::Ui, rect: Rect, radius: CornerRadius, a: &Art, format: Format) {
+fn art(ui: &egui::Ui, rect: Rect, radius: CornerRadius, a: &Art, format: Format, zoom: f32) {
     let clip = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     if let Some(t) = a.texture {
-        clip.add(picture(rect, radius, t, vec2(0.5, 0.5)));
+        clip.add(picture(rect, radius, t, vec2(0.5, 0.5), zoom));
         return;
     }
     let p = of(ui);
     let h = hue(a.name);
     let plain = plain(ui);
     if !plain {
-        clip.add(slope(rect, radius, hsl(h, 0.34, 0.25), hsl(h + 28.0, 0.30, 0.11)));
+        clip.add(name_slope(rect, radius, a.name));
     }
     let faint = hsl(h, 0.40, 0.70);
     let first = |size: f32, x: f32, y: f32, part: f32| {
@@ -781,11 +946,19 @@ pub struct Tile<'a> {
     pub progress: Option<f32>,
     /// The strip is the Update button.
     pub button: Option<&'a egui::Response>,
+    /// What became of its last request, and `settled` of that.
+    pub request: (Phase, f32),
+    /// The light a raised cover throws below it.
+    pub glow: Color32,
 }
 
 /// The strip under a cover.
 pub fn tile_strip(rect: Rect) -> Rect {
     Rect::from_min_max(pos2(rect.left(), rect.bottom() - STRIP), rect.max)
+}
+
+fn above_strip(tile: Rect) -> Rect {
+    Rect::from_min_max(tile.min, pos2(tile.right(), tile_strip(tile).top()))
 }
 
 pub fn tile_height(ui: &egui::Ui, width: f32) -> f32 {
@@ -796,13 +969,48 @@ pub fn tile_height(ui: &egui::Ui, width: f32) -> f32 {
 /// A cover with its status under it.
 pub fn tile(ui: &egui::Ui, r: &egui::Response, t: &Tile) {
     let p = of(ui);
+    // Only what is painted moves: the place that feels the pointer stays.
+    let (ctx, moves) = (ui.ctx(), moving(ui.ctx()));
+    let held = moves && r.is_pointer_button_down_on();
+    let raised = moves && r.hovered() && !held;
+    let seconds = match (raised, held) {
+        (true, _) => 0.12,
+        (_, true) => 0.06,
+        _ => 0.2,
+    };
+    let lift = glide(ctx, r.id.with("lift"), on(raised), seconds, easing::cubic_out);
+    let dark = glide(ctx, r.id.with("held"), on(held), 0.06, easing::linear);
+    let scale = ctx.pixels_per_point();
+    // Whole pixels, or the text would shimmer.
+    let up = (2.0 * lift * scale).round() / scale;
+    let moved = |r: &egui::Response| {
+        let mut r = r.clone();
+        r.rect = r.rect.translate(vec2(0.0, -up));
+        r
+    };
+    let r = &moved(r);
     let rect = r.rect;
+    if lift > 0.0 {
+        let shadow = egui::Shadow {
+            offset: [0, 14],
+            blur: 20,
+            spread: 0,
+            color: t.glow.gamma_multiply(lift),
+        };
+        ui.painter().add(shadow.as_shape(rect.shrink(12.0), RADIUS));
+    }
     let strip = tile_strip(rect);
-    let cover = Rect::from_min_max(rect.min, pos2(rect.right(), strip.top()));
+    let cover = above_strip(rect);
     let status = t.mark.status();
+    let (phase, age) = t.request;
     let full = t.mark == Mark::Status(UpdateStatus::UpdateAvailable) && !plain(ui);
-    let pressed = t.button.filter(|b| b.enabled() && (b.hovered() || b.has_focus()));
-    let (fill, color) = if pressed.is_some() && !plain(ui) {
+    let idle = phase == Phase::Idle;
+    let pressed = t.button.filter(|b| idle && b.enabled() && (b.hovered() || b.has_focus()));
+    let (fill, color) = if phase == Phase::Asked {
+        (p.raised, p.text)
+    } else if phase == Phase::Failed {
+        (p.surface, p.error)
+    } else if pressed.is_some() && !plain(ui) {
         (accent(ui), p.ink)
     } else if full {
         (p.chips[0].0, p.chips[0].1)
@@ -826,7 +1034,7 @@ pub fn tile(ui: &egui::Ui, r: &egui::Response, t: &Tile) {
         },
     );
     ui.painter().rect_filled(strip, bottom, fill);
-    art(ui, cover, top, &t.art, Format::Upright);
+    art(ui, cover, top, &t.art, Format::Upright, 1.0 + 0.04 * lift);
     if t.art.texture.is_none() && plain(ui) {
         ui.painter().hline(rect.x_range(), strip.top(), Stroke::new(1.0, p.line));
     }
@@ -840,7 +1048,19 @@ pub fn tile(ui: &egui::Ui, r: &egui::Response, t: &Tile) {
         Mark::Quiet(_) => p.weak,
     };
     let y = strip.center().y;
-    sign(ui, status, strip.left() + 7.0, y, sign_color);
+    let down = !plain(ui) && t.button.is_some_and(|b| b.is_pointer_button_down_on());
+    // The words of the button: a point lower while it is pressed, one shake when it failed.
+    let words_y = y + on(down);
+    let aside = if phase == Phase::Failed {
+        -3.0 * (age * std::f32::consts::TAU).sin()
+    } else {
+        0.0
+    };
+    if idle {
+        sign(ui, status, strip.left() + 7.0, words_y, sign_color);
+    } else {
+        phase_sign(ui, phase, age, strip.left() + 7.0 + aside, words_y, color);
+    }
     let f = if t.mark.pending() { bold(11.5) } else { font(11.5) };
     let end = text(ui, t.end, f.clone(), color, strip.width());
     let left = strip.left() + 23.0;
@@ -851,17 +1071,29 @@ pub fn tile(ui: &egui::Ui, r: &egui::Response, t: &Tile) {
         icon(ui, place, texture, t.art.launcher);
         right = place.left() + 2.0;
     }
-    let words = if pressed.is_some() { "Update" } else { t.text };
+    let words = match phase {
+        Phase::Asking(_) => "Asking",
+        Phase::Asked => "Asked",
+        Phase::Failed => "Failed",
+        Phase::Idle if pressed.is_some() => "Update",
+        Phase::Idle => t.text,
+    };
     let words = text(
         ui,
         words,
         f,
-        color,
+        color.gamma_multiply(fresh(age)),
         right - left - if right < strip.right() - 7.0 { 4.0 } else { 0.0 },
     );
-    put(ui, words, left, y);
+    put(ui, words, left + aside, words_y);
     put(ui, end, right, y);
     let radius = CornerRadius::same(RADIUS);
+    if down {
+        ui.painter().rect_filled(strip, bottom, PRESSED);
+    }
+    if dark > 0.0 {
+        ui.painter().rect_filled(rect, radius, Color32::BLACK.gamma_multiply(0.1 * dark));
+    }
     if t.mark.pending() {
         let line = Stroke::new(2.0, p.mark_line(status));
         ui.painter().rect_stroke(rect, radius, line, StrokeKind::Outside);
@@ -870,7 +1102,7 @@ pub fn tile(ui: &egui::Ui, r: &egui::Response, t: &Tile) {
     }
     touched(ui, r, RADIUS);
     if let Some(b) = t.button {
-        own_focus(ui, b, RADIUS);
+        own_focus(ui, &moved(b), RADIUS);
     }
 }
 
@@ -927,7 +1159,7 @@ pub fn card(ui: &egui::Ui, r: &egui::Response, c: &Card) -> Rect {
         se: 0,
     };
     let above = Rect::from_min_max(rect.min, pos2(rect.right(), under));
-    art(ui, above, top, &c.art, Format::Wide);
+    art(ui, above, top, &c.art, Format::Wide, 1.0);
     badge(ui, rect.min + Vec2::splat(5.0), c.launcher_icon, c.art.launcher);
     let name = text(ui, c.art.name, bold(13.0), p.text, rect.width() - 20.0);
     put(ui, name, rect.left() + 10.0, under + 16.0);
@@ -1097,7 +1329,7 @@ pub fn row(ui: &egui::Ui, r: &egui::Response, c: &Columns, row: &Row) -> Rect {
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, line);
     let thumb = Rect::from_min_size(pos2(rect.left(), y - THUMB.y / 2.0), THUMB);
     if c.thumb && (row.art.texture.is_some() || !plain(ui)) {
-        art(ui, thumb, CornerRadius::same(3), &row.art, Format::Thumb);
+        art(ui, thumb, CornerRadius::same(3), &row.art, Format::Thumb, 1.0);
     }
     let name_font = if row.mark.pending() {
         bold(12.5)
@@ -1305,6 +1537,41 @@ pub fn busy_button(ui: &mut egui::Ui, busy: bool, b: egui::Button<'_>) -> egui::
     r
 }
 
+/// The Update button of a game's window: `words` for a request not sent, on its
+/// way and handed over. As wide as the longest, so its neighbours stay.
+pub fn request_button(ui: &mut egui::Ui, busy: bool, (phase, age): (Phase, f32), words: [&str; 3]) -> egui::Response {
+    /// Between the words and a sign.
+    const APART: f32 = 5.0;
+    let p = of(ui);
+    let width = |s: &str| text(ui, s, bold(13.0), p.text, f32::INFINITY).size().x;
+    let widest = words.map(width).into_iter().fold(0.0, f32::max);
+    let shown = words[match phase {
+        Phase::Asking(_) => 1,
+        Phase::Asked => 2,
+        _ => 0,
+    }];
+    let half = width(shown) / 2.0;
+    let color = p.text.gamma_multiply(fresh(age));
+    let b = match phase {
+        Phase::Asked => egui::Button::new(egui::RichText::new(shown).color(color)),
+        _ => primary(ui, shown),
+    };
+    let r = busy_button(ui, busy, b.min_size(vec2(widest + 2.0 * (11.0 + APART) + 16.0, 0.0)));
+    let (x, y) = (r.rect.center().x, r.rect.center().y);
+    match phase {
+        Phase::Asking(_) => {
+            let color = if plain(ui) { p.text } else { p.ink };
+            phase_sign(ui, phase, age, x + half + APART, y, color);
+        }
+        Phase::Asked => phase_sign(ui, phase, age, x - half - APART - 11.0, y, p.text),
+        _ => {}
+    }
+    if r.is_pointer_button_down_on() && !plain(ui) {
+        ui.painter().rect_filled(r.rect, 6.0, PRESSED);
+    }
+    r
+}
+
 /// The text field of the search.
 pub fn search(ui: &mut egui::Ui, query: &mut String, hint: &str, width: f32) -> egui::Response {
     let hint = egui::RichText::new(hint).color(of(ui).weak);
@@ -1457,11 +1724,11 @@ pub fn hero(ui: &egui::Ui, rect: Rect, texture: Option<&egui::TextureHandle>, na
     }
     let mut out = Vec::new();
     match texture {
-        Some(t) => out.push(picture(rect, CornerRadius::ZERO, t, vec2(0.5, 0.22))),
+        Some(t) => out.push(picture(rect, CornerRadius::ZERO, t, vec2(0.5, BANNER_FOCUS), 1.0)),
         None if name.is_empty() => out.push(slope(rect, CornerRadius::ZERO, DARK.raised, DARK.canvas)),
         None => {
             let h = hue(name);
-            out.push(slope(rect, CornerRadius::ZERO, hsl(h, 0.34, 0.25), hsl(h + 28.0, 0.30, 0.11)));
+            out.push(name_slope(rect, CornerRadius::ZERO, name));
             let first: String = name.chars().next().map_or(String::new(), |c| c.to_uppercase().collect());
             let color = hsl(h, 0.40, 0.70).gamma_multiply(0.13);
             let g = text(ui, &first, bold(260.0), color, f32::INFINITY);
@@ -1498,17 +1765,18 @@ pub fn logo(ui: &mut egui::Ui, texture: &egui::TextureHandle) -> egui::Response 
     r
 }
 
-/// Wide picture at the top of a game's own window.
-pub fn banner(ui: &mut egui::Ui, a: &Art) {
+/// Wide picture at the top of a game's own window. Returns its place.
+pub fn banner(ui: &mut egui::Ui, a: &Art) -> Rect {
     if plain(ui) {
-        return;
+        return Rect::NOTHING;
     }
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 140.0), egui::Sense::hover());
     let radius = CornerRadius::same(RADIUS);
     match a.texture {
-        Some(t) => drop(ui.painter().add(picture(rect, radius, t, vec2(0.5, 0.22)))),
-        None => art(ui, rect, radius, a, Format::Wide),
+        Some(t) => drop(ui.painter().add(picture(rect, radius, t, vec2(0.5, BANNER_FOCUS), 1.0))),
+        None => art(ui, rect, radius, a, Format::Wide, 1.0),
     }
+    rect
 }
 
 pub fn status_word(s: UpdateStatus) -> &'static str {
@@ -1665,6 +1933,31 @@ mod tests {
         assert!(c.status - c.name.0 < 520.0 && c.button < 1180.0);
         assert_eq!(Columns::new(0.0, 900.0, true).button, 900.0 - BUTTON);
         assert_eq!(Columns::new(5.0, 900.0, false).name.0, 5.0, "no gap where a picture would be");
+    }
+
+    #[test]
+    fn a_value_that_turns_round_goes_on_from_where_it_is() {
+        let ctx = egui::Context::default();
+        apply(&ctx, None, true);
+        let at = |time: f64, to: f32| {
+            let mut value = 0.0;
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| value = glide(ui.ctx(), Id::unique("x"), to, 0.2, easing::cubic_out));
+            out.textures_delta.clear();
+            value
+        };
+        assert_eq!(at(1.0, 0.0), 0.0, "nothing moves the first time");
+        assert_eq!(at(2.0, 1.0), 0.0);
+        let half = at(2.1, 1.0);
+        assert!((half - 0.875).abs() < 0.01, "{half}");
+        assert_eq!(at(2.1, 0.0), half);
+        assert!((0.05..half).contains(&at(2.15, 0.0)));
+        assert_eq!(at(2.31, 0.0), 0.0);
+        apply(&ctx, None, false);
+        assert_eq!(at(3.0, 1.0), 1.0, "at once");
     }
 
     #[test]

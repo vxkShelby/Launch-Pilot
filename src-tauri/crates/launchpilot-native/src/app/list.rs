@@ -4,7 +4,7 @@
 use super::*;
 use covers::Use;
 use std::rc::Rc;
-use theme::{Art, Mark};
+use theme::{Art, Mark, Phase};
 
 /// Tab order for the list keys (J/K and the arrows).
 #[derive(Default)]
@@ -189,6 +189,16 @@ pub(super) fn update_words(g: &Game, launcher: &str) -> (&'static str, String, S
             format!("Open {launcher} to update it there"),
         )
     }
+}
+
+/// The same button while it asks, and after.
+fn asking_words(g: &Game, launcher: &str) -> [String; 2] {
+    let words = if view::update_is_request(g.launcher) {
+        ["Asking", "Asked"]
+    } else {
+        ["Opening", "Opened"]
+    };
+    words.map(|w| format!("{w} {launcher}"))
 }
 
 /// Pressed, but not as the rest of a double click: that sends one request, also
@@ -389,7 +399,7 @@ impl App {
 
     /// Opens a launcher when it is pressed.
     fn open_button(&mut self, ui: &mut egui::Ui, launcher: &'static str, name: &str) {
-        let idle = !self.busy_actions.contains(&format!("{launcher}:"));
+        let idle = !self.busy_actions.contains_key(&format!("{launcher}:"));
         let b = theme::button(ui, idle, egui::Button::new("Open"));
         b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, idle, format!("Open {name}")));
         self.stops.at.insert(b.id, None);
@@ -528,6 +538,9 @@ impl App {
             let at = egui::vec2((i % columns) as f32 * (width + gap.x), (i / columns) as f32 * (height + gap.y));
             let rect = egui::Rect::from_min_size(min + at, egui::vec2(width, height));
             let r = self.stop(ui, item, rect);
+            if r.clicked() {
+                self.cover = Some(r.id);
+            }
             // A button that has the focus stays, also when it is scrolled away.
             if in_view(ui, rect) || focused.is_some_and(|f| self.row_buttons.get(&f) == Some(&item.key())) {
                 self.tile_ui(ui, item, &r);
@@ -571,6 +584,15 @@ impl App {
             _ => {}
         }
         let button = update.then(|| self.strip_button(ui, item, r.rect));
+        let request = if update {
+            self.phase(ui, &item.key(), ui.is_rect_visible(r.rect))
+        } else {
+            (Phase::Idle, 1.0)
+        };
+        let glow = match &cover {
+            Some(_) => self.covers.accent(g.launcher, &g.id, Use::Tile).unwrap_or(egui::Color32::BLACK),
+            None => theme::accent_of_name(&g.name),
+        };
         let tile = theme::Tile {
             art: Art {
                 texture: cover.as_ref(),
@@ -584,6 +606,8 @@ impl App {
             end: &end,
             progress: view::part_done(g).filter(|_| matches!(item.mark(), Mark::Status(_))),
             button: button.as_ref(),
+            request,
+            glow,
         };
         theme::tile(ui, r, &tile);
         self.menu(r, item);
@@ -593,10 +617,34 @@ impl App {
         r.clone().on_hover_ui(|ui| self.tip_ui(ui, item));
     }
 
+    /// What became of the last request to update this game, and how far it is
+    /// settled. `seen`: it is on screen, so it may ask for the next step's frame.
+    pub(super) fn phase(&self, ui: &egui::Ui, key: &str, seen: bool) -> (Phase, f32) {
+        let asked = self.busy_actions.get(key).filter(|(ask, _)| *ask == Ask::Update);
+        let waited = asked.map(|(_, at)| at.elapsed());
+        let shown = waited.and_then(|w| w.checked_sub(ASKING_AFTER)).map(|w| w.as_millis() as u64);
+        let moving = theme::moving(ui.ctx());
+        let phase = match (shown, self.row_msgs.get(key).filter(|m| m.update)) {
+            (Some(ms), _) if moving => Phase::Asking((ms / DOT_MS % 3) as usize),
+            (Some(_), _) => Phase::Asking(0),
+            (_, Some(m)) if m.is_error => Phase::Failed,
+            (_, Some(_)) => Phase::Asked,
+            _ => Phase::Idle,
+        };
+        let next = match (shown, waited) {
+            (Some(ms), _) => moving.then(|| Duration::from_millis(DOT_MS - ms % DOT_MS)),
+            (_, waited) => waited.map(|w| ASKING_AFTER.saturating_sub(w)),
+        };
+        if let Some(t) = next.filter(|_| seen) {
+            ui.ctx().request_repaint_after(t);
+        }
+        (phase, theme::settled(ui.ctx(), Id::unique(("request", key)), phase))
+    }
+
     /// The strip under the cover of a waiting game hands its update to the launcher.
     fn strip_button(&mut self, ui: &mut egui::Ui, item: &Item, tile: egui::Rect) -> egui::Response {
         let key = item.key();
-        let idle = !self.busy_actions.contains(&key);
+        let idle = !self.busy_actions.contains_key(&key);
         let (_, name, tip) = update_words(item.g, &item.from.name);
         // Also while busy: else the focus is lost and a click goes to the cover below.
         let b = ui.interact(theme::tile_strip(tile), Id::unique(("tile update", &key)), egui::Sense::click());
@@ -719,10 +767,29 @@ impl App {
         item: &Item,
         look: impl FnOnce(&egui::Ui, &str) -> egui::Button<'static>,
     ) -> Id {
-        let idle = !self.busy_actions.contains(&item.key());
-        let (text, name, tip) = update_words(item.g, &item.from.name);
-        let button = look(ui, text);
-        let b = theme::busy_button(ui, !idle, button).on_hover_text(tip);
+        let button = look(ui, update_words(item.g, &item.from.name).0);
+        let b = theme::busy_button(ui, self.busy_actions.contains_key(&item.key()), button);
+        self.asks_for_update(b, item)
+    }
+
+    /// The same in the game's own window, where there is room to say how it goes.
+    pub(super) fn window_update_button(&mut self, ui: &mut egui::Ui, item: &Item) -> Id {
+        let key = item.key();
+        let request = self.phase(ui, &key, true);
+        let busy = match self.busy_actions.get(&key) {
+            Some((Ask::Update, _)) => matches!(request.0, Phase::Asking(_)),
+            other => other.is_some(),
+        };
+        let [asking, asked] = asking_words(item.g, &item.from.name);
+        let words = [update_words(item.g, &item.from.name).0, &asking, &asked];
+        let b = theme::request_button(ui, busy, request, words);
+        self.asks_for_update(b, item)
+    }
+
+    fn asks_for_update(&mut self, b: egui::Response, item: &Item) -> Id {
+        let idle = !self.busy_actions.contains_key(&item.key());
+        let (_, name, tip) = update_words(item.g, &item.from.name);
+        let b = b.on_hover_text(tip);
         b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, idle, &name));
         if pressed_once(&b) {
             self.run_action(item.g, &item.from.name, Ask::Update);
@@ -742,7 +809,7 @@ impl App {
         if !self.lanes.get(g.launcher).is_some_and(launchable) {
             return None;
         }
-        let idle = !self.busy_actions.contains(&view::game_key(g));
+        let idle = !self.busy_actions.contains_key(&view::game_key(g));
         let button = look(ui, text);
         let b = theme::button(ui, idle, button);
         b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, idle, format!("Launch {}", g.name)));

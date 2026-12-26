@@ -56,7 +56,7 @@ impl Use {
 struct Seen {
     /// None: there is no usable picture.
     texture: Option<egui::TextureHandle>,
-    /// Of a hero.
+    /// Of a hero or a tile.
     accent: Option<Color32>,
     bytes: usize,
     last_frame: u64,
@@ -171,9 +171,9 @@ impl Covers {
         self.look(launcher, game, what)?.texture.clone()
     }
 
-    /// The accent of a game's hero, once it was read.
-    pub fn accent(&mut self, launcher: &str, game: &str) -> Option<Color32> {
-        self.look(launcher, game, Use::Hero)?.accent
+    /// The accent of a hero or a tile, once it was read.
+    pub fn accent(&mut self, launcher: &str, game: &str, what: Use) -> Option<Color32> {
+        self.look(launcher, game, what)?.accent
     }
 
     /// It was looked for and there is none.
@@ -282,7 +282,7 @@ fn decode(bytes: &[u8], what: Use, scale: f32) -> Option<Ready> {
     let size = [rgba.width() as usize, rgba.height() as usize];
     let accent = || theme::accent_of(rgba.pixels().step_by(97).map(|p| [p[0], p[1], p[2]]));
     Some(Ready {
-        accent: (what == Use::Hero).then(accent).flatten(),
+        accent: matches!(what, Use::Hero | Use::Tile).then(accent).flatten(),
         image: if what == Use::Logo {
             egui::ColorImage::from_rgba_premultiplied(size, &rgba)
         } else {
@@ -374,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_light_logo_is_used_and_only_a_hero_gives_an_accent() {
+    fn only_a_light_logo_is_used_and_a_card_gives_no_accent() {
         let logo = |light: u8| {
             // See-through pixels do not count, whatever their colour is.
             let paint = |x, _| image::Rgba([light, light, light, if x < 10 { 255 } else { 0 }]);

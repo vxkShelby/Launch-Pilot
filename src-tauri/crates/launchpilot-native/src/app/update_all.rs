@@ -363,6 +363,7 @@ impl App {
             let msg = RowMsg {
                 text,
                 is_error: result.is_err(),
+                update: true,
                 until: Instant::now() + RESULT_FOR,
             };
             self.row_msgs.insert(view::game_key(g), msg);

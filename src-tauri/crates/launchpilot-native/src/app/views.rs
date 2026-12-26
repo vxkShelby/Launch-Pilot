@@ -571,7 +571,7 @@ impl App {
     /// The accent of the whole window follows the Overview's game, in every view.
     fn accent(&mut self, ctx: &egui::Context, hero: Option<&Item>) {
         let accent = hero.map(|i| {
-            let art = self.covers.accent(i.g.launcher, &i.g.id);
+            let art = self.covers.accent(i.g.launcher, &i.g.id, Use::Hero);
             art.or_else(|| {
                 self.covers
                     .has_none(i.g.launcher, &i.g.id, Use::Hero)

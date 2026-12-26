@@ -557,7 +557,7 @@ fn animations_follow_the_windows_setting_while_running() {
 }
 
 /// Every line of text in the last frame.
-fn painted(h: &Ui) -> Vec<(egui::Rect, Arc<egui::Galley>)> {
+pub(super) fn painted(h: &Ui) -> Vec<(egui::Rect, Arc<egui::Galley>)> {
     fn walk(s: &egui::Shape, out: &mut Vec<(egui::Rect, Arc<egui::Galley>)>) {
         match s {
             egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),

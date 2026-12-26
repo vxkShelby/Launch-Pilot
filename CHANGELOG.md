@@ -9,6 +9,17 @@ is updated in the same release. Releases before v0.7.0 have no entries here
 
 UNVERIFIED: nothing in this section was seen in the running app. It has automated tests.
 
+### Changed
+UNVERIFIED: the motion was checked frame by frame in tests, never seen in a running app.
+- A cover rises a little under the pointer and sits down when it is pressed.
+- A game's window grows out of its cover and goes back into it when it closes. Clicks, keys
+  and the focus do not wait for it.
+- The strip under a Steam cover says "Asking" while a request to update is on its way, then
+  "Asked" or "Failed". The Update button in a game's window says the same in full, or
+  "Opening" and "Opened" with the name of a launcher that is only opened. LaunchPilot does
+  not know how a download goes after that, so it shows no progress for it.
+- With animations turned off in Windows, or with a contrast theme, nothing of this moves.
+
 ### Fixes
 - A double click on Update, Launch or Ignore in the right-click menu of a game does that
   once and no longer opens the game that lies under the menu.

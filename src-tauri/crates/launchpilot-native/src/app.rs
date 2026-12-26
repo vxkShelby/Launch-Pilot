@@ -46,6 +46,10 @@ const INPUT_HOLD: Duration = Duration::from_secs(1);
 const POINTER_HOLD: Duration = Duration::from_secs(15);
 /// The key hints in the bottom bar need this much room.
 const HINT_FROM: f32 = 480.0;
+/// A request is shown as on its way only after this: most are answered sooner.
+const ASKING_AFTER: Duration = Duration::from_millis(150);
+/// The dots of a request on its way step this often.
+const DOT_MS: u64 = 330;
 /// Toasts held back by quiet hours are looked at again this often.
 const HELD_TOASTS_EVERY: Duration = Duration::from_secs(60);
 pub type Fetch = Arc<dyn Fn(&str) -> Option<ProviderResult> + Send + Sync>;
@@ -152,6 +156,8 @@ struct WindowState {
 struct RowMsg {
     text: String,
     is_error: bool,
+    /// It answers a request to update, not to launch or to open.
+    update: bool,
     until: Instant,
 }
 
@@ -181,7 +187,7 @@ struct ActionDone {
     /// Empty: worked, nothing to say (the game or launcher is starting).
     text: String,
     is_error: bool,
-    refresh_later: bool,
+    update: bool,
 }
 
 #[derive(Default)]
@@ -261,7 +267,8 @@ pub struct App {
     /// Pending count the tray tooltip shows.
     tray_count: Option<usize>,
     row_msgs: HashMap<String, RowMsg>,
-    busy_actions: BTreeSet<String>,
+    /// What was asked for each game, and when, until the answer.
+    busy_actions: BTreeMap<String, (Ask, Instant)>,
     action_tx: Sender<ActionDone>,
     action_rx: Receiver<ActionDone>,
     refresh_at: Option<Instant>,
@@ -291,6 +298,12 @@ pub struct App {
     settings_btn: Option<Id>,
     update_all_btn: Option<Id>,
     dialog: Option<Dialog>,
+    /// The cover whose click opened the game's window, if it was one.
+    cover: Option<Id>,
+    /// Where the wide picture of that window was drawn last.
+    banner: egui::Rect,
+    /// The closed window on its way back, with the id of its dialog.
+    flight: Option<(Id, theme::Flight)>,
     /// The dialog that Update all from the tray covered.
     under: Option<Dialog>,
     /// Counts opened dialogs: a late answer must not fill a newer one.
@@ -386,7 +399,7 @@ impl App {
             toasts_checked: Instant::now(),
             tray_count: None,
             row_msgs: HashMap::new(),
-            busy_actions: BTreeSet::new(),
+            busy_actions: BTreeMap::new(),
             action_tx,
             action_rx,
             refresh_at: None,
@@ -407,6 +420,9 @@ impl App {
             settings_btn: None,
             update_all_btn: None,
             dialog: None,
+            cover: None,
+            banner: egui::Rect::NOTHING,
+            flight: None,
             under: None,
             dialog_seq: 0,
             load_deadline: None,
@@ -618,9 +634,10 @@ impl App {
                         },
                     text: done.text,
                     is_error: done.is_error,
+                    update: done.update,
                 },
             );
-            if done.refresh_later {
+            if done.update && !done.is_error {
                 // Re-read a little later so the row shows what the launcher now reports.
                 self.refresh_at = Some(Instant::now() + Duration::from_secs(5));
             }
@@ -1089,9 +1106,10 @@ impl App {
     // ------------------------------------------------------------ actions
     fn run_action(&mut self, game: &Game, launcher_name: &str, ask: Ask) {
         let key = view::game_key(game);
-        if !self.busy_actions.insert(key.clone()) {
+        if self.busy_actions.contains_key(&key) {
             return;
         }
+        self.busy_actions.insert(key.clone(), (ask, Instant::now()));
         let (tx, action, wake) = (self.action_tx.clone(), self.backend.action.clone(), self.wake.clone());
         let (launcher, id, ok_text) = (
             game.launcher.to_string(),
@@ -1107,7 +1125,7 @@ impl App {
         let done = move |key, r: Result<(), String>| ActionDone {
             key,
             is_error: r.is_err(),
-            refresh_later: ask == Ask::Update && r.is_ok(),
+            update: ask == Ask::Update,
             text: match r {
                 Ok(()) if ask == Ask::Update => ok_text.clone(),
                 Ok(()) => String::new(),
@@ -1742,6 +1760,8 @@ fn act(action: &Action, launcher: &str, game_id: &str, update: bool) -> Result<(
     })
 }
 
+#[cfg(test)]
+mod motion_tests;
 #[cfg(test)]
 mod shots;
 #[cfg(test)]

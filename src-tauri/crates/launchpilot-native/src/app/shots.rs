@@ -297,7 +297,7 @@ pub(super) fn library() -> Backend {
 
 /// The Steam library of this PC, read only, with the statuses of the mockup, and
 /// made-up games of other launchers.
-fn real_library(done: bool) -> Backend {
+pub(super) fn real_library(done: bool) -> Backend {
     use UpdateStatus::*;
     let gb = |n: f64| Some((n * 1_073_741_824.0) as u64);
     let mut steam = launchpilot_core::commands::provider_data("steam").map_or(Vec::new(), |r| r.games);
@@ -369,19 +369,27 @@ fn real_library(done: bool) -> Backend {
     }
 }
 
-struct Shot {
-    h: Harness<'static, App>,
+pub(super) struct Shot {
+    pub h: Harness<'static, App>,
     textures: Textures,
 }
 
 impl Shot {
     fn new(backend: Backend, size: [f32; 2], theme: Theme, wait: bool) -> Shot {
+        Shot::at_speed(backend, size, theme, wait, 0.25)
+    }
+
+    /// `step`: seconds from one frame to the next. Short ones show what moves: the
+    /// harness alone turns animations off.
+    pub fn at_speed(backend: Backend, size: [f32; 2], theme: Theme, wait: bool, step: f32) -> Shot {
         let prefs = Prefs { theme, ..Prefs::default() };
         let mut app = App::new(backend, prefs, fake_shell(), Arc::new(|| {}));
         app.window_opened();
         let textures = Textures::default();
         let mut h = Harness::builder()
             .with_size(size)
+            .with_step_dt(step)
+            .with_max_steps(60)
             .renderer(Collect(textures.clone()))
             .build_ui_state(
                 |ui, app: &mut App| {
@@ -394,6 +402,9 @@ impl Shot {
                 },
                 app,
             );
+        if step < 0.1 {
+            h.ctx.all_styles_mut(|s| s.animation_time = 0.1);
+        }
         if wait {
             until(&mut h, "the first check", |a| a.first_pass_done);
             // Icons come one by one from a worker thread.
@@ -411,6 +422,11 @@ impl Shot {
         self.h.run_steps(6);
         until(&mut self.h, "the covers", |a| a.covers.idle());
         self.h.run_steps(2);
+        self.now()
+    }
+
+    /// The last frame as it is, for pictures of something that moves.
+    pub fn now(&self) -> egui::IconData {
         render(&self.h, &self.textures)
     }
 }

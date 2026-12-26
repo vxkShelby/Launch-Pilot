@@ -111,6 +111,7 @@ impl App {
     /// `focus`: the control that gets focus, see `dialog_wants_focus`.
     pub(super) fn open_dialog(&mut self, dialog: Dialog, focus: &'static str) {
         self.dialog = Some(dialog);
+        self.flight = None;
         self.dialog_focus = Some(focus);
         self.said_before_dialog = self.said_count;
         self.dialog_seq += 1;
@@ -244,14 +245,44 @@ impl App {
     }
 
     pub(super) fn dialogs_ui(&mut self, ctx: &egui::Context) {
-        let Some(mut dialog) = self.dialog.take() else { return };
+        let Some(mut dialog) = self.dialog.take() else {
+            return self.flight_ui(ctx);
+        };
         let title = dialog.title();
         let screen = ctx.content_rect();
         let mut close = false;
         let mut go = false;
         let frame = egui::Frame::popup(&ctx.style_of(ctx.theme())).inner_margin(16);
-        let modal = egui::Modal::new(Id::unique(("dialog", &title))).frame(frame);
+        let id = Id::unique(("dialog", &title));
+        let mut modal = egui::Modal::new(id).frame(frame);
+        // Drawn under the content while the window comes out of the cover.
+        let mut flight = None;
+        let mut shown = 1.0;
+        if let Dialog::Game { key, name } = &dialog {
+            // Its place is known after the first frame, an invisible sizing pass.
+            let sized = ctx.memory(|m| m.area_rect(id)).is_some();
+            let (place, content) = theme::opening(ctx, id, if sized { 1.0 } else { 0.0 });
+            shown = content;
+            modal.area = egui::Modal::default_area(id).fade_in(false);
+            modal.backdrop_color = theme::backdrop(place);
+            if shown < 1.0 {
+                modal.frame = Some(frame.invisible());
+                let cover = self.cover_rect(ctx);
+                let picture = cover.and_then(|_| self.picture_of(key, Use::Tile));
+                let f = theme::Flight {
+                    frame,
+                    cover,
+                    window: egui::Rect::NOTHING,
+                    banner: egui::Rect::NOTHING,
+                    picture,
+                    name: name.clone(),
+                };
+                flight = Some((f, place));
+            }
+        }
         let modal = modal.show(ctx, |ui| {
+            let under = (ui.painter().clone(), ui.painter().add(egui::Shape::Noop));
+            ui.multiply_opacity(shown);
             let area = ui
                 .stack()
                 .iter()
@@ -347,6 +378,10 @@ impl App {
                 }
                 self.dialog_actions = actions;
             });
+            if let Some((mut f, place)) = flight {
+                (f.window, f.banner) = (ui.min_rect() + frame.total_margin(), self.banner);
+                f.paint(&under.0, under.1, place);
+            }
             if let Some(area) = area {
                 let bounds = node_bounds(ui.min_rect());
                 ctx.accesskit_node_builder(area, |n| {
@@ -373,7 +408,21 @@ impl App {
             Dialog::Disk(_) => self.open_settings("disk"),
             Dialog::Compare(_) => self.open_settings("compare"),
             Dialog::History(true) => self.open_settings("changes"),
-            Dialog::Settings | Dialog::History(false) | Dialog::Game { .. } => {}
+            Dialog::Settings | Dialog::History(false) => {}
+            Dialog::Game { key, name } => {
+                // Turned round on its way out, it still has the picture of the cover.
+                let wide = self.picture_of(&key, Use::Hero).filter(|_| shown == 1.0);
+                let picture = wide.or_else(|| self.picture_of(&key, Use::Tile));
+                let f = theme::Flight {
+                    frame,
+                    cover: None, // looked up in every frame
+                    window: modal.response.rect,
+                    banner: self.banner,
+                    picture,
+                    name,
+                };
+                self.flight = theme::moving(ctx).then_some((id, f));
+            }
             Dialog::Intro => {
                 self.prefs.intro_seen = true;
                 self.save_prefs();
@@ -403,9 +452,36 @@ impl App {
     }
 
     // ------------------------------------------------------------- a game
+    /// The closed window on its way back to its cover. It takes no input.
+    fn flight_ui(&mut self, ctx: &egui::Context) {
+        let Some((id, mut f)) = self.flight.take() else { return };
+        let (place, _) = theme::opening(ctx, id, 0.0);
+        if place == 0.0 {
+            return;
+        }
+        f.cover = self.cover_rect(ctx);
+        let layer = egui::LayerId::new(egui::Order::Foreground, id.with("flight"));
+        let painter = ctx.layer_painter(layer);
+        painter.rect_filled(ctx.content_rect(), 0.0, theme::backdrop(place));
+        f.paint(&painter, painter.add(egui::Shape::Noop), place);
+        self.flight = Some((id, f));
+    }
+
+    /// The cover the open window came from, if it is to be seen.
+    fn cover_rect(&self, ctx: &egui::Context) -> Option<egui::Rect> {
+        let r = self.cover.and_then(|id| ctx.read_response(id))?;
+        r.interact_rect.is_positive().then_some(r.rect)
+    }
+
+    fn picture_of(&mut self, key: &str, what: Use) -> Option<egui::TextureHandle> {
+        let (launcher, game) = key.split_once(':')?;
+        self.covers.get(launcher, game, what)
+    }
+
     /// `from` gets the focus back.
     pub(super) fn open_game(&mut self, g: &Game, from: Id) {
         self.return_to = Some(from);
+        self.cover = None;
         let (key, name) = (view::game_key(g), g.name.clone());
         self.open_dialog(Dialog::Game { key, name }, "first");
     }
@@ -435,7 +511,7 @@ impl App {
                 name: &g.name,
                 launcher: &item.from.name,
             };
-            theme::banner(ui, &art);
+            app.banner = theme::banner(ui, &art);
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 theme::chip(ui, item.mark(), theme::status_word(g.status));
@@ -464,7 +540,12 @@ impl App {
                 None if g.status == UpdateStatus::Unknown => drop(ui.weak(view::UNKNOWN_TIP)),
                 None => {}
             }
-            app.row_msg_ui(ui, key);
+            match app.phase(ui, key, false) {
+                (theme::Phase::Asked | theme::Phase::Failed, age) if age < 1.0 => {
+                    theme::arriving(ui, age, |ui| app.row_msg_ui(ui, key));
+                }
+                _ => app.row_msg_ui(ui, key),
+            }
         });
         if shown.is_none() {
             ui.label("The last check no longer lists this game.");
@@ -497,7 +578,7 @@ impl App {
                 }
             };
             if item.can_start() {
-                ids.push(app.update_button(ui, item, theme::primary));
+                ids.push(app.window_update_button(ui, item));
                 first(app, ui, &ids);
             }
             let look = |ui: &egui::Ui, text: &str| {
