@@ -39,6 +39,8 @@ run on the real files of one PC, and the window parts have automated tests.
   Windows. UNVERIFIED with a real installer.
 - The games of a launcher you uninstalled leave the stored last check, so they cause no
   wrong "Recent changes" lines if it comes back.
+- Leftover folders: a Steam library with a manifest that does not name its game folder
+  no longer has any game folder listed as a leftover.
 
 ## 0.10.0 - 2026-12-25
 
