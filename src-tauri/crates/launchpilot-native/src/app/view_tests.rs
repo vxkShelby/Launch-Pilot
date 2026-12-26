@@ -679,3 +679,37 @@ fn a_dialog_shows_only_messages_from_after_it_opened() {
     h.run();
     assert!(shown(&h, "from now"));
 }
+
+#[test]
+fn the_strip_under_a_waiting_cover_sends_the_update_and_opens_nothing() {
+    let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+    let mut h = harness_with(updates(calls.clone(), false));
+    let tile = h.get_by_label("steam 1, Update available, Steam").rect();
+    let strip = h.get_by_label("Update steam 1: asks Steam to verify it").rect();
+    assert_eq!(strip.bottom(), tile.bottom());
+    assert!(strip.height() < 30.0);
+    // A launcher that is only opened says so.
+    h.get_by_label("Open launcher to update ea 1: opens EA app");
+    click(&mut h, "Update steam 1: asks Steam to verify it");
+    until(&mut h, "the answer", |a| a.busy_actions.is_empty());
+    assert_eq!(*calls.lock().unwrap(), ["steam:1:true"]);
+    assert!(h.state().dialog.is_none());
+    click(&mut h, "steam 1, Update available, Steam");
+    assert!(h.state().dialog.is_some(), "the cover opens the game");
+}
+
+#[test]
+fn a_cover_has_no_update_button_where_no_update_can_be_started() {
+    let base = two_launchers(Arc::default());
+    let fetch = base.fetch.clone();
+    let h = harness_with(Backend {
+        fetch: Arc::new(move |id| {
+            let mut r = fetch(id)?;
+            r.can_update = false;
+            Some(r)
+        }),
+        ..base
+    });
+    h.get_by_label("steam a, Update available, Steam");
+    assert!(h.query_by_label_contains("Update steam").is_none());
+}

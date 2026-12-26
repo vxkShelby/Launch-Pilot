@@ -2763,7 +2763,7 @@ mod ui_tests {
                 assert_eq!(role, egui::accesskit::Role::ListItem);
             }
             let update = h.query_by_label("Update Counter-Strike 2: asks Steam to verify it");
-            assert_eq!(update.is_some(), layout == "Layout: List");
+            assert!(update.is_some(), "{layout}");
             h.get_by_label("GOG Galaxy: check failed, config locked");
             h.get_by_label("Retry GOG Galaxy");
             assert!(

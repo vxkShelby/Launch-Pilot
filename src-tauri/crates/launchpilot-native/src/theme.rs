@@ -762,6 +762,13 @@ pub struct Tile<'a> {
     pub end: &'a str,
     /// Part of the download that is done.
     pub progress: Option<f32>,
+    /// The strip is a button, and what it says under the pointer or with the focus.
+    pub button: Option<(&'a egui::Response, &'a str)>,
+}
+
+/// The strip under a cover.
+pub fn tile_strip(rect: Rect) -> Rect {
+    Rect::from_min_max(pos2(rect.left(), rect.bottom() - STRIP), rect.max)
 }
 
 pub fn tile_height(ui: &egui::Ui, width: f32) -> f32 {
@@ -773,11 +780,14 @@ pub fn tile_height(ui: &egui::Ui, width: f32) -> f32 {
 pub fn tile(ui: &egui::Ui, r: &egui::Response, t: &Tile) {
     let p = of(ui);
     let rect = r.rect;
-    let strip = Rect::from_min_max(pos2(rect.left(), rect.bottom() - STRIP), rect.max);
+    let strip = tile_strip(rect);
     let cover = Rect::from_min_max(rect.min, pos2(rect.right(), strip.top()));
     let status = t.mark.status();
     let full = t.mark == Mark::Status(UpdateStatus::UpdateAvailable) && !plain(ui);
-    let (fill, color) = if full {
+    let pressed = t.button.filter(|(b, _)| b.enabled() && (b.hovered() || b.has_focus()));
+    let (fill, color) = if pressed.is_some() && !plain(ui) {
+        (accent(ui), p.ink)
+    } else if full {
         (p.chips[0].0, p.chips[0].1)
     } else if t.mark.pending() {
         (p.surface, p.text)
@@ -824,7 +834,8 @@ pub fn tile(ui: &egui::Ui, r: &egui::Response, t: &Tile) {
         icon(ui, place, texture, t.art.launcher);
         right = place.left() + 2.0;
     }
-    let words = text(ui, t.text, f, color, right - left - if right < strip.right() - 7.0 { 4.0 } else { 0.0 });
+    let words = pressed.map_or(t.text, |(_, words)| words);
+    let words = text(ui, words, f, color, right - left - if right < strip.right() - 7.0 { 4.0 } else { 0.0 });
     put(ui, words, left, y);
     put(ui, end, right, y);
     let radius = CornerRadius::same(RADIUS);
@@ -835,6 +846,9 @@ pub fn tile(ui: &egui::Ui, r: &egui::Response, t: &Tile) {
         ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, p.line), StrokeKind::Inside);
     }
     touched(ui, r, RADIUS);
+    if let Some((b, _)) = t.button {
+        own_focus(ui, b, RADIUS);
+    }
 }
 
 impl Palette {

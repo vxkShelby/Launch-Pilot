@@ -514,11 +514,13 @@ impl App {
         let width = (full - gap.x * (columns as f32 - 1.0)) / columns as f32;
         let height = theme::tile_height(ui, width);
         let min = ui.cursor().min;
+        let focused = ui.memory(|m| m.focused());
         for (i, item) in items.iter().enumerate() {
             let at = egui::vec2((i % columns) as f32 * (width + gap.x), (i / columns) as f32 * (height + gap.y));
             let rect = egui::Rect::from_min_size(min + at, egui::vec2(width, height));
             let r = self.stop(ui, item, rect);
-            if in_view(ui, rect) {
+            // A button that has the focus stays, also when it is scrolled away.
+            if in_view(ui, rect) || focused.is_some_and(|f| self.row_buttons.get(&f) == Some(&item.key())) {
                 self.tile_ui(ui, item, &r);
             }
         }
@@ -556,6 +558,7 @@ impl App {
             }
             _ => {}
         }
+        let button = item.can_start().then(|| self.strip_button(ui, item, r.rect));
         let tile = theme::Tile {
             art: Art {
                 texture: cover.as_ref(),
@@ -568,9 +571,27 @@ impl App {
             text: &text,
             end: &end,
             progress: view::part_done(g).filter(|_| matches!(item.mark(), Mark::Status(_))),
+            button: button.as_ref().map(|b| (b, update_words(g, &item.from.name).0)),
         };
         theme::tile(ui, r, &tile);
         r.clone().on_hover_ui(|ui| self.tip_ui(ui, item));
+    }
+
+    /// The strip under the cover of a waiting game hands its update to the launcher.
+    fn strip_button(&mut self, ui: &mut egui::Ui, item: &Item, tile: egui::Rect) -> egui::Response {
+        let key = item.key();
+        let idle = !self.busy_actions.contains(&key);
+        let (_, name, tip) = update_words(item.g, &item.from.name);
+        let sense = if idle { egui::Sense::click() } else { egui::Sense::hover() };
+        let b = ui.interact(theme::tile_strip(tile), Id::unique(("tile update", &key)), sense);
+        b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, idle, &name));
+        self.stops.at.insert(b.id, Some(self.stops.order.len() - 1));
+        if b.clicked() {
+            self.run_action(item.g, &item.from.name, Ask::Update);
+        }
+        self.row_buttons.insert(b.id, key);
+        let note = view::update_note(item.g, item.from.can_update, now_ms() / 1000);
+        b.on_hover_text(format!("{tip} · {note}"))
     }
 
     /// The picture says neither the name nor the details for certain.
