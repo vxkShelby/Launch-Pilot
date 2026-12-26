@@ -6,6 +6,8 @@
 //!
 //! `LP_SHOTS=<folder> cargo test save_shots -- --ignored` writes them all, with
 //! the names and pictures of the Steam library on this PC and made-up statuses.
+//! They are not for publishing. `LP_PUBLIC_SHOT=<file> cargo test save_public_shot --
+//! --ignored` writes docs/screenshot.png, with nothing from this PC in it.
 
 use super::ui_tests::*;
 use super::*;
@@ -584,4 +586,114 @@ fn save_shots() {
     save("all-games-list-contrast", &mut s);
     s.h.state_mut().open_settings("first");
     save("settings-contrast", &mut s);
+}
+
+/// Hills under an evening sky: calculated, nobody's picture.
+fn landscape(width: u32, height: u32, sky: [f32; 3], ground: [f32; 3], seed: f32) -> Vec<u8> {
+    let (w, h) = (width as f32, height as f32);
+    let paint = |x: u32, y: u32| {
+        let (x, y) = (x as f32 / w, y as f32 / h);
+        let sun = (((x - 0.72) * w / h).hypot(y - 0.42) * 9.0).min(1.0);
+        let mut c: [f32; 3] = std::array::from_fn(|i| sky[i] * (0.35 + 0.65 * y) + (1.0 - sun) * 70.0);
+        for layer in 0..4 {
+            let n = layer as f32;
+            let wave = (x * (5.0 + 3.0 * n) + seed + n * 1.7).sin() * 0.07 + (x * (13.0 + 5.0 * n) + seed * 2.0).sin() * 0.025;
+            if y > 0.5 + 0.12 * n + wave {
+                c = ground.map(|g| g * (1.0 - 0.22 * n));
+            }
+        }
+        image::Rgb(c.map(|v| v.clamp(0.0, 255.0) as u8))
+    };
+    let mut out = std::io::Cursor::new(Vec::new());
+    let picture = image::RgbImage::from_fn(width, height, paint);
+    picture.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+/// For the website and README: made-up games and pictures, nothing read from this
+/// PC. Only statuses that the launcher's reader can really give.
+fn public_library() -> Backend {
+    use UpdateStatus::*;
+    const IDS: [&str; 7] = ["steam", "epic", "gog", "ea", "ubisoft", "battlenet", "prismlauncher"];
+    let now = now_ms() / 1000;
+    let game = |launcher, name: &str, status, gb: f64, days: u64| Game {
+        launcher,
+        id: name.into(),
+        name: name.into(),
+        status,
+        size_bytes: (gb > 0.0).then_some((gb * 1_073_741_824.0) as u64),
+        last_played: (days > 0).then(|| now - days * DAY),
+        ..Default::default()
+    };
+    let mb = |n: u64| Some(n << 20);
+    let games = vec![
+        Game {
+            update_bytes_total: mb(2_355),
+            installed_build: Some("4410027".into()),
+            ..game("steam", "Copperlight Orbit", UpdateAvailable, 38.4, 1)
+        },
+        Game {
+            update_bytes_total: mb(5_120),
+            update_bytes_done: mb(3_174),
+            ..game("steam", "Tidewright Isles", Updating, 21.7, 3)
+        },
+        Game {
+            update_bytes_total: mb(640),
+            ..game("steam", "Saltwind Rally", UpdateAvailable, 54.2, 6)
+        },
+        game("steam", "Paper Glacier", UpToDate, 6.3, 2),
+        game("steam", "Moss and Mainspring", UpToDate, 12.9, 5),
+        game("steam", "Ninefold Lighthouse", UpToDate, 3.8, 9),
+        game("steam", "Kitefall Valley", UpToDate, 17.5, 14),
+        game("steam", "Juniper Relay", UpToDate, 9.1, 20),
+        game("steam", "Lantern Quay Stories", UpToDate, 4.4, 26),
+        game("gog", "Hollow Cartographers", UpdateAvailable, 14.6, 0),
+        game("gog", "Quiet Foundry", UpToDate, 7.2, 0),
+        game("ea", "Marrowfen Keep", Unknown, 48.0, 0),
+        game("ubisoft", "Ember Canal", Unknown, 61.3, 0),
+        game("epic", "Brasswing Couriers", Unknown, 25.8, 4),
+        game("battlenet", "Emberline Tactics", UpToDate, 33.0, 7),
+        game("prismlauncher", "Weekend Modpack", Unknown, 0.0, 8),
+    ];
+    Backend {
+        ids: Arc::new(|| IDS.map(String::from).to_vec()),
+        fetch: Arc::new(move |id: &str| {
+            let id = IDS.into_iter().find(|x| *x == id)?;
+            Some(ProviderResult {
+                id,
+                name: id,
+                games: games.iter().filter(|g| g.launcher == id).cloned().collect(),
+                running: Some(id == "steam"),
+                can_launch: matches!(id, "steam" | "gog" | "ea" | "ubisoft"),
+                can_update: id != "epic",
+                error: None,
+                notice: None,
+            })
+        }),
+        // As in the app only Steam's games have pictures; upright ones would carry the title.
+        art: Arc::new(|launcher, game, what| {
+            use launchpilot_core::art::Art;
+            let (width, height) = match what {
+                Art::Hero => (1920, 620),
+                Art::Header => (460, 215),
+                _ => return None,
+            };
+            let seed = game.len() as f32;
+            let (sky, ground) = match game {
+                "Copperlight Orbit" => ([225.0, 120.0, 70.0], [92.0, 48.0, 62.0]),
+                "Tidewright Isles" => ([90.0, 175.0, 205.0], [28.0, 92.0, 112.0]),
+                _ => ([215.0, 170.0, 95.0], [120.0, 84.0, 52.0]),
+            };
+            (launcher == "steam").then(|| landscape(width, height, sky, ground, seed))
+        }),
+        ..Backend::offline()
+    }
+}
+
+#[test]
+#[ignore = "writes the picture of the website; set LP_PUBLIC_SHOT to a file"]
+fn save_public_shot() {
+    let file = std::env::var("LP_PUBLIC_SHOT").expect("LP_PUBLIC_SHOT is the file to write");
+    let mut s = Shot::new(public_library(), [1270.0, 760.0], Theme::Dark, true);
+    std::fs::write(file, s.image().to_png_bytes().unwrap()).unwrap();
 }

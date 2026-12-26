@@ -267,10 +267,22 @@ footer a:hover { color: var(--amber); }
     <div class="meta-line">latest release · free · Windows · no accounts, no telemetry</div>
 
     <div class="shot">
-      <img src="screenshot.png" width="1270" height="760" alt="Version 0.9.0 of LaunchPilot, showing one pending Steam update, Update all (1), and installed games per launcher with Up to date and Unknown status" />
+      <img src="screenshot.png" width="1270" height="760" alt="Overview of LaunchPilot 0.10.1 with made-up games: one waiting update large at the top, three more under Also waiting, and covers of games that are up to date" />
     </div>
-    <div class="meta-line">Screenshot of version 0.9.0. Since 0.10.0 LaunchPilot is a native app and looks different.</div>
+    <div class="meta-line">LaunchPilot 0.10.1 with made-up games and pictures, drawn by the app's own code without opening a window. In real use, only Steam games have covers.</div>
   </div>
+
+  <section class="not">
+    <h2>What it does</h2>
+    <ul class="not-list">
+      <li><strong>One Overview.</strong> Waiting and running updates first, then what you played lately. All games can be shown as covers or as a list, filtered and sorted.</li>
+      <li><strong>Update, or the way to it.</strong> Steam games have an Update button, also under their cover. For most other launchers there is an Open button. Update all asks you first, then goes through the ones you leave ticked.</li>
+      <li><strong>Right-click a game</strong> to update, launch, ignore or restore it, as far as its launcher allows.</li>
+      <li><strong>Last played</strong> for Steam, Battle.net, PrismLauncher instances and Epic (only from the older Epic launcher's files).</li>
+      <li><strong>What's new</strong> opens a Steam game's news page in your browser, next to the newest update post Steam has cached on this PC (often older than a waiting update).</li>
+      <li><strong>Covers</strong> are the ones Steam has already stored on this PC. None are downloaded, and games of other launchers have none.</li>
+    </ul>
+  </section>
 
   <section class="launchers">
     <h2>What's real, per launcher</h2>
@@ -281,19 +293,19 @@ footer a:hover { color: var(--amber); }
 
     <div class="lane">
       <div class="lane-name">Steam</div>
-      <div class="lane-detail"><span class="live">Update status</span> — installed build-id vs. the build Steam is targeting. Update asks Steam to validate that game (<code>steam://validate</code>); Launch starts it.</div>
+      <div class="lane-detail"><span class="live">Update status</span> — installed build-id vs. the build Steam is targeting; Updating only while Steam's own log says the update is running. Update asks Steam to validate that game (<code>steam://validate</code>); Launch starts it.</div>
     </div>
     <div class="lane">
       <div class="lane-name">GOG Galaxy</div>
-      <div class="lane-detail"><span class="live">Update status</span> — installed build vs. GOG's own public content API, no login (the installed games' ids are sent to GOG). Update opens the game's page in Galaxy; Launch starts the exe GOG registered.</div>
+      <div class="lane-detail"><span class="live">Update status</span> — installed build vs. GOG's own public content API, no login (the installed games' ids are sent to GOG). Open shows the game's page in Galaxy; Launch starts the exe GOG registered.</div>
     </div>
     <div class="lane">
       <div class="lane-name">PrismLauncher</div>
-      <div class="lane-detail"><span class="live">Update status</span> — the launcher itself via GitHub releases, plus per-mod updates on Modrinth pack instances only (mod ids, Minecraft version and loader are sent to Modrinth). Update opens PrismLauncher.</div>
+      <div class="lane-detail"><span class="live">Update status</span> — the launcher itself via GitHub releases, plus per-mod updates on Modrinth pack instances only (mod ids, Minecraft version and loader are sent to Modrinth). Open starts PrismLauncher.</div>
     </div>
     <div class="lane">
       <div class="lane-name">Wargaming Game Center</div>
-      <div class="lane-detail"><span class="live">Update status</span> — installed vs. available version from each game's local game_info.xml. Update opens Game Center.</div>
+      <div class="lane-detail"><span class="live">Update status</span> — installed vs. available version from each game's local game_info.xml. Open starts Game Center.</div>
     </div>
     <div class="lane">
       <div class="lane-name">Epic Games</div>
@@ -301,15 +313,15 @@ footer a:hover { color: var(--amber); }
     </div>
     <div class="lane">
       <div class="lane-name">EA app</div>
-      <div class="lane-detail"><span class="live">Live "Updating"</span> — detected from local staging files; a stalled download shows Update available. Otherwise Unknown. Update opens the EA app; Launch starts the exe from the game's uninstall entry.</div>
+      <div class="lane-detail"><span class="live">Live "Updating"</span> — detected from local staging files; a stalled download shows Update available. Otherwise Unknown. Open starts the EA app; Launch starts the exe from the game's uninstall entry.</div>
     </div>
     <div class="lane">
       <div class="lane-name">Battle.net</div>
-      <div class="lane-detail"><span class="live">Live "Updating"</span> — detected from local log state. Otherwise the installed build vs. Blizzard's public version service (product code and region are sent to Blizzard), or Unknown when they cannot be compared. Update opens Battle.net.</div>
+      <div class="lane-detail"><span class="live">Live "Updating"</span> — detected from local log state. Otherwise the installed build vs. Blizzard's public version service (product code and region are sent to Blizzard), or Unknown when they cannot be compared. Open starts Battle.net.</div>
     </div>
     <div class="lane">
       <div class="lane-name">Ubisoft Connect</div>
-      <div class="lane-detail">Games listed (including Ubisoft titles installed through Steam) and a real running/not-running signal. Update status is Unknown — no local field exists. Update opens Ubisoft Connect; Launch starts the best-match exe in the install folder (a heuristic), or goes through Steam for Steam installs.</div>
+      <div class="lane-detail">Games listed (including Ubisoft titles installed through Steam) and a real running/not-running signal. Update status is Unknown — no local field exists. Launch starts the best-match exe in the install folder (a heuristic), or goes through Steam for Steam installs.</div>
     </div>
     <div class="lane">
       <div class="lane-name">Riot Client</div>
@@ -333,7 +345,7 @@ footer a:hover { color: var(--amber); }
       <li><strong>No unverified self-updates.</strong> Updates are signed (minisign) and checked before install, and only installed when you click. The installer itself is not Authenticode-signed, so Windows SmartScreen may warn on first download.</li>
       <li><strong>No browser engine.</strong> Since 0.10.0 it is a native program that does not use WebView2. Your preferences stay on this PC, in <code>%APPDATA%\LaunchPilot</code>; those of 0.9.x are taken over on the first start.</li>
       <li><strong>No guessing.</strong> Where a launcher exposes no local update info, the status is Unknown.</li>
-      <li><strong>No downloading games itself.</strong> Only Steam gets a per-game request; for the others, Update opens the launcher (GOG: the game's page) and you start the update there.</li>
+      <li><strong>No downloading games itself.</strong> Only Steam gets a per-game request; for the others, Open starts the launcher (GOG: the game's page) and you start the update there. Epic games have no such button.</li>
       <li><strong>Windows only.</strong></li>
     </ul>
   </section>

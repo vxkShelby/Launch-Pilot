@@ -145,6 +145,15 @@ fn local_time(unix_secs: u64) -> Option<SYSTEMTIME> {
     }
 }
 
+/// Null: the user's own. The picture on the website is drawn in English.
+fn locale() -> *const u16 {
+    #[cfg(test)]
+    if std::env::var_os("LP_PUBLIC_SHOT").is_some() {
+        return windows_sys::w!("en-US");
+    }
+    std::ptr::null()
+}
+
 /// Date or time as the user set it in Windows (short date, time without seconds).
 fn locale_text(unix_secs: u64, time: bool) -> Option<String> {
     let t = local_time(unix_secs)?;
@@ -153,10 +162,10 @@ fn locale_text(unix_secs: u64, time: bool) -> Option<String> {
     // SAFETY: null locale = the user's; `t` and `buf` outlive the call, `len` is the size of `buf`.
     let n = unsafe {
         if time {
-            GetTimeFormatEx(std::ptr::null(), TIME_NOSECONDS, &t, std::ptr::null(), buf.as_mut_ptr(), len)
+            GetTimeFormatEx(locale(), TIME_NOSECONDS, &t, std::ptr::null(), buf.as_mut_ptr(), len)
         } else {
             GetDateFormatEx(
-                std::ptr::null(),
+                locale(),
                 DATE_SHORTDATE,
                 &t,
                 std::ptr::null(),
@@ -201,7 +210,7 @@ fn day_text(unix_secs: u64) -> Option<String> {
     let t = local_time(unix_secs)?;
     let mut buf = [0u16; 128];
     // SAFETY: null locale = the user's; the length is the size of `buf`.
-    let n = unsafe { GetLocaleInfoEx(std::ptr::null(), LOCALE_SSHORTDATE, buf.as_mut_ptr(), buf.len() as i32) };
+    let n = unsafe { GetLocaleInfoEx(locale(), LOCALE_SSHORTDATE, buf.as_mut_ptr(), buf.len() as i32) };
     let pattern = String::from_utf16_lossy(buf.get(..usize::try_from(n - 1).ok()?)?);
     let pattern: Vec<u16> = without_year(&pattern).encode_utf16().chain([0]).collect();
     // SAFETY: `pattern` ends with a NUL; everything outlives the call, the length is the size of `buf`.
@@ -222,7 +231,7 @@ pub fn format_size(bytes: Option<u64>) -> String {
     let sep = SEPARATOR.get_or_init(|| {
         let mut buf = [0u16; 8];
         // SAFETY: null locale = the user's; the length is the size of `buf`.
-        let n = unsafe { GetLocaleInfoEx(std::ptr::null(), LOCALE_SDECIMAL, buf.as_mut_ptr(), buf.len() as i32) };
+        let n = unsafe { GetLocaleInfoEx(locale(), LOCALE_SDECIMAL, buf.as_mut_ptr(), buf.len() as i32) };
         if n > 1 {
             String::from_utf16_lossy(&buf[..n as usize - 1])
         } else {
