@@ -23,6 +23,7 @@ is updated in the same release. Releases before v0.7.0 have no entries here
 - With a Windows contrast theme, games are always shown as a list, not as empty covers.
 - In a wide window the columns of the list stay together.
 - The page of a launcher whose check failed has buttons to check it again and to open it.
+- Sorted by "Recently updated" or "Most played", the last column of the list shows that value.
 
 ## 0.10.0 - 2026-12-25
 

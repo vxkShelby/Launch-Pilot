@@ -647,3 +647,20 @@ fn the_page_of_a_failed_launcher_offers_to_check_again_and_to_open_it() {
     until(&mut h, "the check", |a| !a.refresher.busy());
     assert_eq!(*reads.lock().unwrap(), before + 1);
 }
+
+#[test]
+fn the_list_shows_what_it_is_sorted_by() {
+    let mut h = harness_with(shots::library());
+    h.state_mut().prefs.layout = GameLayout::List;
+    h.set_size(egui::vec2(1100.0, 720.0));
+    h.state_mut().prefs.sort = SortMode::PlayTime;
+    h.run_steps(8);
+    let row = h.get_by_label("ELDEN RING, Update available, Steam").rect();
+    let texts = painted(&h);
+    assert!(texts.iter().any(|(_, g)| g.text() == "Play time"));
+    let time = list::short_time(12_240);
+    assert!(texts.iter().any(|(r, g)| row.contains(r.center()) && g.text() == time && !g.elided), "{time}");
+    h.state_mut().prefs.sort = SortMode::LastUpdated;
+    h.run();
+    assert!(painted(&h).iter().any(|(_, g)| g.text() == "Updated"));
+}

@@ -966,7 +966,7 @@ pub struct Columns {
     /// Right edge.
     installed: Option<f32>,
     build: Option<(f32, f32)>,
-    played: Option<f32>,
+    last: Option<f32>,
     /// Where the button starts.
     pub button: f32,
 }
@@ -979,14 +979,14 @@ impl Columns {
         // Wider, the eye loses the row between the name and the rest.
         let width = width.min(1180.0);
         let build = width >= 820.0;
-        let played = width >= 620.0;
+        let last = width >= 620.0;
         // Only at 175 % text and more in the smallest window.
         let size = width >= 460.0;
         let thumb = if thumbs && width >= 380.0 { THUMB.x + 10.0 } else { 0.0 };
         let status = 142.0;
         let download = if build { 156.0 } else { 118.0 };
         let fixed = thumb + 26.0 + status + if size { 82.0 } else { 0.0 } + BUTTON;
-        let fixed = fixed + if build { 104.0 } else { 0.0 } + if played { 66.0 } else { 0.0 };
+        let fixed = fixed + if build { 104.0 } else { 0.0 } + if last { 66.0 } else { 0.0 };
         // What is left goes to the names, and to the download text once they have enough.
         let rest = width - fixed;
         let download = if rest < 230.0 {
@@ -1009,7 +1009,7 @@ impl Columns {
             thumb: thumb > 0.0,
             installed: size.then_some(installed),
             build: build.then_some((next, 82.0)),
-            played: played.then_some(if build { next + 94.0 } else { installed + 14.0 }),
+            last: last.then_some(if build { next + 94.0 } else { installed + 14.0 }),
             button: left + width - BUTTON,
         }
     }
@@ -1024,10 +1024,12 @@ pub struct Row<'a> {
     pub download_is_error: bool,
     pub size: &'a str,
     pub build: &'a str,
-    pub played: &'a str,
+    /// Named by `list_header`.
+    pub last: &'a str,
 }
 
-pub fn list_header(ui: &egui::Ui, rect: Rect, c: &Columns) {
+/// `last`: what the last column shows.
+pub fn list_header(ui: &egui::Ui, rect: Rect, c: &Columns, last: &str) {
     let p = of(ui);
     let y = rect.center().y;
     let word = |s: &str| text(ui, s, font(11.0), p.weak, f32::INFINITY);
@@ -1043,8 +1045,8 @@ pub fn list_header(ui: &egui::Ui, rect: Rect, c: &Columns) {
     if let Some((x, _)) = c.build {
         put(ui, word("Build"), x, y);
     }
-    if let Some(x) = c.played {
-        put(ui, word("Played"), x, y);
+    if let Some(x) = c.last {
+        put(ui, word(last), x, y);
     }
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, p.line));
 }
@@ -1088,8 +1090,8 @@ pub fn row(ui: &egui::Ui, r: &egui::Response, c: &Columns, row: &Row) -> Rect {
     if let Some((x, w)) = c.build {
         put(ui, text(ui, row.build, font(12.5), p.weak, w), x, y);
     }
-    if let Some(x) = c.played {
-        put(ui, text(ui, row.played, font(12.5), p.weak, 66.0), x, y);
+    if let Some(x) = c.last {
+        put(ui, text(ui, row.last, font(12.5), p.weak, 66.0), x, y);
     }
     if r.has_focus() && !plain(ui) {
         ui.painter().rect_stroke(rect, 3.0, Stroke::new(2.0, p.text), StrokeKind::Inside);

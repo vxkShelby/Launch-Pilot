@@ -644,7 +644,13 @@ impl App {
             download_is_error: msg.is_some_and(|m| m.is_error),
             size: &view::size_text(g).unwrap_or("–".into()),
             build: g.installed_build.as_deref().unwrap_or("–"),
-            played: &g.last_played.and_then(|t| view::format_day(t, now)).unwrap_or("–".into()),
+            // It shows what the list is sorted by; the header says which.
+            last: &match self.prefs.sort {
+                SortMode::LastUpdated => g.last_updated.and_then(|t| view::format_day(t, now)),
+                SortMode::PlayTime => g.play_time_minutes.filter(|m| *m > 0).map(short_time),
+                _ => g.last_played.and_then(|t| view::format_day(t, now)),
+            }
+            .unwrap_or("–".into()),
         };
         theme::row(ui, r, columns, &row);
         r.clone().on_hover_ui(|ui| {
@@ -727,6 +733,12 @@ impl App {
             ui.label(&m.text);
         }
     }
+}
+
+/// Play time for a narrow column.
+pub(super) fn short_time(minutes: u64) -> String {
+    let long = logic::play_time_text(minutes);
+    long.trim_start_matches("Played ").trim_start_matches("about ").to_string()
 }
 
 /// Covers next to each other in this width.
