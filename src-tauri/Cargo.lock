@@ -2637,7 +2637,7 @@ dependencies = [
 
 [[package]]
 name = "launchpilot"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "launchpilot-core",
  "serde",
@@ -2666,7 +2666,7 @@ dependencies = [
 
 [[package]]
 name = "launchpilot-native"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "base64 0.23.1",
  "eframe",
