@@ -191,6 +191,12 @@ pub(super) fn update_words(g: &Game, launcher: &str) -> (&'static str, String, S
     }
 }
 
+/// Pressed, but not as the rest of a double click: that sends one request, also
+/// when the first one is already sent.
+fn pressed_once(b: &egui::Response) -> bool {
+    b.clicked() && !b.double_clicked() && !b.triple_clicked()
+}
+
 impl App {
     /// Every game shown in this view, sorted. The ones the user ignores come last.
     pub(super) fn items<'a>(&self, lanes: &'a BTreeMap<String, Lane>, sort: SortMode) -> Vec<Item<'a>> {
@@ -594,8 +600,7 @@ impl App {
         let b = ui.interact(theme::tile_strip(tile), Id::unique(("tile update", &key)), egui::Sense::click());
         b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, idle, &name));
         self.stops.at.insert(b.id, Some(self.stops.order.len() - 1));
-        // One request for a double click, also when the first one is already sent.
-        if b.clicked() && !b.double_clicked() && !b.triple_clicked() {
+        if pressed_once(&b) {
             self.run_action(item.g, &item.from.name, Ask::Update);
         }
         self.row_buttons.insert(b.id, key);
@@ -715,9 +720,9 @@ impl App {
         let idle = !self.busy_actions.contains(&item.key());
         let (text, name, tip) = update_words(item.g, &item.from.name);
         let button = look(ui, text);
-        let b = theme::button(ui, idle, button).on_hover_text(tip);
+        let b = theme::busy_button(ui, !idle, button).on_hover_text(tip);
         b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, idle, &name));
-        if b.clicked() {
+        if pressed_once(&b) {
             self.run_action(item.g, &item.from.name, Ask::Update);
         }
         b.id

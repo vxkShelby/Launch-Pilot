@@ -1287,6 +1287,24 @@ pub fn button(ui: &mut egui::Ui, enabled: bool, button: egui::Button<'_>) -> egu
     r
 }
 
+/// A button that only looks disabled while `busy`: it keeps the focus, and a click
+/// does not go to what lies below it. The caller ignores that click.
+pub fn busy_button(ui: &mut egui::Ui, busy: bool, b: egui::Button<'_>) -> egui::Response {
+    if !busy {
+        return button(ui, true, b);
+    }
+    let (before, opacity) = (ui.visuals().clone(), ui.opacity());
+    match contrast::of(ui.ctx()) {
+        Some(p) => p.gray_out(ui.visuals_mut()),
+        None => ui.multiply_opacity(before.disabled_alpha()),
+    }
+    let r = ui.add(b);
+    *ui.visuals_mut() = before;
+    ui.set_opacity(opacity);
+    own_focus(ui, &r, 6);
+    r
+}
+
 /// The text field of the search.
 pub fn search(ui: &mut egui::Ui, query: &mut String, hint: &str, width: f32) -> egui::Response {
     let hint = egui::RichText::new(hint).color(of(ui).weak);

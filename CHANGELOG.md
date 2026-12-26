@@ -39,7 +39,7 @@ files of one PC.
   works as before.
 - During the first check the Overview shows how many launchers have answered.
 - In a tall window the Overview shows more lines of covers. In a low window or with large
-  text its picture is smaller, and Update and Launch stay in view.
+  text its picture is smaller, and Update, Launch and Ignore stay in view.
 - In a wide window the columns of the list stay together. Sorted by "Recently updated" or
   "Most played", its last column shows that value.
 - The icon of the launcher stands beside the status under a cover, not on the picture, and
@@ -73,6 +73,8 @@ files of one PC.
 - Long launcher names in the sidebar take a second line instead of ending in "…".
 - What is known about a waiting update is put in fewer words where it does not fit, on
   cards and in the list, so the day of a scheduled update is no longer cut.
+- A double click on an Update button sends one request and opens nothing, and the button
+  keeps the keyboard focus while the request runs.
 - A message from before no longer appears in a dialog that is opened later.
 - Turning animations off or on in Windows takes effect while LaunchPilot runs.
 
