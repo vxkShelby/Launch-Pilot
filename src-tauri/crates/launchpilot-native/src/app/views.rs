@@ -5,7 +5,7 @@
 use super::*;
 use covers::Use;
 use launchpilot_core::logic::overview_counts;
-use list::{group, tile_columns, Item, LIST};
+use list::{group, tile_columns, tile_width, Item, LIST};
 use theme::{Art, Glyph, NavIcon, NavItem};
 use view::format_size;
 
@@ -616,6 +616,7 @@ impl App {
         let height = least.max(top - page.top() + known + bottom + 8.0);
         let scrolled = self.scroll(&mut below, |app, ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            let page_top = ui.cursor().top();
             let (space, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height - (top - page.top())), egui::Sense::hover());
             let width = theme::HERO_TEXT.min(space.width() - 2.0 * theme::HERO_LEFT);
             let at = space.left_bottom() + egui::vec2(theme::HERO_LEFT, -bottom - known);
@@ -638,7 +639,7 @@ impl App {
             };
             egui::Frame::new().inner_margin(inner).show(ui, |ui| {
                 app.waiting_ui(ui, &items, hero);
-                app.recent_ui(ui, &items, hero);
+                app.recent_ui(ui, &items, hero, page_top + rect.height());
                 app.rest_ui(ui, &lanes);
             });
         });
@@ -919,8 +920,9 @@ impl App {
         r.on_hover_ui(|ui| self.tip_ui(ui, item));
     }
 
-    /// A line or two of covers: what was played last.
-    fn recent_ui(&mut self, ui: &mut egui::Ui, items: &[Item], hero: Option<&Item>) {
+    /// Covers of what was played last: as many lines as the window has room for
+    /// down to `bottom`, but at least one, and two when nothing waits.
+    fn recent_ui(&mut self, ui: &mut egui::Ui, items: &[Item], hero: Option<&Item>, bottom: f32) {
         let c = overview_counts(self.visible_games());
         let games = c.available + c.updating + c.up_to_date + c.unknown;
         if games == 0 {
@@ -938,7 +940,11 @@ impl App {
         };
         let mut recent: Vec<Item> = items.iter().filter(other).filter(fits).cloned().collect();
         recent.sort_by_key(|i| std::cmp::Reverse(i.g.last_played));
-        recent.truncate(tile_columns(ui.available_width()) * if waiting { 1 } else { 2 });
+        let columns = tile_columns(ui.available_width());
+        let line = theme::tile_height(ui, tile_width(ui.available_width(), columns)) + theme::TILE_GAP.y;
+        // The heading of this part takes about 36.
+        let lines = ((bottom - ui.cursor().top() - 36.0) / line).max(if waiting { 1.0 } else { 2.0 });
+        recent.truncate(columns * lines as usize);
         let mut small = format!("{} up to date", c.up_to_date);
         if c.unknown > 0 {
             small.push_str(&format!(" · {} unknown", c.unknown));

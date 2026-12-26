@@ -795,3 +795,28 @@ fn the_overview_shows_how_far_the_first_check_is() {
     until(&mut h, "the first check", |a| a.first_pass_done);
     assert!(h.query_by_label("Launchers checked").is_none());
 }
+
+#[test]
+fn a_tall_window_shows_more_lines_of_covers_on_the_overview() {
+    let base = two_launchers(Arc::default());
+    let fetch = base.fetch.clone();
+    let mut h = on_overview(Backend {
+        fetch: Arc::new(move |id| {
+            let mut r = fetch(id)?;
+            if id == "epic" {
+                r.games = (0..90).map(|i| Game { id: i.to_string(), name: format!("epic {i}"), ..r.games[0].clone() }).collect();
+            }
+            Some(r)
+        }),
+        ..base
+    });
+    let mut lines = |height: f32| {
+        h.set_size(egui::vec2(1100.0, height));
+        h.run_steps(8);
+        let tops: BTreeSet<i32> = h.get_all_by_label_contains(", Up to date, Epic Games").map(|n| n.rect().top() as i32).collect();
+        tops.len()
+    };
+    assert_eq!(lines(720.0), 1);
+    let tall = lines(1400.0);
+    assert!((3..=5).contains(&tall), "{tall}");
+}

@@ -511,7 +511,7 @@ impl App {
     pub(super) fn covers_ui(&mut self, ui: &mut egui::Ui, items: &[Item]) {
         let (full, gap) = (ui.available_width(), theme::TILE_GAP);
         let columns = tile_columns(full);
-        let width = (full - gap.x * (columns as f32 - 1.0)) / columns as f32;
+        let width = tile_width(full, columns);
         let height = theme::tile_height(ui, width);
         let min = ui.cursor().min;
         let focused = ui.memory(|m| m.focused());
@@ -809,6 +809,10 @@ pub(super) fn short_time(minutes: u64) -> String {
 pub(super) fn tile_columns(width: f32) -> usize {
     let gap = theme::TILE_GAP.x;
     (((width + gap) / (theme::TILE_MIN + gap)) as usize).max(1)
+}
+
+pub(super) fn tile_width(full: f32, columns: usize) -> f32 {
+    (full - theme::TILE_GAP.x * (columns as f32 - 1.0)) / columns as f32
 }
 
 fn in_view(ui: &egui::Ui, rect: egui::Rect) -> bool {
