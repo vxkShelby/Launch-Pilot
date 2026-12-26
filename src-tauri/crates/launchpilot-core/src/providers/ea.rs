@@ -56,6 +56,12 @@ const UNINSTALL_KEYS: [&str; 2] = [
 
 pub struct EaProvider;
 
+/// Steam's own uninstall entry of a game it installed, also of EA's games. The
+/// EA app's games have a GUID here; the Steam copy has its row under Steam.
+fn is_steam_entry(key_name: &str) -> bool {
+    key_name.starts_with("Steam App ")
+}
+
 /// `EstimatedSize` (KB) -> bytes; 0 means "not recorded", not "empty game".
 fn estimated_size_bytes(kb: u32) -> Option<u64> {
     (kb != 0).then(|| u64::from(kb) * 1024)
@@ -130,7 +136,7 @@ impl LauncherProvider for EaProvider {
             let Ok(uninstall_key) = hklm.open_subkey(uninstall_path) else {
                 continue;
             };
-            for subkey_name in uninstall_key.enum_keys().flatten() {
+            for subkey_name in uninstall_key.enum_keys().flatten().filter(|k| !is_steam_entry(k)) {
                 let Ok(entry) = uninstall_key.open_subkey(&subkey_name) else {
                     continue;
                 };
@@ -239,7 +245,15 @@ fn display_icon_path(icon: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{display_icon_path, estimated_size_bytes, EaProvider, UpdateStatus};
+    use super::{display_icon_path, estimated_size_bytes, is_steam_entry, EaProvider, UpdateStatus};
+
+    #[test]
+    fn a_game_installed_by_steam_is_not_an_ea_app_game() {
+        assert!(is_steam_entry("Steam App 1172470"));
+        // The Sims 4 and the EA app as registered on the reference machine.
+        assert!(!is_steam_entry("{48EBEBBF-B9F8-4520-A3CF-89A730721917}"));
+        assert!(!is_steam_entry("Steam"));
+    }
 
     #[test]
     fn ea_tmp_file_age_decides_the_status() {

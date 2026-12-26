@@ -21,6 +21,8 @@ UNVERIFIED: nothing in this section was seen in the running app. It has automate
 - A game Steam is installing for the first time is no longer taken for a waiting update: it
   is listed as "Unknown" with the reason, without an Update button, a notification or a
   place in Update all.
+- EA games installed through Steam are no longer listed under the EA app too. UNVERIFIED with
+  a real game: none is installed on the PC this was made on.
 
 ## 0.10.1 - 2026-12-26
 
