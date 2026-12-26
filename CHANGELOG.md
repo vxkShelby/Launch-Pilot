@@ -43,6 +43,8 @@ run on the real files of one PC, and the window parts have automated tests.
   no longer has any game folder listed as a leftover.
 - Battle.net games have the name Battle.net itself gives them ("Overwatch", not
   "Overwatch 2").
+- Wargaming: a note says when Game Center is closed, because its statuses are then
+  only as new as its last check.
 
 ## 0.10.0 - 2026-12-25
 
