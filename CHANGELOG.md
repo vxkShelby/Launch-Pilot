@@ -16,6 +16,9 @@ run on the real files of one PC, and the window parts have automated tests.
   as before. **Privacy:** for this LaunchPilot now reads the app type from Steam's
   local app index (`appcache\appinfo\`). An older Steam client without that folder
   works as before.
+- Epic games show when they were last played, while the older Epic launcher is in
+  use. **Privacy:** read from its local `GameUserSettings.ini`; that file also holds
+  account ids and sign-in data, which LaunchPilot does not use, keep or show.
 - Battle.net games show when they were last played. **Privacy:** read from the
   Battle.net Agent's local file `aggregate.json`.
 

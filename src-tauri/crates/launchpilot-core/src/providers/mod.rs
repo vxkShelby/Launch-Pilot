@@ -35,12 +35,12 @@ pub enum UpdateStatus {
 /// | `installed_build`    | Steam (buildid), Epic, GOG, EA, Battle.net, Wargaming, Prism, AotR |
 /// | `size_bytes`         | Steam (SizeOnDisk), Epic (InstallSize), EA (EstimatedSize, approx.) |
 /// | `last_updated`       | Steam only (LastUpdated, unix seconds)                    |
-/// | `last_played`        | Steam (LastPlayed), Battle.net (aggregate.json), PrismLauncher instances (lastLaunchTime) |
+/// | `last_played`        | Steam (LastPlayed), Epic (GameUserSettings.ini), Battle.net (aggregate.json), PrismLauncher instances (lastLaunchTime) |
 /// | `install_date`       | GOG only (INSTALLDATE, local time string)                 |
 /// | `update_bytes_total`, `update_bytes_done`, `update_scheduled` | Steam only, and only while `status` is `update_available` / `updating` |
 /// | `latest_build`       | Steam (TargetBuildID), GOG, Battle.net (VersionsName), only with a pending update |
 ///
-/// Deliberately NOT populated (no verified source): Epic last-played;
+/// Deliberately NOT populated (no verified source):
 /// Battle.net / Ubisoft / Wargaming sizes (their Uninstall `EstimatedSize` is
 /// empty on the reference machine); GOG size (the registry value there is an
 /// installer stub, not the game size).

@@ -143,6 +143,7 @@ request**, changes none of them and stores none of it.
 | File | What is used |
 |---|---|
 | `<Steam>\appcache\appinfo\appinfo_<xx>.vdf` | Whether Steam calls an installed app a game, a tool or an application |
+| `%LOCALAPPDATA%\EpicGamesLauncher\Saved\Config\WindowsEditor\GameUserSettings.ini` | Only its `LastPlayedGame` lines (game id and time). The file also holds your Epic account id and sign-in data; LaunchPilot reads past them and does not use, keep, show or send them |
 | `%ProgramData%\Battle.net\Agent\aggregate.json` | Product code and last-played time of each installed Battle.net game |
 
 ## Changes to this policy
