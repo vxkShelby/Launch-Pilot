@@ -349,12 +349,47 @@ impl App {
                     };
                     let color = theme::of(ui).error;
                     ui.colored_label(color, format!("Check failed at {at}: {message}{old}"));
+                    self.failed_ui(ui, id, &name, matches!(lane, Lane::Error { retrying: true, .. }));
                 }
             }
             let notice = lane.result().filter(|r| !r.games.is_empty()).and_then(|r| r.notice.clone());
             if let Some(n) = notice {
                 ui.weak(if own || n.starts_with(&name) { n } else { format!("{name}: {n}") });
             }
+        }
+    }
+
+    /// What can be done about a failed check, on the launcher's own page.
+    fn failed_ui(&mut self, ui: &mut egui::Ui, id: &str, name: &str, retrying: bool) {
+        ui.add_space(6.0);
+        ui.scope_builder(line(ui, Id::unique(("failed", id))), |ui| {
+            let words = if retrying { "Retrying…" } else { "Retry" };
+            let b = theme::button(ui, !retrying, egui::Button::new(words));
+            b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, !retrying, format!("Check {name} again")));
+            self.stops.near.push(b.id);
+            if b.clicked() {
+                self.retry(id);
+            }
+            if let Some(launcher) = core::launcher_ids().into_iter().find(|l| *l == id) {
+                self.open_button(ui, launcher, name);
+            }
+        });
+        self.row_msg_ui(ui, &format!("{id}:"));
+        ui.add_space(6.0);
+    }
+
+    /// Opens a launcher when it is pressed.
+    fn open_button(&mut self, ui: &mut egui::Ui, launcher: &'static str, name: &str) {
+        let idle = !self.busy_actions.contains(&format!("{launcher}:"));
+        let b = theme::button(ui, idle, egui::Button::new("Open"));
+        b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, idle, format!("Open {name}")));
+        self.stops.at.insert(b.id, None);
+        if b.clicked() {
+            let launcher = Game {
+                launcher,
+                ..Default::default()
+            };
+            self.run_action(&launcher, name, Ask::Open);
         }
     }
 
@@ -462,17 +497,7 @@ impl App {
                 } else {
                     "no installed games found"
                 });
-                let idle = !self.busy_actions.contains(&key);
-                let b = theme::button(ui, idle, egui::Button::new("Open"));
-                b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, idle, format!("Open {name}")));
-                self.stops.at.insert(b.id, None);
-                if b.clicked() {
-                    let launcher = Game {
-                        launcher: r.id,
-                        ..Default::default()
-                    };
-                    self.run_action(&launcher, &name, Ask::Open);
-                }
+                self.open_button(ui, r.id, &name);
             });
             if let Some(n) = &r.notice {
                 ui.weak(n);

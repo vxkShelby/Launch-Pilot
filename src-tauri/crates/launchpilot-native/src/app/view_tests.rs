@@ -610,3 +610,40 @@ fn a_contrast_theme_shows_a_list_instead_of_empty_covers() {
     h.run();
     assert!(h.get_by_label("epic e, Up to date, Epic Games").rect().height() < tile.height() * 0.7);
 }
+
+#[test]
+fn the_page_of_a_failed_launcher_offers_to_check_again_and_to_open_it() {
+    let reads = Arc::new(Mutex::new(0));
+    let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (count, sent) = (reads.clone(), calls.clone());
+    let mut h = harness_with(Backend {
+        ids: Arc::new(|| vec!["gog".into()]),
+        fetch: Arc::new(move |_| {
+            *count.lock().unwrap() += 1;
+            Some(ProviderResult {
+                id: "gog",
+                name: "gog",
+                games: vec![],
+                running: None,
+                can_launch: true,
+                can_update: true,
+                error: Some("locked".into()),
+                notice: None,
+            })
+        }),
+        action: Arc::new(move |l, g, u| {
+            sent.lock().unwrap().push(format!("{l}:{g}:{u}"));
+            Ok(())
+        }),
+        ..Backend::offline()
+    });
+    h.state_mut().view = View::Launcher("gog".into());
+    h.run();
+    click(&mut h, "Open GOG Galaxy");
+    until(&mut h, "the answer", |a| a.busy_actions.is_empty());
+    assert_eq!(*calls.lock().unwrap(), ["gog::true"]);
+    let before = *reads.lock().unwrap();
+    click(&mut h, "Check GOG Galaxy again");
+    until(&mut h, "the check", |a| !a.refresher.busy());
+    assert_eq!(*reads.lock().unwrap(), before + 1);
+}

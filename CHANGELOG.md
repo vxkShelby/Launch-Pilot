@@ -22,6 +22,7 @@ is updated in the same release. Releases before v0.7.0 have no entries here
 - The day of a scheduled update is no longer cut on its card.
 - With a Windows contrast theme, games are always shown as a list, not as empty covers.
 - In a wide window the columns of the list stay together.
+- The page of a launcher whose check failed has buttons to check it again and to open it.
 
 ## 0.10.0 - 2026-12-25
 
