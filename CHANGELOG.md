@@ -28,6 +28,12 @@ run on the real files of one PC, and the window parts have automated tests.
 - Battle.net games show when they were last played. **Privacy:** read from the
   Battle.net Agent's local file `aggregate.json`.
 
+### Fixes
+- A Steam update that is paused or suspended is no longer shown as "Updating…". It is
+  listed as waiting, with a note. **Privacy:** when an update has started, LaunchPilot
+  reads Steam's local `logs\content_log.txt` to see whether Steam is working on it.
+  UNVERIFIED with a paused update in a real game manifest.
+
 ## 0.10.0 - 2026-12-25
 
 LaunchPilot is rewritten as a native Rust app. UNVERIFIED: nothing in this

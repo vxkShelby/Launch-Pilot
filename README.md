@@ -56,7 +56,7 @@ whether an update is pending, LaunchPilot says **Unknown** instead of guessing.
 
 | Launcher | Detect | Game list | Update status | Launch button | Update trigger |
 |---|:---:|:---:|:---:|:---:|---|
-| **Steam** | ✅ | ✅ | ✅ (`StateFlags` + build id vs. target build id); Workshop items: note only (`appworkshop_<appid>.acf` manifest vs. latest manifest) | ✅ `steam://rungameid/<appid>` | `steam://validate/<appid>` |
+| **Steam** | ✅ | ✅ | ✅ (`StateFlags` + build id vs. target build id; "Updating" only while Steam's `content_log.txt` says the update is running); Workshop items: note only (`appworkshop_<appid>.acf` manifest vs. latest manifest) | ✅ `steam://rungameid/<appid>` | `steam://validate/<appid>` |
 | **Epic Games** | ✅ | ✅ (`.item` manifests; the newer launcher's library format is not read, the section then says so) | live "Updating" (`bIsIncompleteInstall` + staging writes; never seen on a real download, inferred from the manifest fields) | — | none (no update-only mechanism exists; no Update button) |
 | **GOG Galaxy** | ✅ | ✅ | ✅ installed build vs. `content-system.gog.com` (no login) | ✅ exe registered by GOG | `goggalaxy://openGameView/<id>` (opens the game page) |
 | **EA app** | ✅ | ✅ (registry) | live "Updating" (recent `.tmp` staging writes); a stalled `.tmp` shows "Update available" | ✅ exe from the uninstall entry | `origin2://` (opens client) |

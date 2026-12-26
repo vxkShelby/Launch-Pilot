@@ -149,6 +149,7 @@ request**, changes none of them and stores none of it.
 |---|---|
 | `<Steam>\appcache\appinfo\appinfo_<xx>.vdf` | Whether Steam calls an installed app a game, a tool or an application |
 | `<Steam>\userdata\<account>\config\librarycache\<appid>.json` | Title and date of the newest update post Steam cached for an installed game. Other activity in that file is not used |
+| `<Steam>\logs\content_log.txt`, only while Steam has an unfinished update | The last state Steam logged for that game (running, paused, ...) |
 | `%LOCALAPPDATA%\EpicGamesLauncher\Saved\Config\WindowsEditor\GameUserSettings.ini` | Only its `LastPlayedGame` lines (game id and time). The file also holds your Epic account id and sign-in data; LaunchPilot reads past them and does not use, keep, show or send them |
 | `%ProgramData%\Battle.net\Agent\aggregate.json` | Product code and last-played time of each installed Battle.net game |
 
