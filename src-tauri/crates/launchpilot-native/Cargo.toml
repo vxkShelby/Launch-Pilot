@@ -54,5 +54,7 @@ tauri-winres = "0.3"
 
 [dev-dependencies]
 egui_kittest = "0.38.1"
+# Waits for a graphics device in a test; eframe uses it for the same.
+pollster = "1"
 # Throwaway signing keys for the updater tests; rustls uses it already.
 ring = "0.17"

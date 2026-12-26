@@ -12,6 +12,8 @@ is updated in the same release. Releases before v0.7.0 have no entries here
   the first such name is shown, instead of boxes.
 - The taskbar button shows again how many requests of Update all are sent. UNVERIFIED on
   a real taskbar.
+- If the window cannot be opened with the graphics card, LaunchPilot tries once more with
+  the software renderer of Windows. UNVERIFIED with a real broken driver.
 
 ## 0.10.0 - 2026-12-25
 

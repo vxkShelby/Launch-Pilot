@@ -259,33 +259,38 @@ fn main() {
     if flag("--offscreen") {
         vp = vp.with_position([-20000.0, -20000.0]).with_active(false);
     }
-    let options = eframe::NativeOptions {
-        viewport: vp,
-        wgpu_options: gpu::options(),
-        ..Default::default()
-    };
     let metrics_file = arg("--metrics");
-    let result = eframe::run_native(
-        "LaunchPilot",
-        options,
-        Box::new(move |cc| {
+    // Taken by the window that opens.
+    let app = std::cell::RefCell::new(Some(app));
+    let open = |software| {
+        let options = eframe::NativeOptions {
+            viewport: vp.clone(),
+            wgpu_options: gpu::options(software),
+            ..Default::default()
+        };
+        let creator = |cc: &eframe::CreationContext| {
             // Our own Ctrl +/-/0 steps (100..200 %) replace egui's free zoom.
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
             let _ = wake.ctx.set(cc.egui_ctx.clone());
+            let mut app = app.take().expect("one window per start");
             app.window_opened();
             STARTUP_DONE.store(true, Ordering::SeqCst);
+            let metrics_file = metrics_file.clone();
             Ok(Box::new(NativeApp {
                 app,
                 metrics_file,
                 taskbar: None,
-            }))
-        }),
-    );
+            }) as Box<dyn eframe::App>)
+        };
+        eframe::run_native("LaunchPilot", options, Box::new(creator)).inspect_err(|e| {
+            let renderer = if software { " with the software renderer" } else { "" };
+            launchpilot_core::log_crash(&format!("native: could not open the window{renderer}: {e}"));
+        })
+    };
+    let result = gpu::start(open, || app.borrow().is_none());
     // For example no usable Direct3D 12 device.
     if let Err(e) = result {
-        let message = format!("could not open the window: {e}");
-        launchpilot_core::log_crash(&format!("native: {message}"));
-        launchpilot_core::fatal::show_fatal_error(&message);
+        launchpilot_core::fatal::show_fatal_error(&format!("could not open the window: {e}"));
         std::process::exit(1);
     }
 }

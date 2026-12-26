@@ -2674,6 +2674,7 @@ dependencies = [
  "image",
  "launchpilot-core",
  "minisign-verify",
+ "pollster",
  "reqwest 0.12.28",
  "ring",
  "semver",
