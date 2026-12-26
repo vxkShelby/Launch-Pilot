@@ -560,3 +560,23 @@ fn nothing_lies_on_a_cover_and_only_mixed_views_name_the_launcher() {
     let tile = h.get_by_label("steam c, Up to date, Steam").rect();
     assert!(painted(&h).iter().all(|(r, g)| !tile.contains(r.center()) || !g.elided));
 }
+
+#[test]
+fn a_low_window_still_shows_the_buttons_and_the_games_below_the_picture() {
+    let mut h = on_overview(two_launchers(Arc::default()));
+    h.set_size(egui::vec2(800.0, 500.0));
+    h.run_steps(8);
+    let tile = h.get_by_label("epic e, Up to date, Epic Games").rect();
+    assert!(tile.top() + 25.0 < h.state().list_rect.bottom(), "{tile:?}");
+    h.get_by_label("Update steam b: asks Steam to verify it");
+    // Text of 200 % in 800 x 600.
+    h.state_mut().prefs.text_pct = 200;
+    h.set_size(egui::vec2(400.0, 300.0));
+    h.run_steps(8);
+    let page = h.state().list_rect;
+    assert!(page.height() < 300.0, "{page:?}");
+    for button in ["Update steam b: asks Steam to verify it", "Launch steam b"] {
+        let b = h.get_by_label(button).rect();
+        assert!(page.contains_rect(b), "{b:?} in {page:?}");
+    }
+}

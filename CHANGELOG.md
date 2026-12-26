@@ -17,6 +17,8 @@ is updated in the same release. Releases before v0.7.0 have no entries here
 - Turning animations off or on in Windows takes effect while LaunchPilot runs.
 - The icon of the launcher stands beside the status under a cover, not on the picture, and
   is left out on the page of one launcher.
+- In a low window or with large text, the picture of the Overview is smaller and its buttons
+  stay in view.
 
 ## 0.10.0 - 2026-12-25
 

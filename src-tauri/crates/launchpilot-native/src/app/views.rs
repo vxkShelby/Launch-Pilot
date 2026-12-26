@@ -603,19 +603,21 @@ impl App {
         let mut below = ui.new_child(egui::UiBuilder::new().id_salt("overview").max_rect(rect));
         let text_height = Id::unique("hero text");
         let known: f32 = ui.data(|d| d.get_temp(text_height)).unwrap_or(120.0);
-        let height = theme::HERO.max(top - page.top() + known + theme::HERO_BOTTOM + 8.0);
+        let bottom = if page.height() < LOW { 16.0 } else { theme::HERO_BOTTOM };
+        let least = theme::HERO.min((page.height() * 0.42).max(170.0));
+        let height = least.max(top - page.top() + known + bottom + 8.0);
         let scrolled = self.scroll(&mut below, |app, ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let (space, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height - (top - page.top())), egui::Sense::hover());
             let width = theme::HERO_TEXT.min(space.width() - 2.0 * theme::HERO_LEFT);
-            let at = space.left_bottom() + egui::vec2(theme::HERO_LEFT, -theme::HERO_BOTTOM - known);
+            let at = space.left_bottom() + egui::vec2(theme::HERO_LEFT, -bottom - known);
             let mut words = ui.new_child(
                 egui::UiBuilder::new()
                     .id_salt("hero")
                     .max_rect(egui::Rect::from_min_size(at, egui::vec2(width, known))),
             );
             theme::over_art(&mut words);
-            app.hero_ui(&mut words, hero);
+            app.hero_ui(&mut words, hero, page.height());
             let used = words.min_rect().height();
             if (used - known).abs() > 0.5 {
                 ui.data_mut(|d| d.insert_temp(text_height, used));
@@ -652,15 +654,15 @@ impl App {
     }
 
     /// The words on the picture.
-    fn hero_ui(&mut self, ui: &mut egui::Ui, hero: Option<&Item>) {
+    fn hero_ui(&mut self, ui: &mut egui::Ui, hero: Option<&Item>, page: f32) {
         let c = overview_counts(self.visible_games());
         let pending = hero.filter(|i| matches!(i.mark(), theme::Mark::Status(s) if logic::is_pending_status(s)));
         let Some(item) = pending else {
-            return self.quiet_hero_ui(ui, hero.filter(|_| self.first_pass_done), &c);
+            return self.quiet_hero_ui(ui, hero.filter(|_| self.first_pass_done), &c, page);
         };
         let g = item.g;
         let key = item.key();
-        self.hero_title(ui, item);
+        self.hero_title(ui, item, page);
         let words = match view::percent(g) {
             Some(p) => format!("Updating · {p}"),
             None => theme::status_word(g.status).into(),
@@ -669,11 +671,11 @@ impl App {
         ui.add_space(10.0);
         if self.row_msgs.contains_key(&key) {
             self.row_msg_ui(ui, &key);
-        } else {
+        } else if page >= VERY_LOW {
             let (first, rest) = hero_facts(item);
             two_tone(ui, &first, &rest);
         }
-        ui.add_space(16.0);
+        ui.add_space(if page < LOW { 10.0 } else { 16.0 });
         ui.scope_builder(line(ui, Id::unique(("hero", &key))), |ui| {
             ui.style_mut().text_styles.insert(egui::TextStyle::Button, theme::bold(15.0));
             let mut near = Vec::new();
@@ -703,9 +705,9 @@ impl App {
         });
     }
 
-    fn hero_title(&mut self, ui: &mut egui::Ui, item: &Item) {
+    fn hero_title(&mut self, ui: &mut egui::Ui, item: &Item, page: f32) {
         let g = item.g;
-        let logo = (!theme::plain(ui)).then(|| self.covers.get(g.launcher, &g.id, Use::Logo)).flatten();
+        let logo = (!theme::plain(ui) && page >= LOW).then(|| self.covers.get(g.launcher, &g.id, Use::Logo)).flatten();
         let r = match logo {
             Some(t) => {
                 let r = theme::logo(ui, &t);
@@ -713,7 +715,7 @@ impl App {
                 r
             }
             None => {
-                let words = RichText::new(&g.name).font(theme::bold(32.0)).color(theme::of(ui).text);
+                let words = RichText::new(&g.name).font(theme::bold(if page < LOW { 24.0 } else { 32.0 })).color(theme::of(ui).text);
                 let r = ui.add(egui::Label::new(words).wrap());
                 ui.add_space(8.0);
                 r
@@ -744,7 +746,7 @@ impl App {
     }
 
     /// Nothing waits, or nothing is known yet.
-    fn quiet_hero_ui(&mut self, ui: &mut egui::Ui, played: Option<&Item>, c: &logic::OverviewCounts) {
+    fn quiet_hero_ui(&mut self, ui: &mut egui::Ui, played: Option<&Item>, c: &logic::OverviewCounts, page: f32) {
         let visible = self.visible_games().count();
         let ignored = self.ok_results().map(|(_, r)| r.games.len()).sum::<usize>() - visible;
         let failed = self.failed_names();
@@ -781,8 +783,9 @@ impl App {
         if !failed.is_empty() {
             bits.push(format!("check failed: {}", failed.join(", ")));
         }
-        if let Some(i) = played {
-            self.hero_title(ui, i);
+        // The button below names it too.
+        if let Some(i) = played.filter(|_| page >= VERY_LOW) {
+            self.hero_title(ui, i, page);
         }
         let title = ui.label(RichText::new(head).font(theme::bold(26.0)).color(theme::of(ui).text));
         mark_heading(&title, head);
@@ -1196,6 +1199,11 @@ fn head(ui: &mut egui::Ui, title: &str, note: &str, end: impl FnOnce(&mut egui::
     });
     ui.add_space(6.0);
 }
+
+/// The Overview's page is so low that the words on the picture must be short.
+const LOW: f32 = 480.0;
+/// Only the name, the status and the buttons fit.
+const VERY_LOW: f32 = 400.0;
 
 /// Widgets at the right end of a line, or on the next one if they do not fit.
 /// Their width is known from the last frame.
