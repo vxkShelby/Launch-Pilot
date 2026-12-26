@@ -25,6 +25,8 @@ UNVERIFIED: nothing in this section was seen in the running app. It has automate
   a real game: none is installed on the PC this was made on.
 - When a check failed, the message after a refresh says so and no longer just "no updates",
   while the list still shows updates from the check before.
+- Leftover folders: the tip on an unknown size also names a folder that cannot be read as a
+  possible reason.
 
 ## 0.10.1 - 2026-12-26
 

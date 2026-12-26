@@ -585,7 +585,9 @@ impl App {
                     ui.label(&l.path_display);
                     let size = ui.weak(l.size_bytes.map_or("size unknown".into(), |b| format_size(Some(b))));
                     if l.size_bytes.is_none() {
-                        size.on_hover_text("Too many files to count within the time limit; no partial sum is shown");
+                        size.on_hover_text(
+                            "Could not be counted: too many files, or a folder that cannot be read. No partial sum is shown",
+                        );
                     }
                     let b = ui.small_button("Copy path");
                     let name = format!("Copy path {}", l.path_display);
