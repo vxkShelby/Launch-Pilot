@@ -567,7 +567,7 @@ impl App {
     fn rows_ui(&mut self, ui: &mut egui::Ui, items: &[Item]) {
         let min = ui.cursor().min;
         let full = ui.available_width();
-        let columns = theme::Columns::new(min.x, full);
+        let columns = theme::Columns::new(min.x, full, !theme::plain(ui));
         let focused = ui.memory(|m| m.focused());
         for (i, item) in items.iter().enumerate() {
             let top = min + egui::vec2(0.0, i as f32 * theme::ROW);

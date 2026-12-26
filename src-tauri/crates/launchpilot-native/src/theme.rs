@@ -975,14 +975,14 @@ const THUMB: Vec2 = vec2(48.0, 22.0);
 const BUTTON: f32 = 70.0;
 
 impl Columns {
-    pub fn new(left: f32, width: f32) -> Columns {
+    pub fn new(left: f32, width: f32, thumbs: bool) -> Columns {
         // Wider, the eye loses the row between the name and the rest.
         let width = width.min(1180.0);
         let build = width >= 820.0;
         let played = width >= 620.0;
         // Only at 175 % text and more in the smallest window.
         let size = width >= 460.0;
-        let thumb = if width >= 380.0 { THUMB.x + 10.0 } else { 0.0 };
+        let thumb = if thumbs && width >= 380.0 { THUMB.x + 10.0 } else { 0.0 };
         let status = 142.0;
         let download = if build { 156.0 } else { 118.0 };
         let fixed = thumb + 26.0 + status + if size { 82.0 } else { 0.0 } + BUTTON;
@@ -1586,8 +1586,9 @@ mod tests {
 
     #[test]
     fn a_wide_list_keeps_its_columns_together() {
-        let c = Columns::new(0.0, 1700.0);
+        let c = Columns::new(0.0, 1700.0, true);
         assert!(c.status - c.name.0 < 520.0 && c.button < 1180.0);
-        assert_eq!(Columns::new(0.0, 900.0).button, 900.0 - BUTTON);
+        assert_eq!(Columns::new(0.0, 900.0, true).button, 900.0 - BUTTON);
+        assert_eq!(Columns::new(5.0, 900.0, false).name.0, 5.0, "no gap where a picture would be");
     }
 }

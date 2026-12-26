@@ -420,7 +420,7 @@ impl App {
                 app.news_ui(ui);
                 if app.layout(ui) == GameLayout::List && tools {
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
-                    theme::list_header(ui, rect, &theme::Columns::new(rect.left(), rect.width()));
+                    theme::list_header(ui, rect, &theme::Columns::new(rect.left(), rect.width(), !theme::plain(ui)));
                 }
             });
         };
