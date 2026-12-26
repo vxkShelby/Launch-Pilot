@@ -664,3 +664,18 @@ fn the_list_shows_what_it_is_sorted_by() {
     h.run();
     assert!(painted(&h).iter().any(|(_, g)| g.text() == "Updated"));
 }
+
+#[test]
+fn a_dialog_shows_only_messages_from_after_it_opened() {
+    let mut h = harness_with(two_launchers(Arc::default()));
+    h.state_mut().say("from before");
+    click(&mut h, "steam c, Up to date, Steam");
+    let shown = |h: &Ui, words: &str| {
+        let shapes = &h.output().shapes;
+        shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == words && s.clip_rect.is_positive()))
+    };
+    assert!(!shown(&h, "from before"));
+    h.state_mut().say("from now");
+    h.run();
+    assert!(shown(&h, "from now"));
+}

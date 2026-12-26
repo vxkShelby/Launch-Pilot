@@ -212,6 +212,8 @@ pub struct App {
     /// A dialog was open when this frame began: it shows the messages, not the
     /// status bar. Never both in one frame, their ids are the same.
     said_in_dialog: bool,
+    /// `said_count` when the dialog opened: older messages are not about it.
+    said_before_dialog: u64,
     changes_line: String,
     last_checked: Option<u64>,
     last_pass_started: Option<Instant>,
@@ -342,6 +344,7 @@ impl App {
             said: Vec::new(),
             said_count: 0,
             said_in_dialog: false,
+            said_before_dialog: 0,
             changes_line: String::new(),
             last_checked: None,
             last_pass_started: None,

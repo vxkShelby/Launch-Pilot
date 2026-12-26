@@ -24,6 +24,7 @@ is updated in the same release. Releases before v0.7.0 have no entries here
 - In a wide window the columns of the list stay together.
 - The page of a launcher whose check failed has buttons to check it again and to open it.
 - Sorted by "Recently updated" or "Most played", the last column of the list shows that value.
+- A message from before no longer appears in a dialog that is opened later.
 
 ## 0.10.0 - 2026-12-25
 

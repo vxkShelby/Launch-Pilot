@@ -113,6 +113,7 @@ impl App {
     pub(super) fn open_dialog(&mut self, dialog: Dialog, focus: &'static str) {
         self.dialog = Some(dialog);
         self.dialog_focus = Some(focus);
+        self.said_before_dialog = self.said_count;
         self.dialog_seq += 1;
         self.load_deadline = None;
     }
@@ -283,7 +284,7 @@ impl App {
                 });
             ui.separator();
             if self.said_in_dialog {
-                self.said_ui(ui, |_| false);
+                self.said_ui(ui, |m| m.n <= self.said_before_dialog);
             }
             // Fixed ids: a new message above must not take the focus from Close.
             ui.scope_builder(line(ui, Id::unique(("dialog actions", &title))), |ui| {
