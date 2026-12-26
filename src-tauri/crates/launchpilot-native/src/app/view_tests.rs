@@ -442,10 +442,394 @@ fn high_contrast_asks_for_no_pictures() {
 }
 
 #[test]
-fn without_animations_in_windows_nothing_moves() {
+fn animations_follow_the_windows_setting_while_running() {
     let mut h = harness_with(two_launchers(Arc::default()));
-    h.state_mut().animations = false;
-    h.state_mut().look = None;
+    for on in [false, true] {
+        h.state().animations.store(on, std::sync::atomic::Ordering::Relaxed);
+        h.run();
+        assert_eq!(h.state().look, Some((None, on)));
+    }
+}
+
+/// Every line of text in the last frame.
+fn painted(h: &Ui) -> Vec<(egui::Rect, Arc<egui::Galley>)> {
+    fn walk(s: &egui::Shape, out: &mut Vec<(egui::Rect, Arc<egui::Galley>)>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) => out.push((t.visual_bounding_rect(), t.galley.clone())),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|s| walk(&s.shape, &mut out));
+    out
+}
+
+#[test]
+fn a_long_launcher_name_is_never_cut_in_the_sidebar() {
+    const LONG: [(&str, &str); 2] = [("rockstar", "Rockstar Games Launcher"), ("wargaming", "Wargaming Game Center")];
+    let mut h = harness_with(Backend {
+        ids: Arc::new(|| LONG.map(|l| l.0.to_string()).to_vec()),
+        fetch: Arc::new(|id: &str| {
+            let id = LONG.iter().find(|l| l.0 == id)?.0;
+            // A badge of three digits takes the most room.
+            let games = (0..150).map(|i| Game {
+                launcher: id,
+                id: i.to_string(),
+                name: format!("Game {i}"),
+                status: UpdateStatus::UpdateAvailable,
+                ..Default::default()
+            });
+            Some(ProviderResult {
+                id,
+                name: id,
+                games: games.collect(),
+                running: None,
+                can_launch: true,
+                can_update: true,
+                error: None,
+                notice: None,
+            })
+        }),
+        ..Backend::offline()
+    });
+    h.set_size(egui::vec2(1100.0, 720.0));
+    for (id, name) in LONG {
+        // Chosen, it is bold.
+        for view in [View::All, View::Launcher(id.into())] {
+            h.state_mut().view = view;
+            h.run();
+            let entry = h.get_by_label(&format!("{name}, 150 games, 150 updates")).rect();
+            let texts = painted(&h);
+            let inside = |r: &egui::Rect| entry.contains(r.center());
+            let (at, text) = texts.iter().find(|(r, g)| inside(r) && g.text() == name).unwrap();
+            assert!(!text.elided && entry.contains_rect(*at), "{name}: {at:?} in {entry:?}");
+            let (badge, _) = texts.iter().find(|(r, g)| inside(r) && g.text() == "150").unwrap();
+            assert!(at.right() < badge.left(), "{name}: {at:?} under {badge:?}");
+        }
+    }
+}
+
+/// Same numbers as the web app: launcher calls done, gone once all are sent.
+#[test]
+fn the_taskbar_button_counts_the_requests_of_update_all() {
+    let base = updates(Arc::default(), false);
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (wait, action) = (Mutex::new(wait), base.action.clone());
+    let mut h = harness_with(Backend {
+        action: Arc::new(move |l, g, u| {
+            wait.lock().unwrap().recv().unwrap();
+            action(l, g, u)
+        }),
+        ..base
+    });
+    assert_eq!(h.state().taskbar_progress(), None);
+    click(&mut h, "Update all, 6 games");
+    assert_eq!(h.state().taskbar_progress(), None, "nothing is sent yet");
+    press(&mut h, "Send and open");
+    // EA, GOG and two Steam games.
+    for done in 0..4 {
+        until(&mut h, "the next step", |a| a.taskbar_progress() == Some((done, 4)));
+        go.send(()).unwrap();
+    }
+    until(&mut h, "the end", |a| a.taskbar_progress().is_none());
+}
+
+#[test]
+fn nothing_lies_on_a_cover_and_only_mixed_views_name_the_launcher() {
+    let mut h = harness_with(two_launchers(Arc::default()));
+    // The letter that stands for Steam's icon; the art without a picture has a big one.
+    let marks = |h: &Ui| {
+        let tile = h.get_by_label("steam c, Up to date, Steam").rect();
+        let small = |(r, g): &&(egui::Rect, Arc<egui::Galley>)| tile.contains(r.center()) && g.text() == "S" && r.height() < 20.0;
+        let found: Vec<f32> = painted(h).iter().filter(small).map(|(r, _)| tile.bottom() - r.top()).collect();
+        found
+    };
+    let mixed = marks(&h);
+    assert!(mixed.len() == 1 && mixed[0] < 25.0, "in the strip under the cover: {mixed:?}");
+    h.state_mut().view = View::Launcher("steam".into());
     h.run();
-    assert_eq!(h.ctx.global_style().animation_time, 0.0);
+    assert!(marks(&h).is_empty());
+    // It leaves the word its room.
+    let tile = h.get_by_label("steam c, Up to date, Steam").rect();
+    assert!(painted(&h).iter().all(|(r, g)| !tile.contains(r.center()) || !g.elided));
+}
+
+#[test]
+fn a_low_window_still_shows_the_buttons_and_the_games_below_the_picture() {
+    let mut h = on_overview(two_launchers(Arc::default()));
+    // The harness has a margin of 8 around the app.
+    h.set_size(egui::vec2(816.0, 516.0));
+    h.run_steps(8);
+    let tile = h.get_by_label("epic e, Up to date, Epic Games").rect();
+    assert!(tile.top() + 25.0 < h.state().list_rect.bottom(), "{tile:?}");
+    h.get_by_label("Update steam b: asks Steam to verify it");
+    // Text of 200 % in 800 x 600.
+    h.state_mut().prefs.text_pct = 200;
+    h.set_size(egui::vec2(832.0, 632.0));
+    h.run_steps(8);
+    let page = h.state().list_rect;
+    assert!(page.height() < 300.0, "{page:?}");
+    for button in ["Update steam b: asks Steam to verify it", "Launch steam b"] {
+        let b = h.get_by_label(button).rect();
+        assert!(page.contains_rect(b), "{b:?} in {page:?}");
+    }
+}
+
+#[test]
+fn the_day_of_a_scheduled_update_is_never_cut_on_its_card() {
+    let mut h = on_overview(shots::library());
+    for size in [[1100.0, 720.0], [800.0, 720.0]] {
+        h.set_size(size.into());
+        h.run_steps(8);
+        let card = h.get_by_label("ELDEN RING, Update available, Steam").rect();
+        let texts = painted(&h);
+        let on_card: Vec<_> = texts.iter().filter(|(r, _)| card.contains(r.center())).collect();
+        assert!(on_card.iter().any(|(_, g)| g.text() == "Update"));
+        for (_, g) in on_card {
+            assert!(!g.elided, "{} at {size:?}", g.text());
+        }
+    }
+}
+
+#[test]
+fn a_contrast_theme_shows_a_list_instead_of_empty_covers() {
+    let mut h = harness_with(two_launchers(Arc::default()));
+    let tile = h.get_by_label("steam c, Up to date, Steam").rect();
+    *h.state().contrast.lock().unwrap() = Some(contrast::TEST_PALETTE);
+    h.run();
+    assert_eq!(h.get_by_label("steam c, Up to date, Steam").rect().height(), theme::ROW);
+    assert!(h.query_by_label("Layout: Covers").is_none(), "there is nothing to choose");
+    assert_eq!(h.state().prefs.layout, GameLayout::Covers, "the choice is kept");
+    h.state_mut().view = View::Overview;
+    h.run();
+    assert!(h.get_by_label("epic e, Up to date, Epic Games").rect().height() < tile.height() * 0.7);
+}
+
+#[test]
+fn the_page_of_a_failed_launcher_offers_to_check_again_and_to_open_it() {
+    let reads = Arc::new(Mutex::new(0));
+    let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (count, sent) = (reads.clone(), calls.clone());
+    let mut h = harness_with(Backend {
+        ids: Arc::new(|| vec!["gog".into()]),
+        fetch: Arc::new(move |_| {
+            *count.lock().unwrap() += 1;
+            Some(ProviderResult {
+                id: "gog",
+                name: "gog",
+                games: vec![],
+                running: None,
+                can_launch: true,
+                can_update: true,
+                error: Some("locked".into()),
+                notice: None,
+            })
+        }),
+        action: Arc::new(move |l, g, u| {
+            sent.lock().unwrap().push(format!("{l}:{g}:{u}"));
+            Ok(())
+        }),
+        ..Backend::offline()
+    });
+    h.state_mut().view = View::Launcher("gog".into());
+    h.run();
+    click(&mut h, "Open GOG Galaxy");
+    until(&mut h, "the answer", |a| a.busy_actions.is_empty());
+    assert_eq!(*calls.lock().unwrap(), ["gog::true"]);
+    let before = *reads.lock().unwrap();
+    click(&mut h, "Check GOG Galaxy again");
+    until(&mut h, "the check", |a| !a.refresher.busy());
+    assert_eq!(*reads.lock().unwrap(), before + 1);
+}
+
+#[test]
+fn the_list_shows_what_it_is_sorted_by() {
+    let mut h = harness_with(shots::library());
+    h.state_mut().prefs.layout = GameLayout::List;
+    h.set_size(egui::vec2(1100.0, 720.0));
+    h.state_mut().prefs.sort = SortMode::PlayTime;
+    h.run_steps(8);
+    let row = h.get_by_label("ELDEN RING, Update available, Steam").rect();
+    let texts = painted(&h);
+    assert!(texts.iter().any(|(_, g)| g.text() == "Play time"));
+    let time = list::short_time(12_240);
+    assert!(
+        texts.iter().any(|(r, g)| row.contains(r.center()) && g.text() == time && !g.elided),
+        "{time}"
+    );
+    h.state_mut().prefs.sort = SortMode::LastUpdated;
+    h.run();
+    assert!(painted(&h).iter().any(|(_, g)| g.text() == "Updated"));
+}
+
+#[test]
+fn a_dialog_shows_only_messages_from_after_it_opened() {
+    let mut h = harness_with(two_launchers(Arc::default()));
+    h.state_mut().say("from before");
+    click(&mut h, "steam c, Up to date, Steam");
+    let shown = |h: &Ui, words: &str| {
+        let shapes = &h.output().shapes;
+        shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == words && s.clip_rect.is_positive()))
+    };
+    assert!(!shown(&h, "from before"));
+    h.state_mut().say("from now");
+    h.run();
+    assert!(shown(&h, "from now"));
+}
+
+#[test]
+fn the_strip_under_a_waiting_cover_sends_the_update_and_opens_nothing() {
+    let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+    let mut h = harness_with(updates(calls.clone(), false));
+    let tile = h.get_by_label("steam 1, Update available, Steam").rect();
+    let strip = h.get_by_label("Update steam 1: asks Steam to verify it").rect();
+    assert_eq!(strip.bottom(), tile.bottom());
+    assert!(strip.height() < 30.0);
+    // A launcher that can only be opened has no Update to offer.
+    h.get_by_label("ea 1, Update available, EA app");
+    assert!(h.query_by_label_contains("Open launcher to update").is_none());
+    click(&mut h, "Update steam 1: asks Steam to verify it");
+    until(&mut h, "the answer", |a| a.busy_actions.is_empty());
+    assert_eq!(*calls.lock().unwrap(), ["steam:1:true"]);
+    assert!(h.state().dialog.is_none());
+    click(&mut h, "steam 1, Update available, Steam");
+    assert!(h.state().dialog.is_some(), "the cover opens the game");
+}
+
+#[test]
+fn a_cover_has_no_update_button_where_no_update_can_be_started() {
+    let base = two_launchers(Arc::default());
+    let fetch = base.fetch.clone();
+    let h = harness_with(Backend {
+        fetch: Arc::new(move |id| {
+            let mut r = fetch(id)?;
+            r.can_update = false;
+            Some(r)
+        }),
+        ..base
+    });
+    h.get_by_label("steam a, Update available, Steam");
+    assert!(h.query_by_label_contains("Update steam").is_none());
+}
+
+#[test]
+fn a_right_click_offers_only_what_the_game_can_do() {
+    let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sent = calls.clone();
+    let mut h = harness_with(Backend {
+        action: Arc::new(move |l, g, u| {
+            sent.lock().unwrap().push(format!("{l}:{g}:{u}"));
+            Ok(())
+        }),
+        ..two_launchers(Arc::default())
+    });
+    h.set_size(egui::vec2(1100.0, 720.0));
+    for layout in GameLayout::ALL {
+        h.state_mut().prefs.layout = layout.0;
+        h.run();
+        h.get_by_label("steam c, Up to date, Steam").click_secondary();
+        h.run();
+        h.get_by_label("Launch steam c");
+        assert!(h.query_by_label("Ignore this update of steam c").is_none());
+        assert!(h.query_by_label_contains("Update steam c").is_none());
+        assert!(h.state().dialog.is_none());
+        click(&mut h, "Launch steam c");
+        until(&mut h, "the answer", |a| a.busy_actions.is_empty());
+        assert!(h.query_by_label("Launch steam c").is_none(), "it closes");
+        assert_eq!(std::mem::take(&mut *calls.lock().unwrap()), ["steam:c:false"]);
+    }
+    h.get_by_label("steam a, Update available, Steam").click_secondary();
+    h.run();
+    click(&mut h, "Ignore this update of steam a");
+    assert!(h.state().prefs.ignored.contains_key("steam:a"));
+    h.get_by_label("steam a, Update available, Steam, ignored").click_secondary();
+    h.run();
+    assert!(h.query_by_label_contains("Update steam a").is_none());
+    click(&mut h, "Restore steam a: stop ignoring its update");
+    assert!(h.state().prefs.ignored.is_empty());
+    assert!(calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn settings_are_chosen_from_segments() {
+    let mut h = harness_with(two_launchers(Arc::default()));
+    click(&mut h, "Settings");
+    for name in ["Auto-refresh: 60 min", "Theme: Light", "Text size: 110 %", "Show games as: List"] {
+        click(&mut h, name);
+        assert_eq!(h.get_by_label(name).accesskit_node().role(), egui::accesskit::Role::RadioButton);
+    }
+    let p = &h.state().prefs;
+    assert_eq!(
+        (p.refresh_minutes, p.theme, p.text_pct, p.layout),
+        (60, Theme::Light, 110, GameLayout::List)
+    );
+}
+
+#[test]
+fn the_overview_shows_how_far_the_first_check_is() {
+    let gate = Arc::new(Mutex::new(()));
+    let (wait, base) = (gate.clone(), two_launchers(Arc::default()));
+    let fetch = base.fetch.clone();
+    let held = gate.lock().unwrap();
+    let backend = Backend {
+        fetch: Arc::new(move |id| {
+            if id == "steam" {
+                drop(wait.lock());
+            }
+            fetch(id)
+        }),
+        ..base
+    };
+    let app = App::new(backend, Prefs::default(), fake_shell(), Arc::new(|| {}));
+    let mut h = Harness::new_ui_state(
+        |ui, app: &mut App| {
+            app.tick();
+            app.ui(ui);
+        },
+        app,
+    );
+    until(&mut h, "Epic", |a| a.refresher.settled == 1);
+    let bar = h.get_by_role_and_label(egui::accesskit::Role::ProgressIndicator, "Launchers checked");
+    assert_eq!(bar.accesskit_node().numeric_value(), Some(50.0));
+    h.get_by_label_contains("1 of 2 launchers answered");
+    drop(held);
+    until(&mut h, "the first check", |a| a.first_pass_done);
+    assert!(h.query_by_label("Launchers checked").is_none());
+}
+
+#[test]
+fn a_tall_window_shows_more_lines_of_covers_on_the_overview() {
+    let base = two_launchers(Arc::default());
+    let fetch = base.fetch.clone();
+    let mut h = on_overview(Backend {
+        fetch: Arc::new(move |id| {
+            let mut r = fetch(id)?;
+            if id == "epic" {
+                r.games = (0..90)
+                    .map(|i| Game {
+                        id: i.to_string(),
+                        name: format!("epic {i}"),
+                        ..r.games[0].clone()
+                    })
+                    .collect();
+            }
+            Some(r)
+        }),
+        ..base
+    });
+    let mut lines = |height: f32| {
+        h.set_size(egui::vec2(1100.0, height));
+        h.run_steps(8);
+        let tops: BTreeSet<i32> = h
+            .get_all_by_label_contains(", Up to date, Epic Games")
+            .map(|n| n.rect().top() as i32)
+            .collect();
+        tops.len()
+    };
+    assert_eq!(lines(720.0), 1);
+    let tall = lines(1400.0);
+    assert!((3..=5).contains(&tall), "{tall}");
 }

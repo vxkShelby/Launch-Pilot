@@ -154,7 +154,7 @@ fn render(h: &Harness<'static, App>, textures: &Textures) -> egui::IconData {
 const DAY: u64 = 86_400;
 
 /// A library like a real one, with a launcher for every state.
-fn library() -> Backend {
+pub(super) fn library() -> Backend {
     use UpdateStatus::*;
     let gb = |n: f64| Some((n * 1_073_741_824.0) as u64);
     let played = |days: u64| Some(1_795_900_000 - days * DAY);
@@ -331,8 +331,9 @@ fn real_library(done: bool) -> Backend {
         game("ea", "Battlefield 2042", Unknown, 96.9, 0, ""),
         game("battlenet", "Overwatch 2", UpToDate, 36.0, 22, "2.14"),
         game("ubisoft", "Anno 1800", UpToDate, 66.1, 15, "17.3"),
+        game("wargaming", "World of Warships", UpdateAvailable, 71.0, 9, "14.1"),
     ];
-    const IDS: [&str; 6] = ["steam", "epic", "gog", "ea", "battlenet", "ubisoft"];
+    const IDS: [&str; 8] = ["steam", "epic", "gog", "ea", "battlenet", "ubisoft", "rockstar", "wargaming"];
     Backend {
         ids: Arc::new(|| IDS.map(String::from).to_vec()),
         fetch: Arc::new(move |id: &str| {
@@ -452,6 +453,14 @@ fn save_shots() {
         save(&name("overview"), &mut s);
         show(&mut s, View::All, Covers);
         save(&name("all-games"), &mut s);
+        s.h.run_steps(2); // LP_ONLY may have skipped the picture, and with it the frame
+        if s.h.query_by_label("Update Counter-Strike 2: asks Steam to verify it").is_some() {
+            s.h.get_by_label("Update Counter-Strike 2: asks Steam to verify it").hover();
+            save(&name("cover-update"), &mut s);
+            s.h.get_by_label("Counter-Strike 2, Update available, Steam").click_secondary();
+            save(&name("game-menu"), &mut s);
+            s.h.key_press(Key::Escape);
+        }
         show(&mut s, View::All, List);
         save(&name("all-games-list"), &mut s);
         show(&mut s, steam(), Covers);
@@ -515,6 +524,8 @@ fn save_shots() {
         save(&name("overview-text-200"), &mut s);
         show(&mut s, View::All, List);
         save(&name("all-games-list-text-200"), &mut s);
+        s.h.set_size(egui::vec2(1920.0, 1080.0));
+        save(&name("all-games-list-text-200-1920"), &mut s);
     }
     let slow = Backend {
         fetch: Arc::new(|_| {
@@ -523,6 +534,34 @@ fn save_shots() {
         }),
         ..library()
     };
+    let names = [
+        "原神",
+        "崩坏：星穹铁道",
+        "黑神話：悟空",
+        "ゼルダの伝説",
+        "ファイナルファンタジー XIV",
+        "검은사막",
+        "NieR:Automata 尼尔",
+    ];
+    let east_asian = Backend {
+        ids: Arc::new(|| vec!["steam".into()]),
+        fetch: Arc::new(move |_| {
+            let mut r = (library().fetch)("steam")?;
+            r.games.truncate(names.len());
+            r.games.resize(names.len(), r.games[0].clone());
+            for (g, name) in r.games.iter_mut().zip(names) {
+                (g.id, g.name) = (name.into(), name.into());
+            }
+            Some(r)
+        }),
+        ..library()
+    };
+    let mut s = Shot::new(east_asian, WINDOW, Theme::Dark, true);
+    save("east-asian-overview", &mut s);
+    show(&mut s, View::All, List);
+    save("east-asian-list", &mut s);
+    show(&mut s, View::All, Covers);
+    save("east-asian-covers", &mut s);
     save("loading-dark", &mut Shot::new(slow, WINDOW, Theme::Dark, false));
     let mut s = Shot::new(real_library(false), WINDOW, Theme::Dark, true);
     s.h.state_mut().changes_line = "Since the previous check (17:04): new update: Forza Horizon 6; finished: Wreckfest.".into();

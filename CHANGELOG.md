@@ -5,6 +5,32 @@ LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md
 is updated in the same release. Releases before v0.7.0 have no entries here
 (see the git history).
 
+## 0.10.1 - unreleased
+
+- Long launcher names in the sidebar take a second line instead of ending in "…".
+- Chinese, Japanese and Korean names are drawn with the fonts of Windows, read when
+  the first such name is shown, instead of boxes.
+- The taskbar button shows again how many requests of Update all are sent. UNVERIFIED on
+  a real taskbar.
+- If the window cannot be opened with the graphics card, LaunchPilot tries once more with
+  the software renderer of Windows. UNVERIFIED with a real broken driver.
+- Turning animations off or on in Windows takes effect while LaunchPilot runs.
+- The icon of the launcher stands beside the status under a cover, not on the picture, and
+  is left out on the page of one launcher.
+- In a low window or with large text, the picture of the Overview is smaller and its buttons
+  stay in view.
+- The day of a scheduled update is no longer cut on its card.
+- With a Windows contrast theme, games are always shown as a list, not as empty covers.
+- In a wide window the columns of the list stay together.
+- The page of a launcher whose check failed has buttons to check it again and to open it.
+- Sorted by "Recently updated" or "Most played", the last column of the list shows that value.
+- A message from before no longer appears in a dialog that is opened later.
+- The strip under the cover of a waiting Steam game is its Update button.
+- Right-click a game for Update, Launch, Ignore and Restore, as far as the game has them.
+- Settings use the same controls as the rest of the window.
+- During the first check the Overview shows how many launchers have answered.
+- In a tall window the Overview shows more lines of covers.
+
 ## 0.10.0 - 2026-12-25
 
 LaunchPilot is rewritten as a native Rust app. UNVERIFIED: nothing in this

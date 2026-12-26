@@ -212,6 +212,8 @@ pub struct App {
     /// A dialog was open when this frame began: it shows the messages, not the
     /// status bar. Never both in one frame, their ids are the same.
     said_in_dialog: bool,
+    /// `said_count` when the dialog opened: older messages are not about it.
+    said_before_dialog: u64,
     changes_line: String,
     last_checked: Option<u64>,
     last_pass_started: Option<Instant>,
@@ -298,10 +300,10 @@ pub struct App {
     pub metrics: Metrics,
     /// The Windows contrast theme in use, if any; main.rs keeps it current.
     pub contrast: contrast::Current,
-    /// "Show animations in Windows" is on.
-    pub animations: bool,
+    /// The same for "Show animations in Windows".
+    pub animations: contrast::Animations,
     /// What `apply_look` last set.
-    look: Option<Option<Palette>>,
+    look: Option<(Option<Palette>, bool)>,
     /// `--exit-after-ms`: quit then, like Quit in the tray menu.
     pub exit_at: Option<Instant>,
     /// Called from worker threads when there is something for `tick`.
@@ -342,6 +344,7 @@ impl App {
             said: Vec::new(),
             said_count: 0,
             said_in_dialog: false,
+            said_before_dialog: 0,
             changes_line: String::new(),
             last_checked: None,
             last_pass_started: None,
@@ -405,7 +408,7 @@ impl App {
                 ..Default::default()
             },
             contrast: Default::default(),
-            animations: true,
+            animations: Arc::new(true.into()),
             look: None,
             exit_at: None,
             wake,
@@ -1092,10 +1095,11 @@ impl App {
             Theme::Light => egui::ThemePreference::Light,
         });
         let contrast = self.contrast.lock().map_or(None, |c| *c);
-        if self.look != Some(contrast) {
-            self.look = Some(contrast);
+        let animations = self.animations.load(std::sync::atomic::Ordering::Relaxed);
+        if self.look != Some((contrast, animations)) {
+            self.look = Some((contrast, animations));
             contrast::set(ctx, contrast);
-            theme::apply(ctx, contrast, self.animations);
+            theme::apply(ctx, contrast, animations);
             ctx.request_repaint(); // what is behind this frame's `Ui` has the old colour
         }
         let z = self.prefs.text_pct as f32 / 100.0;
@@ -1182,7 +1186,8 @@ impl App {
         }
         let focused = ctx.memory(|m| m.focused());
         let at = focused.and_then(|f| self.stops.at.get(&f).copied());
-        let tiles = self.view == View::Overview || self.prefs.layout == GameLayout::Covers;
+        let covers = self.prefs.layout == GameLayout::Covers && contrast::of(ctx).is_none();
+        let tiles = self.view == View::Overview || covers;
         if let (Some(f), Some(_)) = (focused, at) {
             // Else egui moves focus to the widget above or below, a button too.
             ctx.memory_mut(|m| {
@@ -1350,32 +1355,21 @@ impl App {
 
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         let mut dirty = false;
-        let refresh = egui::ComboBox::from_label("Auto-refresh every")
-            .selected_text(refresh_label(self.prefs.refresh_minutes))
-            .show_ui(ui, |ui| {
-                for m in REFRESH_CHOICES {
-                    dirty |= ui.selectable_value(&mut self.prefs.refresh_minutes, m, refresh_label(m)).changed();
-                }
-            });
-        self.dialog_wants_focus(&refresh.response, "first");
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Theme");
-            for (t, name) in [(Theme::System, "System"), (Theme::Dark, "Dark"), (Theme::Light, "Light")] {
-                dirty |= ui.radio_value(&mut self.prefs.theme, t, name).changed();
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Text size");
-            for s in TEXT_STEPS {
-                dirty |= ui.selectable_value(&mut self.prefs.text_pct, s, format!("{s} %")).changed();
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Show games as");
-            for (l, name) in GameLayout::ALL {
-                dirty |= ui.radio_value(&mut self.prefs.layout, l, name).changed();
-            }
-        });
+        ui.add_space(3.0); // for the focus ring
+        let every = REFRESH_CHOICES.map(|m| (m, if m == 0 { "Off".into() } else { format!("{m} min") }));
+        let (changed, first) = choice(ui, "Auto-refresh", &mut self.prefs.refresh_minutes, &every);
+        dirty |= changed;
+        self.dialog_wants_focus(&first, "first");
+        let themes = [(Theme::System, "System"), (Theme::Dark, "Dark"), (Theme::Light, "Light")];
+        dirty |= choice(ui, "Theme", &mut self.prefs.theme, &themes).0;
+        dirty |= choice(
+            ui,
+            "Text size",
+            &mut self.prefs.text_pct,
+            &TEXT_STEPS.map(|s| (s, format!("{s} %"))),
+        )
+        .0;
+        dirty |= choice(ui, "Show games as", &mut self.prefs.layout, &GameLayout::ALL).0;
 
         section(ui, "Launchers");
         ui.weak("Their order in the sidebar. A hidden launcher is not checked and nothing is looked up online for it. It leaves the lists, counts, Update all and notifications until you show it again; All games names it as hidden.");
@@ -1492,29 +1486,40 @@ impl App {
         for (i, id) in order.iter().enumerate() {
             let name = self.label(id);
             ui.scope_builder(line(ui, Id::unique(("order", id))), |ui| {
-                let button = |ui: &mut egui::Ui, text: &str, dir: i32, on: bool| {
-                    let b = theme::button(ui, on, egui::Button::new(text).small());
-                    let label = format!("Move {name} {}", text.to_lowercase());
-                    b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, on, &label));
-                    (b.clicked().then_some(dir), b.id)
-                };
-                let (up, up_id) = button(ui, "Up", -1, i > 0);
-                let (down, down_id) = button(ui, "Down", 1, i + 1 < order.len());
                 let hidden = self.prefs.hidden.contains(id);
-                let b = ui.small_button(if hidden { "Show" } else { "Hide" });
-                let label = if hidden {
-                    format!("Show {name} again")
-                } else {
-                    format!("Hide {name}")
-                };
-                b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, &label));
-                if b.clicked() {
-                    hide = Some((id.clone(), !hidden));
-                }
-                ui.label(&name);
+                theme::launcher_icon(ui, self.icons.get(id, None), &name);
+                // One label in both cases: the ids of the buttons count what stands before.
                 if hidden {
-                    ui.weak("Hidden");
+                    ui.weak(format!("{name} · hidden"));
+                } else {
+                    ui.label(&name);
                 }
+                let (mut up, mut down) = ((None, Id::NULL), (None, Id::NULL));
+                views::at_end(ui, id, |ui| {
+                    let button = |ui: &mut egui::Ui, dir: i32, on: bool| {
+                        let b = theme::arrow(ui, on, dir < 0);
+                        let label = format!("Move {name} {}", if dir < 0 { "up" } else { "down" });
+                        b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, on, &label));
+                        (b.clicked().then_some(dir), b.id)
+                    };
+                    up = button(ui, -1, i > 0);
+                    down = button(ui, 1, i + 1 < order.len());
+                    let b = theme::button(
+                        ui,
+                        true,
+                        egui::Button::new(if hidden { "Show" } else { "Hide" }).min_size(egui::vec2(56.0, 24.0)),
+                    );
+                    let label = if hidden {
+                        format!("Show {name} again")
+                    } else {
+                        format!("Hide {name}")
+                    };
+                    b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, &label));
+                    if b.clicked() {
+                        hide = Some((id.clone(), !hidden));
+                    }
+                });
+                let ((up, up_id), (down, down_id)) = (up, down);
                 if let Some(dir) = up.or(down) {
                     moved = Some((id.clone(), dir));
                     // At an end this button is disabled now: go on with its partner.
@@ -1602,12 +1607,30 @@ impl App {
     }
 }
 
-fn refresh_label(m: u32) -> String {
-    if m == 0 {
-        "Off".into()
-    } else {
-        format!("{m} minutes")
-    }
+/// A line of Settings: what it is about, and its choices next to each other.
+/// Returns whether another one was picked, and the one in use.
+fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, about: &str, value: &mut T, all: &[(T, impl AsRef<str>)]) -> (bool, egui::Response) {
+    const LABEL: f32 = 110.0;
+    let before = *value;
+    let mut used = None;
+    ui.scope_builder(line(ui, Id::unique(("choice", about))), |ui| {
+        let label = ui.label(about).rect.width();
+        ui.add_space((LABEL - label).max(0.0));
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (i, (v, name)) in all.iter().enumerate() {
+            let on = before == *v;
+            let r = theme::segment(ui, name.as_ref(), on, i == 0, i + 1 == all.len());
+            let spoken = format!("{about}: {}", name.as_ref());
+            r.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::RadioButton, true, on, &spoken));
+            if r.clicked() {
+                *value = *v;
+            }
+            if on || used.is_none() {
+                used = Some(r);
+            }
+        }
+    });
+    (*value != before, used.expect("there is a choice"))
 }
 
 /// Like `ui.horizontal_wrapped`, with a fixed id. Without the height egui would
@@ -2039,9 +2062,9 @@ mod ui_tests {
         let mut h = harness(Arc::default());
         click(&mut h, "Settings");
         h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Settings");
-        assert!(h.get_by_label("Auto-refresh every").is_focused());
+        assert!(h.get_by_label("Auto-refresh: 30 min").is_focused());
         assert!(hidden_from_readers(&h, "Check now") && hidden_from_readers(&h, "Dota 2, Up to date, Steam"));
-        assert!(!hidden_from_readers(&h, "Auto-refresh every"));
+        assert!(!hidden_from_readers(&h, "Auto-refresh: 30 min"));
         // Tab goes round inside; the list keys and shortcuts do nothing.
         let layer = h.ctx.memory(|m| m.top_modal_layer()).unwrap();
         for _ in 0..60 {
@@ -2421,7 +2444,9 @@ mod ui_tests {
         let games: Games = Arc::new(Mutex::new(vec![("A", UpdateAvailable), ("B", UpdateAvailable)]));
         let mut h = harness_with(changing(games));
         press(&mut h, "A, Update available, Steam");
-        assert!(h.get_by_label("Update A: asks Steam to verify it").is_focused());
+        // The strip under its cover has the same name, but is hidden behind the window.
+        let update = "Update A: asks Steam to verify it";
+        assert!(h.get_all_by_label(update).any(|b| b.is_focused()));
         press(&mut h, "Ignore this update of A");
         assert!(h.get_by_label("Restore A: stop ignoring its update").is_focused());
         assert!(h.query_by_label("Update A: asks Steam to verify it").is_none());
@@ -2758,7 +2783,7 @@ mod ui_tests {
                 assert_eq!(role, egui::accesskit::Role::ListItem);
             }
             let update = h.query_by_label("Update Counter-Strike 2: asks Steam to verify it");
-            assert_eq!(update.is_some(), layout == "Layout: List");
+            assert!(update.is_some(), "{layout}");
             h.get_by_label("GOG Galaxy: check failed, config locked");
             h.get_by_label("Retry GOG Galaxy");
             assert!(
@@ -2783,7 +2808,7 @@ mod ui_tests {
         assert_eq!(next.top() - top.top(), theme::ROW);
         click(&mut h, "Settings");
         let (a, b) = (row(&h, "Move Steam down"), row(&h, "Move GOG Galaxy down"));
-        assert!(b.top() - a.top() < 60.0, "{a:?} {b:?}");
+        assert!(b.top() - a.top() < 66.0, "{a:?} {b:?}");
     }
 
     #[test]

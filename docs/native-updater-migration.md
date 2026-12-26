@@ -75,8 +75,8 @@ not on the owner's machine, **before** a native installer is named in
    (`shell::run_without_window`); it has never been run on a desktop [U].
 3. **Tray parity.** Users with `tray: true` keep a tray icon, close-to-tray, the
    menu, and the pending count in the tooltip. Code is on this branch, not run
-   [U]. The menu has "Update all…" too; it only opens the confirmation. Known
-   gap: no progress on the taskbar button while Update all sends its requests.
+   [U]. The menu has "Update all…" too; it only opens the confirmation. While
+   Update all sends its requests, the taskbar button shows how many are done [U].
 4. **The build is the real app**: made with `real-app`. `package-native.ps1` refuses
    to pack anything else.
 5. **The exe has the Tauri app's file name**, `launchpilot.exe`, in the same

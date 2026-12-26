@@ -41,6 +41,8 @@ wgpu = { version = "30.0", default-features = false, features = ["dx12", "parkin
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# COM, for the progress on the taskbar button; wgpu already brings it in.
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell"] }
 # The versions tauri and tauri-plugin-notification already bring into Cargo.lock.
 tray-icon = { version = "0.27", default-features = false }
 tauri-winrt-notification = "0.8"
@@ -52,5 +54,7 @@ tauri-winres = "0.3"
 
 [dev-dependencies]
 egui_kittest = "0.38.1"
+# Waits for a graphics device in a test; eframe uses it for the same.
+pollster = "1"
 # Throwaway signing keys for the updater tests; rustls uses it already.
 ring = "0.17"

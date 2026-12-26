@@ -2674,6 +2674,7 @@ dependencies = [
  "image",
  "launchpilot-core",
  "minisign-verify",
+ "pollster",
  "reqwest 0.12.28",
  "ring",
  "semver",
@@ -2685,6 +2686,7 @@ dependencies = [
  "tauri-winrt-notification",
  "tray-icon",
  "wgpu",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

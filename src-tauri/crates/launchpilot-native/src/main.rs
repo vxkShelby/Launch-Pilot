@@ -33,6 +33,7 @@ mod web_prefs;
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use wgpu::rwh::{HasWindowHandle, RawWindowHandle};
 
 #[cfg(not(windows))]
 compile_error!("the native front end is Windows only");
@@ -118,13 +119,22 @@ fn demo_backend(n: usize) -> app::Backend {
 struct NativeApp {
     app: app::App,
     metrics_file: Option<String>,
+    /// What the taskbar button shows.
+    taskbar: Option<(usize, usize)>,
 }
 
 impl eframe::App for NativeApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // Runs before every `ui`, and alone while the window is minimised, so
         // refreshes and timers keep going.
         self.app.tick();
+        let progress = self.app.taskbar_progress();
+        if self.taskbar != progress {
+            self.taskbar = progress;
+            if let Ok(RawWindowHandle::Win32(w)) = frame.window_handle().map(|h| h.as_raw()) {
+                let _ = shell::set_taskbar_progress(w.hwnd.get(), progress);
+            }
+        }
         let (minimized, focused, close) = ctx.input(|i| {
             let v = i.viewport();
             (v.minimized == Some(true), v.focused == Some(true), v.close_requested())
@@ -221,8 +231,7 @@ fn main() {
     let (waker, repaint) = (wake.clone(), wake.clone());
     let mut app = app::App::new(backend, prefs, parts, Arc::new(move || waker.wake()));
     app.metrics.start = Some(t0);
-    app.contrast = contrast::watch(move || repaint.wake());
-    app.animations = contrast::animations_on();
+    (app.contrast, app.animations) = contrast::watch(move || repaint.wake());
     if real && !app.prefs.intro_seen {
         app.open_intro();
     }
@@ -249,29 +258,38 @@ fn main() {
     if flag("--offscreen") {
         vp = vp.with_position([-20000.0, -20000.0]).with_active(false);
     }
-    let options = eframe::NativeOptions {
-        viewport: vp,
-        wgpu_options: gpu::options(),
-        ..Default::default()
-    };
     let metrics_file = arg("--metrics");
-    let result = eframe::run_native(
-        "LaunchPilot",
-        options,
-        Box::new(move |cc| {
+    // Taken by the window that opens.
+    let app = std::cell::RefCell::new(Some(app));
+    let open = |software| {
+        let options = eframe::NativeOptions {
+            viewport: vp.clone(),
+            wgpu_options: gpu::options(software),
+            ..Default::default()
+        };
+        let creator = |cc: &eframe::CreationContext| {
             // Our own Ctrl +/-/0 steps (100..200 %) replace egui's free zoom.
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
             let _ = wake.ctx.set(cc.egui_ctx.clone());
+            let mut app = app.take().expect("one window per start");
             app.window_opened();
             STARTUP_DONE.store(true, Ordering::SeqCst);
-            Ok(Box::new(NativeApp { app, metrics_file }))
-        }),
-    );
+            let metrics_file = metrics_file.clone();
+            Ok(Box::new(NativeApp {
+                app,
+                metrics_file,
+                taskbar: None,
+            }) as Box<dyn eframe::App>)
+        };
+        eframe::run_native("LaunchPilot", options, Box::new(creator)).inspect_err(|e| {
+            let renderer = if software { " with the software renderer" } else { "" };
+            launchpilot_core::log_crash(&format!("native: could not open the window{renderer}: {e}"));
+        })
+    };
+    let result = gpu::start(open, || app.borrow().is_none());
     // For example no usable Direct3D 12 device.
     if let Err(e) = result {
-        let message = format!("could not open the window: {e}");
-        launchpilot_core::log_crash(&format!("native: {message}"));
-        launchpilot_core::fatal::show_fatal_error(&message);
+        launchpilot_core::fatal::show_fatal_error(&format!("could not open the window: {e}"));
         std::process::exit(1);
     }
 }

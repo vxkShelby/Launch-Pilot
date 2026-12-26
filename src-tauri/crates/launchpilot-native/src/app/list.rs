@@ -225,6 +225,15 @@ impl App {
         (cover, icon)
     }
 
+    /// Without pictures (a contrast theme) covers would be empty boxes.
+    pub(super) fn layout(&self, ui: &egui::Ui) -> GameLayout {
+        if theme::plain(ui) {
+            GameLayout::List
+        } else {
+            self.prefs.layout
+        }
+    }
+
     /// Everything under the toolbar. Returns the number of games drawn or stood in for.
     pub(super) fn list_ui(&mut self, ui: &mut egui::Ui) -> usize {
         if !self.first_pass_done {
@@ -242,7 +251,7 @@ impl App {
         self.about_ui(ui, &lanes);
         if !items.is_empty() {
             let title = self.view_title();
-            group(ui, "games", LIST, &title, |ui| match self.prefs.layout {
+            group(ui, "games", LIST, &title, |ui| match self.layout(ui) {
                 GameLayout::Covers => self.covers_ui(ui, &items),
                 GameLayout::List => self.rows_ui(ui, &items),
             });
@@ -321,7 +330,8 @@ impl App {
     /// Totals of a launcher, what it wants to say, and why its check failed.
     fn about_ui(&mut self, ui: &mut egui::Ui, lanes: &BTreeMap<String, Lane>) {
         let own = matches!(self.view, View::Launcher(_));
-        for id in self.ids.clone().iter().filter(|id| self.view.covers(id)) {
+        let ids: Vec<String> = self.ids.iter().filter(|id| self.view.covers(id)).cloned().collect();
+        for id in &ids {
             let Some(lane) = lanes.get(id) else { continue };
             let name = self.label(id);
             if own {
@@ -340,12 +350,47 @@ impl App {
                     };
                     let color = theme::of(ui).error;
                     ui.colored_label(color, format!("Check failed at {at}: {message}{old}"));
+                    self.failed_ui(ui, id, &name, matches!(lane, Lane::Error { retrying: true, .. }));
                 }
             }
             let notice = lane.result().filter(|r| !r.games.is_empty()).and_then(|r| r.notice.clone());
             if let Some(n) = notice {
                 ui.weak(if own || n.starts_with(&name) { n } else { format!("{name}: {n}") });
             }
+        }
+    }
+
+    /// What can be done about a failed check, on the launcher's own page.
+    fn failed_ui(&mut self, ui: &mut egui::Ui, id: &str, name: &str, retrying: bool) {
+        ui.add_space(6.0);
+        ui.scope_builder(line(ui, Id::unique(("failed", id))), |ui| {
+            let words = if retrying { "Retrying…" } else { "Retry" };
+            let b = theme::button(ui, !retrying, egui::Button::new(words));
+            b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, !retrying, format!("Check {name} again")));
+            self.stops.near.push(b.id);
+            if b.clicked() {
+                self.retry(id);
+            }
+            if let Some(launcher) = core::launcher_ids().into_iter().find(|l| *l == id) {
+                self.open_button(ui, launcher, name);
+            }
+        });
+        self.row_msg_ui(ui, &format!("{id}:"));
+        ui.add_space(6.0);
+    }
+
+    /// Opens a launcher when it is pressed.
+    fn open_button(&mut self, ui: &mut egui::Ui, launcher: &'static str, name: &str) {
+        let idle = !self.busy_actions.contains(&format!("{launcher}:"));
+        let b = theme::button(ui, idle, egui::Button::new("Open"));
+        b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, idle, format!("Open {name}")));
+        self.stops.at.insert(b.id, None);
+        if b.clicked() {
+            let launcher = Game {
+                launcher,
+                ..Default::default()
+            };
+            self.run_action(&launcher, name, Ask::Open);
         }
     }
 
@@ -453,17 +498,7 @@ impl App {
                 } else {
                     "no installed games found"
                 });
-                let idle = !self.busy_actions.contains(&key);
-                let b = theme::button(ui, idle, egui::Button::new("Open"));
-                b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, idle, format!("Open {name}")));
-                self.stops.at.insert(b.id, None);
-                if b.clicked() {
-                    let launcher = Game {
-                        launcher: r.id,
-                        ..Default::default()
-                    };
-                    self.run_action(&launcher, &name, Ask::Open);
-                }
+                self.open_button(ui, r.id, &name);
             });
             if let Some(n) = &r.notice {
                 ui.weak(n);
@@ -477,14 +512,16 @@ impl App {
     pub(super) fn covers_ui(&mut self, ui: &mut egui::Ui, items: &[Item]) {
         let (full, gap) = (ui.available_width(), theme::TILE_GAP);
         let columns = tile_columns(full);
-        let width = (full - gap.x * (columns as f32 - 1.0)) / columns as f32;
-        let height = theme::tile_height(width);
+        let width = tile_width(full, columns);
+        let height = theme::tile_height(ui, width);
         let min = ui.cursor().min;
+        let focused = ui.memory(|m| m.focused());
         for (i, item) in items.iter().enumerate() {
             let at = egui::vec2((i % columns) as f32 * (width + gap.x), (i / columns) as f32 * (height + gap.y));
             let rect = egui::Rect::from_min_size(min + at, egui::vec2(width, height));
             let r = self.stop(ui, item, rect);
-            if in_view(ui, rect) {
+            // A button that has the focus stays, also when it is scrolled away.
+            if in_view(ui, rect) || focused.is_some_and(|f| self.row_buttons.get(&f) == Some(&item.key())) {
                 self.tile_ui(ui, item, &r);
             }
         }
@@ -522,6 +559,8 @@ impl App {
             }
             _ => {}
         }
+        let update = item.can_start() && view::update_is_request(g.launcher);
+        let button = update.then(|| self.strip_button(ui, item, r.rect));
         let tile = theme::Tile {
             art: Art {
                 texture: cover.as_ref(),
@@ -529,14 +568,36 @@ impl App {
                 name: &g.name,
                 launcher: &item.from.name,
             },
-            launcher_icon: self.icons.get(g.launcher, None),
+            launcher: (!matches!(self.view, View::Launcher(_))).then(|| self.icons.get(g.launcher, None)),
             mark: item.mark(),
             text: &text,
             end: &end,
             progress: view::part_done(g).filter(|_| matches!(item.mark(), Mark::Status(_))),
+            button: button.as_ref(),
         };
         theme::tile(ui, r, &tile);
+        self.menu(r, item);
+        if let Some(b) = &button {
+            self.menu(b, item);
+        }
         r.clone().on_hover_ui(|ui| self.tip_ui(ui, item));
+    }
+
+    /// The strip under the cover of a waiting game hands its update to the launcher.
+    fn strip_button(&mut self, ui: &mut egui::Ui, item: &Item, tile: egui::Rect) -> egui::Response {
+        let key = item.key();
+        let idle = !self.busy_actions.contains(&key);
+        let (_, name, tip) = update_words(item.g, &item.from.name);
+        let sense = if idle { egui::Sense::click() } else { egui::Sense::hover() };
+        let b = ui.interact(theme::tile_strip(tile), Id::unique(("tile update", &key)), sense);
+        b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, idle, &name));
+        self.stops.at.insert(b.id, Some(self.stops.order.len() - 1));
+        if b.clicked() {
+            self.run_action(item.g, &item.from.name, Ask::Update);
+        }
+        self.row_buttons.insert(b.id, key);
+        let note = view::update_note(item.g, item.from.can_update, now_ms() / 1000);
+        b.on_hover_text(format!("{tip} · {note}"))
     }
 
     /// The picture says neither the name nor the details for certain.
@@ -558,7 +619,7 @@ impl App {
     fn rows_ui(&mut self, ui: &mut egui::Ui, items: &[Item]) {
         let min = ui.cursor().min;
         let full = ui.available_width();
-        let columns = theme::Columns::new(min.x, full);
+        let columns = theme::Columns::new(min.x, full, !theme::plain(ui));
         let focused = ui.memory(|m| m.focused());
         for (i, item) in items.iter().enumerate() {
             let top = min + egui::vec2(0.0, i as f32 * theme::ROW);
@@ -610,9 +671,16 @@ impl App {
             download_is_error: msg.is_some_and(|m| m.is_error),
             size: &view::size_text(g).unwrap_or("–".into()),
             build: g.installed_build.as_deref().unwrap_or("–"),
-            played: &g.last_played.and_then(|t| view::format_day(t, now)).unwrap_or("–".into()),
+            // It shows what the list is sorted by; the header says which.
+            last: &match self.prefs.sort {
+                SortMode::LastUpdated => g.last_updated.and_then(|t| view::format_day(t, now)),
+                SortMode::PlayTime => g.play_time_minutes.filter(|m| *m > 0).map(short_time),
+                _ => g.last_played.and_then(|t| view::format_day(t, now)),
+            }
+            .unwrap_or("–".into()),
         };
         theme::row(ui, r, columns, &row);
+        self.menu(r, item);
         r.clone().on_hover_ui(|ui| {
             self.tip_ui(ui, item);
             if let Some(m) = self.row_msgs.get(key) {
@@ -685,6 +753,44 @@ impl App {
         self.save_prefs();
     }
 
+    /// Ignores the waiting update when it is pressed, or takes that back.
+    pub(super) fn ignore_button(&mut self, ui: &mut egui::Ui, item: &Item) -> Id {
+        let g = item.g;
+        let (text, name, tip) = if item.ignored {
+            let tip = "Count this update again, and include it in notifications and Update all.";
+            ("Restore", format!("Restore {}: stop ignoring its update", g.name), tip)
+        } else {
+            ("Ignore", format!("Ignore this update of {}", g.name), views::IGNORE_TIP)
+        };
+        let b = theme::button(ui, true, egui::Button::new(text)).on_hover_text(tip);
+        b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, &name));
+        if b.clicked() && item.ignored {
+            self.prefs.ignored.remove(&item.key());
+            self.save_prefs();
+        } else if b.clicked() {
+            self.ignore(g, &item.from.name);
+        }
+        b.id
+    }
+
+    /// A right click on a game: what its window offers too, only what is possible.
+    pub(super) fn menu(&mut self, r: &egui::Response, item: &Item) {
+        let can_launch = self.lanes.get(item.g.launcher).and_then(Lane::result).is_some_and(|l| l.can_launch);
+        if !(item.can_start() || can_launch || item.ignored || item.waits()) {
+            return;
+        }
+        r.context_menu(|ui| {
+            let look = |_: &egui::Ui, text: &str| egui::Button::new(text.to_string());
+            if item.can_start() {
+                self.update_button(ui, item, look);
+            }
+            self.launch_button(ui, item.g, "Launch", look);
+            if item.ignored || item.waits() {
+                self.ignore_button(ui, item);
+            }
+        });
+    }
+
     pub(super) fn row_msg_ui(&self, ui: &mut egui::Ui, key: &str) {
         let Some(m) = self.row_msgs.get(key) else { return };
         if m.is_error {
@@ -695,10 +801,20 @@ impl App {
     }
 }
 
+/// Play time for a narrow column.
+pub(super) fn short_time(minutes: u64) -> String {
+    let long = logic::play_time_text(minutes);
+    long.trim_start_matches("Played ").trim_start_matches("about ").to_string()
+}
+
 /// Covers next to each other in this width.
 pub(super) fn tile_columns(width: f32) -> usize {
     let gap = theme::TILE_GAP.x;
     (((width + gap) / (theme::TILE_MIN + gap)) as usize).max(1)
+}
+
+pub(super) fn tile_width(full: f32, columns: usize) -> f32 {
+    (full - theme::TILE_GAP.x * (columns as f32 - 1.0)) / columns as f32
 }
 
 fn in_view(ui: &egui::Ui, rect: egui::Rect) -> bool {

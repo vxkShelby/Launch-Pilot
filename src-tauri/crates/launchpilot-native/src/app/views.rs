@@ -5,7 +5,7 @@
 use super::*;
 use covers::Use;
 use launchpilot_core::logic::overview_counts;
-use list::{group, tile_columns, Item, LIST};
+use list::{group, tile_columns, tile_width, Item, LIST};
 use theme::{Art, Glyph, NavIcon, NavItem};
 use view::format_size;
 
@@ -418,9 +418,14 @@ impl App {
                     ui.add_space(5.0);
                 }
                 app.news_ui(ui);
-                if app.prefs.layout == GameLayout::List && tools {
+                if app.layout(ui) == GameLayout::List && tools {
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
-                    theme::list_header(ui, rect, &theme::Columns::new(rect.left(), rect.width()));
+                    let last = match app.prefs.sort {
+                        SortMode::LastUpdated => "Updated",
+                        SortMode::PlayTime => "Play time",
+                        _ => "Played",
+                    };
+                    theme::list_header(ui, rect, &theme::Columns::new(rect.left(), rect.width(), !theme::plain(ui)), last);
                 }
             });
         };
@@ -436,7 +441,7 @@ impl App {
             }
             // The outline of a cover lies around it.
             let inner = egui::Margin {
-                top: if app.prefs.layout == GameLayout::Covers { 4 } else { 0 },
+                top: if app.layout(ui) == GameLayout::Covers { 4 } else { 0 },
                 bottom: 16,
                 ..inner
             };
@@ -466,6 +471,9 @@ impl App {
             self.pills_ui(ui);
             at_end(ui, "toolbar", |ui| {
                 self.sort_ui(ui);
+                if theme::plain(ui) {
+                    return; // always the list
+                }
                 ui.spacing_mut().item_spacing.x = 0.0;
                 let all = GameLayout::ALL;
                 for (i, (l, name)) in all.into_iter().enumerate() {
@@ -603,19 +611,22 @@ impl App {
         let mut below = ui.new_child(egui::UiBuilder::new().id_salt("overview").max_rect(rect));
         let text_height = Id::unique("hero text");
         let known: f32 = ui.data(|d| d.get_temp(text_height)).unwrap_or(120.0);
-        let height = theme::HERO.max(top - page.top() + known + theme::HERO_BOTTOM + 8.0);
+        let bottom = if page.height() < LOW { 16.0 } else { theme::HERO_BOTTOM };
+        let least = theme::HERO.min((page.height() * 0.42).max(170.0));
+        let height = least.max(top - page.top() + known + bottom + 8.0);
         let scrolled = self.scroll(&mut below, |app, ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            let page_top = ui.cursor().top();
             let (space, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height - (top - page.top())), egui::Sense::hover());
             let width = theme::HERO_TEXT.min(space.width() - 2.0 * theme::HERO_LEFT);
-            let at = space.left_bottom() + egui::vec2(theme::HERO_LEFT, -theme::HERO_BOTTOM - known);
+            let at = space.left_bottom() + egui::vec2(theme::HERO_LEFT, -bottom - known);
             let mut words = ui.new_child(
                 egui::UiBuilder::new()
                     .id_salt("hero")
                     .max_rect(egui::Rect::from_min_size(at, egui::vec2(width, known))),
             );
             theme::over_art(&mut words);
-            app.hero_ui(&mut words, hero);
+            app.hero_ui(&mut words, hero, page.height());
             let used = words.min_rect().height();
             if (used - known).abs() > 0.5 {
                 ui.data_mut(|d| d.insert_temp(text_height, used));
@@ -628,7 +639,7 @@ impl App {
             };
             egui::Frame::new().inner_margin(inner).show(ui, |ui| {
                 app.waiting_ui(ui, &items, hero);
-                app.recent_ui(ui, &items, hero);
+                app.recent_ui(ui, &items, hero, page_top + rect.height());
                 app.rest_ui(ui, &lanes);
             });
         });
@@ -652,15 +663,15 @@ impl App {
     }
 
     /// The words on the picture.
-    fn hero_ui(&mut self, ui: &mut egui::Ui, hero: Option<&Item>) {
+    fn hero_ui(&mut self, ui: &mut egui::Ui, hero: Option<&Item>, page: f32) {
         let c = overview_counts(self.visible_games());
         let pending = hero.filter(|i| matches!(i.mark(), theme::Mark::Status(s) if logic::is_pending_status(s)));
         let Some(item) = pending else {
-            return self.quiet_hero_ui(ui, hero.filter(|_| self.first_pass_done), &c);
+            return self.quiet_hero_ui(ui, hero.filter(|_| self.first_pass_done), &c, page);
         };
         let g = item.g;
         let key = item.key();
-        self.hero_title(ui, item);
+        self.hero_title(ui, item, page);
         let words = match view::percent(g) {
             Some(p) => format!("Updating · {p}"),
             None => theme::status_word(g.status).into(),
@@ -669,11 +680,11 @@ impl App {
         ui.add_space(10.0);
         if self.row_msgs.contains_key(&key) {
             self.row_msg_ui(ui, &key);
-        } else {
+        } else if page >= VERY_LOW {
             let (first, rest) = hero_facts(item);
             two_tone(ui, &first, &rest);
         }
-        ui.add_space(16.0);
+        ui.add_space(if page < LOW { 10.0 } else { 16.0 });
         ui.scope_builder(line(ui, Id::unique(("hero", &key))), |ui| {
             ui.style_mut().text_styles.insert(egui::TextStyle::Button, theme::bold(15.0));
             let mut near = Vec::new();
@@ -703,9 +714,11 @@ impl App {
         });
     }
 
-    fn hero_title(&mut self, ui: &mut egui::Ui, item: &Item) {
+    fn hero_title(&mut self, ui: &mut egui::Ui, item: &Item, page: f32) {
         let g = item.g;
-        let logo = (!theme::plain(ui)).then(|| self.covers.get(g.launcher, &g.id, Use::Logo)).flatten();
+        let logo = (!theme::plain(ui) && page >= LOW)
+            .then(|| self.covers.get(g.launcher, &g.id, Use::Logo))
+            .flatten();
         let r = match logo {
             Some(t) => {
                 let r = theme::logo(ui, &t);
@@ -713,7 +726,9 @@ impl App {
                 r
             }
             None => {
-                let words = RichText::new(&g.name).font(theme::bold(32.0)).color(theme::of(ui).text);
+                let words = RichText::new(&g.name)
+                    .font(theme::bold(if page < LOW { 24.0 } else { 32.0 }))
+                    .color(theme::of(ui).text);
                 let r = ui.add(egui::Label::new(words).wrap());
                 ui.add_space(8.0);
                 r
@@ -744,7 +759,7 @@ impl App {
     }
 
     /// Nothing waits, or nothing is known yet.
-    fn quiet_hero_ui(&mut self, ui: &mut egui::Ui, played: Option<&Item>, c: &logic::OverviewCounts) {
+    fn quiet_hero_ui(&mut self, ui: &mut egui::Ui, played: Option<&Item>, c: &logic::OverviewCounts, page: f32) {
         let visible = self.visible_games().count();
         let ignored = self.ok_results().map(|(_, r)| r.games.len()).sum::<usize>() - visible;
         let failed = self.failed_names();
@@ -753,6 +768,11 @@ impl App {
         // It covers only what could be read: say what could not.
         let mut bits = Vec::new();
         let head = if !self.first_pass_done {
+            bits.push(format!(
+                "{} of {} answered",
+                self.refresher.settled,
+                plural(self.refresher.total, "launcher")
+            ));
             "Checking launchers…"
         } else if !answered {
             bits.push(self.nothing_found());
@@ -781,8 +801,9 @@ impl App {
         if !failed.is_empty() {
             bits.push(format!("check failed: {}", failed.join(", ")));
         }
-        if let Some(i) = played {
-            self.hero_title(ui, i);
+        // The button below names it too.
+        if let Some(i) = played.filter(|_| page >= VERY_LOW) {
+            self.hero_title(ui, i, page);
         }
         let title = ui.label(RichText::new(head).font(theme::bold(26.0)).color(theme::of(ui).text));
         mark_heading(&title, head);
@@ -791,6 +812,9 @@ impl App {
         two_tone(ui, &bits.join(" · "), &checked.unwrap_or_default());
         ui.add_space(16.0);
         if !self.first_pass_done {
+            let part = self.refresher.settled as f32 / self.refresher.total.max(1) as f32;
+            let bar = theme::progress(ui, part);
+            ui.ctx().accesskit_node_builder(bar.id, |n| n.set_label("Launchers checked"));
             return;
         }
         ui.scope_builder(line(ui, Id::unique("quiet hero")), |ui| {
@@ -847,7 +871,7 @@ impl App {
             }
         });
         let width = (full - gap * (columns as f32 - 1.0)) / columns as f32;
-        let height = theme::card_height(width);
+        let height = theme::card_height(ui, width);
         let min = ui.cursor().min;
         let cards = &rest[..rest.len().min(theme::CARDS)];
         group(ui, "waiting", LIST, "Also waiting", |ui| {
@@ -874,6 +898,7 @@ impl App {
             launcher_icon: self.icons.get(g.launcher, None),
         };
         let mut line = theme::card(ui, &r, &card);
+        self.menu(&r, item);
         if g.status == UpdateStatus::Updating {
             let left = view::bytes_left(g).map_or(String::new(), |b| format!("{} left", format_size(Some(b))));
             let words = view::percent(g).unwrap_or(theme::status_word(g.status).into());
@@ -895,13 +920,20 @@ impl App {
                 Some(m) => m.text.clone(),
                 None => view::update_note(g, item.from.can_update, now_ms() / 1000),
             };
-            theme::update_line(ui, line, &note);
+            // The tooltip has all of it.
+            let when = note
+                .strip_prefix("Scheduled ")
+                .or(note.strip_prefix("Was scheduled "))
+                .unwrap_or(&note);
+            let day = when.split(", ").next().filter(|_| when != note).unwrap_or(when);
+            theme::update_line(ui, line, &[&note, when, day]);
         }
         r.on_hover_ui(|ui| self.tip_ui(ui, item));
     }
 
-    /// A line or two of covers: what was played last.
-    fn recent_ui(&mut self, ui: &mut egui::Ui, items: &[Item], hero: Option<&Item>) {
+    /// Covers of what was played last: as many lines as the window has room for
+    /// down to `bottom`, but at least one, and two when nothing waits.
+    fn recent_ui(&mut self, ui: &mut egui::Ui, items: &[Item], hero: Option<&Item>, bottom: f32) {
         let c = overview_counts(self.visible_games());
         let games = c.available + c.updating + c.up_to_date + c.unknown;
         if games == 0 {
@@ -919,7 +951,11 @@ impl App {
         };
         let mut recent: Vec<Item> = items.iter().filter(other).filter(fits).cloned().collect();
         recent.sort_by_key(|i| std::cmp::Reverse(i.g.last_played));
-        recent.truncate(tile_columns(ui.available_width()) * if waiting { 1 } else { 2 });
+        let columns = tile_columns(ui.available_width());
+        let line = theme::tile_height(ui, tile_width(ui.available_width(), columns)) + theme::TILE_GAP.y;
+        // The heading of this part takes about 36.
+        let lines = ((bottom - ui.cursor().top() - 36.0) / line).max(if waiting { 1.0 } else { 2.0 });
+        recent.truncate(columns * lines as usize);
         let mut small = format!("{} up to date", c.up_to_date);
         if c.unknown > 0 {
             small.push_str(&format!(" · {} unknown", c.unknown));
@@ -1197,9 +1233,14 @@ fn head(ui: &mut egui::Ui, title: &str, note: &str, end: impl FnOnce(&mut egui::
     ui.add_space(6.0);
 }
 
+/// The Overview's page is so low that the words on the picture must be short.
+const LOW: f32 = 480.0;
+/// Only the name, the status and the buttons fit.
+const VERY_LOW: f32 = 400.0;
+
 /// Widgets at the right end of a line, or on the next one if they do not fit.
 /// Their width is known from the last frame.
-fn at_end(ui: &mut egui::Ui, salt: &str, add: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn at_end(ui: &mut egui::Ui, salt: &str, add: impl FnOnce(&mut egui::Ui)) {
     let id = Id::unique(("width at the end", salt));
     let known: Option<f32> = ui.data(|d| d.get_temp(id));
     let line = ui.max_rect().width();

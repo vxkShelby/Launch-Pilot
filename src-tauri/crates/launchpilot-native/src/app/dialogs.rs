@@ -8,7 +8,6 @@ use covers::Use;
 use launchpilot_core::logic::{compare_libraries, group_leftovers, library_json, parse_library, size_by_launcher, LibraryEntry};
 use list::Item;
 use view::format_size;
-use views::IGNORE_TIP;
 
 /// The leftovers search gives up waiting after this (the web app's limit).
 const LEFTOVERS_TIMEOUT: Duration = Duration::from_secs(30);
@@ -113,6 +112,7 @@ impl App {
     pub(super) fn open_dialog(&mut self, dialog: Dialog, focus: &'static str) {
         self.dialog = Some(dialog);
         self.dialog_focus = Some(focus);
+        self.said_before_dialog = self.said_count;
         self.dialog_seq += 1;
         self.load_deadline = None;
     }
@@ -258,7 +258,12 @@ impl App {
                 .find(|s| s.kind() == Some(egui::UiKind::Modal))
                 .map(|s| s.unique_id);
             ui.set_width((screen.width() - 72.0).clamp(200.0, 560.0));
-            let heading = ui.add(egui::Label::new(RichText::new(&title).heading()).sense(egui::Sense::focusable_noninteractive()));
+            // Painted: egui underlines a label that has the focus, like a link.
+            let (color, font) = (ui.visuals().strong_text_color(), egui::TextStyle::Heading.resolve(ui.style()));
+            let words = ui.painter().layout(title.clone(), font, color, ui.available_width());
+            let (rect, heading) = ui.allocate_exact_size(words.size(), egui::Sense::focusable_noninteractive());
+            ui.painter().galley(rect.min, words, color);
+            heading.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, &title));
             mark_heading(&heading, &title);
             if matches!(dialog, Dialog::Intro | Dialog::History(_)) {
                 // The dialog opens at its top, not scrolled to the button; Enter closes it from there.
@@ -283,7 +288,7 @@ impl App {
                 });
             ui.separator();
             if self.said_in_dialog {
-                self.said_ui(ui, |_| false);
+                self.said_ui(ui, |m| m.n <= self.said_before_dialog);
             }
             // Fixed ids: a new message above must not take the focus from Close.
             ui.scope_builder(line(ui, Id::unique(("dialog actions", &title))), |ui| {
@@ -492,21 +497,7 @@ impl App {
             if item.ignored || item.waits() {
                 // One id for both, so the focus stays when one becomes the other.
                 ui.scope_builder(egui::UiBuilder::new().scope_id(Id::unique("ignore or restore")), |ui| {
-                    let (text, name, tip) = if item.ignored {
-                        let tip = "Count this update again, and include it in notifications and Update all.";
-                        ("Restore", format!("Restore {}: stop ignoring its update", g.name), tip)
-                    } else {
-                        ("Ignore", format!("Ignore this update of {}", g.name), IGNORE_TIP)
-                    };
-                    let b = theme::button(ui, true, egui::Button::new(text)).on_hover_text(tip);
-                    b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, &name));
-                    ids.push(b.id);
-                    if b.clicked() && item.ignored {
-                        app.prefs.ignored.remove(key);
-                        app.save_prefs();
-                    } else if b.clicked() {
-                        app.ignore(g, &item.from.name);
-                    }
+                    ids.push(app.ignore_button(ui, item));
                 });
             }
         });
