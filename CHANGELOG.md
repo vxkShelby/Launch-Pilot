@@ -20,6 +20,7 @@ is updated in the same release. Releases before v0.7.0 have no entries here
 - In a low window or with large text, the picture of the Overview is smaller and its buttons
   stay in view.
 - The day of a scheduled update is no longer cut on its card.
+- With a Windows contrast theme, games are always shown as a list, not as empty covers.
 
 ## 0.10.0 - 2026-12-25
 

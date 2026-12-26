@@ -767,8 +767,9 @@ pub struct Tile<'a> {
     pub progress: Option<f32>,
 }
 
-pub fn tile_height(width: f32) -> f32 {
-    (width * 1.5).round() + STRIP
+pub fn tile_height(ui: &egui::Ui, width: f32) -> f32 {
+    // Without a picture only the name needs room.
+    (width * if plain(ui) { 0.8 } else { 1.5 }).round() + STRIP
 }
 
 /// A cover with its status under it.
@@ -874,8 +875,9 @@ pub struct Card<'a> {
     pub launcher_icon: Option<egui::TextureId>,
 }
 
-pub fn card_height(width: f32) -> f32 {
-    (width * 215.0 / 460.0).round() + CARD_TEXT
+pub fn card_height(ui: &egui::Ui, width: f32) -> f32 {
+    let picture = if plain(ui) { 26.0 } else { (width * 215.0 / 460.0).round() };
+    picture + CARD_TEXT
 }
 
 /// Returns the place of the second line.

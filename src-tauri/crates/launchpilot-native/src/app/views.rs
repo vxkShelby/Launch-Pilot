@@ -418,7 +418,7 @@ impl App {
                     ui.add_space(5.0);
                 }
                 app.news_ui(ui);
-                if app.prefs.layout == GameLayout::List && tools {
+                if app.layout(ui) == GameLayout::List && tools {
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
                     theme::list_header(ui, rect, &theme::Columns::new(rect.left(), rect.width()));
                 }
@@ -436,7 +436,7 @@ impl App {
             }
             // The outline of a cover lies around it.
             let inner = egui::Margin {
-                top: if app.prefs.layout == GameLayout::Covers { 4 } else { 0 },
+                top: if app.layout(ui) == GameLayout::Covers { 4 } else { 0 },
                 bottom: 16,
                 ..inner
             };
@@ -466,6 +466,9 @@ impl App {
             self.pills_ui(ui);
             at_end(ui, "toolbar", |ui| {
                 self.sort_ui(ui);
+                if theme::plain(ui) {
+                    return; // always the list
+                }
                 ui.spacing_mut().item_spacing.x = 0.0;
                 let all = GameLayout::ALL;
                 for (i, (l, name)) in all.into_iter().enumerate() {
@@ -850,7 +853,7 @@ impl App {
             }
         });
         let width = (full - gap * (columns as f32 - 1.0)) / columns as f32;
-        let height = theme::card_height(width);
+        let height = theme::card_height(ui, width);
         let min = ui.cursor().min;
         let cards = &rest[..rest.len().min(theme::CARDS)];
         group(ui, "waiting", LIST, "Also waiting", |ui| {

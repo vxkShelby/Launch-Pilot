@@ -1183,7 +1183,8 @@ impl App {
         }
         let focused = ctx.memory(|m| m.focused());
         let at = focused.and_then(|f| self.stops.at.get(&f).copied());
-        let tiles = self.view == View::Overview || self.prefs.layout == GameLayout::Covers;
+        let covers = self.prefs.layout == GameLayout::Covers && contrast::of(ctx).is_none();
+        let tiles = self.view == View::Overview || covers;
         if let (Some(f), Some(_)) = (focused, at) {
             // Else egui moves focus to the widget above or below, a button too.
             ctx.memory_mut(|m| {

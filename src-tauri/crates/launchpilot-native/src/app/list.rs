@@ -225,6 +225,15 @@ impl App {
         (cover, icon)
     }
 
+    /// Without pictures (a contrast theme) covers would be empty boxes.
+    pub(super) fn layout(&self, ui: &egui::Ui) -> GameLayout {
+        if theme::plain(ui) {
+            GameLayout::List
+        } else {
+            self.prefs.layout
+        }
+    }
+
     /// Everything under the toolbar. Returns the number of games drawn or stood in for.
     pub(super) fn list_ui(&mut self, ui: &mut egui::Ui) -> usize {
         if !self.first_pass_done {
@@ -242,7 +251,7 @@ impl App {
         self.about_ui(ui, &lanes);
         if !items.is_empty() {
             let title = self.view_title();
-            group(ui, "games", LIST, &title, |ui| match self.prefs.layout {
+            group(ui, "games", LIST, &title, |ui| match self.layout(ui) {
                 GameLayout::Covers => self.covers_ui(ui, &items),
                 GameLayout::List => self.rows_ui(ui, &items),
             });
@@ -478,7 +487,7 @@ impl App {
         let (full, gap) = (ui.available_width(), theme::TILE_GAP);
         let columns = tile_columns(full);
         let width = (full - gap.x * (columns as f32 - 1.0)) / columns as f32;
-        let height = theme::tile_height(width);
+        let height = theme::tile_height(ui, width);
         let min = ui.cursor().min;
         for (i, item) in items.iter().enumerate() {
             let at = egui::vec2((i % columns) as f32 * (width + gap.x), (i / columns) as f32 * (height + gap.y));

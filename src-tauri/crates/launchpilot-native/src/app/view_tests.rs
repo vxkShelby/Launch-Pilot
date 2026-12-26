@@ -596,3 +596,17 @@ fn the_day_of_a_scheduled_update_is_never_cut_on_its_card() {
         }
     }
 }
+
+#[test]
+fn a_contrast_theme_shows_a_list_instead_of_empty_covers() {
+    let mut h = harness_with(two_launchers(Arc::default()));
+    let tile = h.get_by_label("steam c, Up to date, Steam").rect();
+    *h.state().contrast.lock().unwrap() = Some(contrast::TEST_PALETTE);
+    h.run();
+    assert_eq!(h.get_by_label("steam c, Up to date, Steam").rect().height(), theme::ROW);
+    assert!(h.query_by_label("Layout: Covers").is_none(), "there is nothing to choose");
+    assert_eq!(h.state().prefs.layout, GameLayout::Covers, "the choice is kept");
+    h.state_mut().view = View::Overview;
+    h.run();
+    assert!(h.get_by_label("epic e, Up to date, Epic Games").rect().height() < tile.height() * 0.7);
+}
