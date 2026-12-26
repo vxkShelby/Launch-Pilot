@@ -154,11 +154,23 @@ fn game_from_state(state: &std::collections::HashMap<String, vdf::Value>, runnin
     }
     let name = state.get("name")?.as_str()?.to_string();
     let flags = num(state, "StateFlags").unwrap_or(0);
-    let buildid = state.get("buildid").and_then(|v| v.as_str());
+    let buildid = state.get("buildid").and_then(|v| v.as_str()).filter(|b| *b != "0");
     let target_buildid = state.get("TargetBuildID").and_then(|v| v.as_str());
 
+    // Steam's first download of a game has the same bits as an update, but no
+    // build yet (seen: StateFlags 1026, buildid 0).
+    let unfinished = flags & (STATE_UPDATE_REQUIRED | STATE_UPDATE_STARTED | STATE_UPDATE_PAUSED) != 0;
+    let installing = unfinished && flags & STATE_FULLY_INSTALLED == 0 && buildid.is_none();
+
     let running = (flags & STATE_UPDATE_STARTED != 0).then(|| running(&id)).flatten();
-    let status = derive_status(flags, buildid, target_buildid, running);
+    let (status, status_reason) = if installing {
+        (UpdateStatus::Unknown, Some("Steam has not finished installing this game"))
+    } else {
+        (
+            derive_status(flags, buildid, target_buildid, running),
+            started_reason(flags, running),
+        )
+    };
     let pending = matches!(status, UpdateStatus::UpdateAvailable | UpdateStatus::Updating);
     let nonzero = |v: Option<u64>| v.filter(|n| *n != 0);
     let total = if pending { nonzero(num(state, "BytesToDownload")) } else { None };
@@ -174,7 +186,7 @@ fn game_from_state(state: &std::collections::HashMap<String, vdf::Value>, runnin
         name,
         installed_build: buildid.map(String::from),
         status,
-        size_bytes: num(state, "SizeOnDisk"),
+        size_bytes: nonzero(num(state, "SizeOnDisk")),
         last_updated: num(state, "LastUpdated"),
         last_played: nonzero(num(state, "LastPlayed")),
         update_bytes_total: to_download,
@@ -186,7 +198,7 @@ fn game_from_state(state: &std::collections::HashMap<String, vdf::Value>, runnin
         latest_build: target_buildid
             .filter(|t| !t.is_empty() && *t != "0" && buildid.is_some_and(|b| b != *t))
             .map(String::from),
-        status_reason: started_reason(flags, running).map(String::from),
+        status_reason: status_reason.map(String::from),
         ..Game::default()
     })
 }
@@ -774,6 +786,28 @@ mod tests {
         assert_eq!((g.status, g.update_bytes_total), (UpdateStatus::UpdateAvailable, Some(3800)));
         assert_eq!(g.update_bytes_done, None);
         assert!(g.status_reason.unwrap().contains("not running now"));
+    }
+
+    #[test]
+    fn a_first_install_is_not_an_update() {
+        // 1026 and build 0: a real manifest during a first download.
+        for flags in [1026, 2, 0x602] {
+            let text = manifest(flags, 0, 101, 5000, 1200, 1795929385, 0).replace("15014558867", "0");
+            for running in [Some(true), Some(false), None] {
+                let g = game_from_state(vdf::parse(&text).unwrap()["AppState"].as_block().unwrap(), |_| running).unwrap();
+                assert_eq!(g.status, UpdateStatus::Unknown, "{flags} {running:?}");
+                assert!(g.status_reason.unwrap().contains("not finished installing"));
+                assert_eq!((g.installed_build, g.latest_build, g.size_bytes), (None, None, None));
+                assert_eq!((g.update_bytes_total, g.update_scheduled), (None, None));
+            }
+        }
+        // An update of an installed game stays one, also without the "installed" bit.
+        for flags in [1030, 1026] {
+            assert_eq!(
+                game_from_manifest(&manifest(flags, 100, 101, 5000, 0, 0, 0)).unwrap().status,
+                UpdateStatus::Updating
+            );
+        }
     }
 
     #[test]

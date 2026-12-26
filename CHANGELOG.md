@@ -18,6 +18,9 @@ UNVERIFIED: nothing in this section was seen in the running app. It has automate
   still have every game, and when Steam is hidden the game is shown under Ubisoft Connect.
 - A running Steam download shows its size, but no percentage, progress bar or amount left.
   Steam saves those numbers when a download starts or stops, so they stood still.
+- A game Steam is installing for the first time is no longer taken for a waiting update: it
+  is listed as "Unknown" with the reason, without an Update button, a notification or a
+  place in Update all.
 
 ## 0.10.1 - 2026-12-26
 
