@@ -1382,7 +1382,10 @@ impl App {
             &TEXT_STEPS.map(|s| (s, format!("{s} %"))),
         )
         .0;
-        dirty |= choice(ui, "Show games as", &mut self.prefs.layout, &GameLayout::ALL).0;
+        // A contrast theme always shows the list.
+        if !theme::plain(ui) {
+            dirty |= choice(ui, "Show games as", &mut self.prefs.layout, &GameLayout::ALL).0;
+        }
 
         section(ui, "Launchers");
         ui.weak("Their order in the sidebar. A hidden launcher is not checked and nothing is looked up online for it. It leaves the lists, counts, Update all and notifications until you show it again; All games names it as hidden.");

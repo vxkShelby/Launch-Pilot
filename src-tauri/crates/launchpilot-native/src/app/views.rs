@@ -931,13 +931,7 @@ impl App {
                 Some(m) => m.text.clone(),
                 None => view::update_note(g, item.from.can_update, now_ms() / 1000),
             };
-            // The tooltip has all of it.
-            let when = note
-                .strip_prefix("Scheduled ")
-                .or(note.strip_prefix("Was scheduled "))
-                .unwrap_or(&note);
-            let day = when.split(", ").next().filter(|_| when != note).unwrap_or(when);
-            theme::update_line(ui, line, &[&note, when, day]);
+            theme::update_line(ui, line, &view::shorter_notes(note));
         }
         r.on_hover_ui(|ui| self.tip_ui(ui, item));
     }

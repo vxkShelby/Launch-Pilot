@@ -706,6 +706,10 @@ fn a_contrast_theme_shows_a_list_instead_of_empty_covers() {
     assert_eq!(h.get_by_label("steam c, Up to date, Steam").rect().height(), theme::ROW);
     assert!(h.query_by_label("Layout: Covers").is_none(), "there is nothing to choose");
     assert_eq!(h.state().prefs.layout, GameLayout::Covers, "the choice is kept");
+    click(&mut h, "Settings");
+    h.get_by_label("Text size: 100 %");
+    assert!(h.query_by_label_contains("Show games as").is_none());
+    click(&mut h, "Close");
     h.state_mut().view = View::Overview;
     h.run();
     assert!(h.get_by_label("epic e, Up to date, Epic Games").rect().height() < tile.height() * 0.7);
@@ -802,6 +806,115 @@ fn the_strip_under_a_waiting_cover_sends_the_update_and_opens_nothing() {
     assert!(h.state().dialog.is_none());
     click(&mut h, "steam 1, Update available, Steam");
     assert!(h.state().dialog.is_some(), "the cover opens the game");
+}
+
+#[test]
+fn a_double_click_on_the_strip_sends_one_update_and_opens_nothing() {
+    let update = "Update steam 1: asks Steam to verify it";
+    // The first answer comes before the second click, or only after it.
+    for slow in [false, true] {
+        let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+        let gate = Arc::new(Mutex::new(()));
+        let (sent, wait) = (calls.clone(), gate.clone());
+        let mut h = harness_with(Backend {
+            action: Arc::new(move |l, g, u| {
+                sent.lock().unwrap().push(format!("{l}:{g}:{u}"));
+                drop(wait.lock());
+                Ok(())
+            }),
+            ..updates(Arc::default(), false)
+        });
+        // The clock of the harness goes on by 250 ms a frame.
+        h.ctx.options_mut(|o| o.input_options.max_double_click_delay = 1000.0);
+        let held = slow.then(|| gate.lock().unwrap());
+        let at = h.get_by_label(update).rect().center();
+        for second in [false, true] {
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerMoved(at));
+                h.event(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+                h.run_steps(1);
+            }
+            if !slow && !second {
+                until(&mut h, "the answer", |a| a.busy_actions.is_empty());
+            }
+        }
+        assert!(h.state().dialog.is_none(), "slow: {slow}");
+        drop(held);
+        until(&mut h, "the answer", |a| a.busy_actions.is_empty());
+        assert_eq!(*calls.lock().unwrap(), ["steam:1:true"], "slow: {slow}");
+    }
+}
+
+#[test]
+fn the_strip_keeps_the_focus_while_its_request_runs() {
+    let gate = Arc::new(Mutex::new(()));
+    let wait = gate.clone();
+    let mut h = harness_with(Backend {
+        action: Arc::new(move |_, _, _| {
+            drop(wait.lock());
+            Ok(())
+        }),
+        ..updates(Arc::default(), false)
+    });
+    let held = gate.lock().unwrap();
+    let update = "Update steam 1: asks Steam to verify it";
+    press(&mut h, update);
+    h.run_steps(3);
+    assert!(!h.state().busy_actions.is_empty() && h.get_by_label(update).is_focused());
+    drop(held);
+    until(&mut h, "the answer", |a| a.busy_actions.is_empty());
+    assert!(h.get_by_label(update).is_focused());
+}
+
+#[test]
+fn the_strip_says_update_only_where_it_is_that_button() {
+    let words = |h: &Ui, game: &str| {
+        let tile = h.get_by_label(game).rect();
+        let strip = painted(h).into_iter().filter(|(r, _)| theme::tile_strip(tile).contains(r.center()));
+        strip.map(|(_, g)| g.text().to_string()).collect::<Vec<_>>()
+    };
+    let steam = harness_with(two_launchers(Arc::default()));
+    assert!(words(&steam, "steam b, Update available, Steam").contains(&"Update".into()));
+    let ea = harness_with(updates(Arc::default(), false));
+    let on = words(&ea, "ea 1, Update available, EA app");
+    assert!(on.contains(&"Waiting".into()) && !on.contains(&"Update".into()), "{on:?}");
+}
+
+#[test]
+fn notes_on_a_waiting_update_are_shortened_not_cut() {
+    for scheduled in [None, Some(1_700_000_000)] {
+        let base = shots::library();
+        let fetch = base.fetch.clone();
+        let mut h = on_overview(Backend {
+            fetch: Arc::new(move |id| {
+                let mut r = fetch(id)?;
+                for g in r.games.iter_mut().filter(|g| g.name == "ELDEN RING") {
+                    g.update_scheduled = scheduled;
+                }
+                Some(r)
+            }),
+            ..base
+        });
+        for (view, layout, width) in [
+            (View::Overview, GameLayout::Covers, 800.0),
+            (View::All, GameLayout::List, 1100.0),
+            (View::All, GameLayout::List, 800.0),
+        ] {
+            h.state_mut().view = view;
+            h.state_mut().prefs.layout = layout;
+            h.set_size(egui::vec2(width, 720.0));
+            h.run_steps(8);
+            let place = h.get_by_label("ELDEN RING, Update available, Steam").rect();
+            for (_, g) in painted(&h).iter().filter(|(r, _)| place.contains(r.center())) {
+                assert!(!g.elided, "{scheduled:?} at {width}: {}", g.text());
+            }
+        }
+    }
 }
 
 #[test]
