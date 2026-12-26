@@ -5,6 +5,14 @@ LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md
 is updated in the same release. Releases before v0.7.0 have no entries here
 (see the git history).
 
+## Unreleased (0.10.2)
+
+UNVERIFIED: nothing in this section was seen in the running app. It has automated tests.
+
+### Fixes
+- A double click on Update, Launch or Ignore in the right-click menu of a game does that
+  once and no longer opens the game that lies under the menu.
+
 ## 0.10.1 - 2026-12-26
 
 UNVERIFIED: nothing in this section was seen in the running app. The window parts have

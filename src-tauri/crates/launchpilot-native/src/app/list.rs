@@ -789,7 +789,7 @@ impl App {
         if !(item.can_start() || can_launch || item.ignored || item.waits()) {
             return;
         }
-        r.context_menu(|ui| {
+        let shown = r.context_menu(|ui| {
             let look = |_: &egui::Ui, text: &str| egui::Button::new(text.to_string());
             if item.can_start() {
                 self.update_button(ui, item, look);
@@ -799,6 +799,33 @@ impl App {
                 self.ignore_button(ui, item);
             }
         });
+        let Some(menu) = shown.map(|m| m.response).filter(|m| m.should_close()) else {
+            return;
+        };
+        let (clicked, at) = r
+            .ctx
+            .input(|i| (i.pointer.primary_clicked(), i.pointer.interact_pos().zip(Some(i.time))));
+        if clicked && at.is_some_and(|(pos, _)| menu.rect.contains(pos)) {
+            self.menu_click = at;
+        }
+    }
+
+    /// The menu closes with the first click: the rest of a double click must not
+    /// reach what lies under it, so something empty lies there until it is over.
+    pub(super) fn after_menu_ui(&mut self, ctx: &egui::Context) {
+        let Some((pos, at)) = self.menu_click else { return };
+        let (now, delay) = (ctx.input(|i| i.time), ctx.options(|o| o.input_options.max_double_click_delay));
+        if now - at >= delay {
+            self.menu_click = None;
+            return;
+        }
+        let area = egui::Area::new(Id::unique("after menu")).order(egui::Order::Foreground);
+        let area = area.pivot(egui::Align2::CENTER_CENTER).fixed_pos(pos).constrain(false);
+        let r = area.show(ctx, |ui| ui.allocate_response(egui::Vec2::splat(16.0), egui::Sense::click()));
+        if r.inner.clicked() {
+            self.menu_click = Some((pos, now)); // a third one may follow
+        }
+        ctx.request_repaint_after(Duration::from_secs_f64(delay));
     }
 
     pub(super) fn row_msg_ui(&self, ui: &mut egui::Ui, key: &str) {

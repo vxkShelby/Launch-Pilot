@@ -198,6 +198,8 @@ pub struct App {
     /// while the user points at or types in the list.
     shown: BTreeMap<String, Lane>,
     unpainted: BTreeSet<String>,
+    /// Where and when an entry of a game's menu was clicked last.
+    menu_click: Option<(egui::Pos2, f64)>,
     /// Buttons in rows of the list, and the game each belongs to.
     row_buttons: HashMap<Id, String>,
     /// The game on the Overview's picture.
@@ -337,6 +339,7 @@ impl App {
             lanes: BTreeMap::new(),
             shown: BTreeMap::new(),
             unpainted: BTreeSet::new(),
+            menu_click: None,
             row_buttons: HashMap::new(),
             hero: None,
             list_input_at: None,
@@ -1336,6 +1339,7 @@ impl App {
         });
         self.list_rect = page.response.rect;
         self.dialogs_ui(&ctx);
+        self.after_menu_ui(&ctx);
         self.covers.end_frame();
         theme::focus_ring(&ctx);
         let m = &mut self.metrics;

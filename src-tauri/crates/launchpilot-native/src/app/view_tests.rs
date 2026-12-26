@@ -1107,3 +1107,58 @@ fn a_tall_window_shows_more_lines_of_covers_on_the_overview() {
     let tall = lines(1400.0);
     assert!((3..=5).contains(&tall), "{tall}");
 }
+
+#[test]
+fn a_double_click_in_the_menu_of_a_game_acts_once_and_opens_nothing_under_it() {
+    let places = [
+        (View::Overview, GameLayout::Covers),
+        (View::All, GameLayout::Covers),
+        (View::All, GameLayout::List),
+    ];
+    let mut wrong = Vec::new();
+    for (view, layout) in places {
+        for entry in [UPDATE_A, "Launch steam a", "Ignore this update of steam a"] {
+            let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+            let sent = calls.clone();
+            let mut h = harness_with(Backend {
+                action: Arc::new(move |l, g, u| {
+                    sent.lock().unwrap().push(format!("{l}:{g}:{u}"));
+                    Ok(())
+                }),
+                ..two_launchers(Arc::default())
+            });
+            h.set_size(egui::vec2(1100.0, 720.0));
+            h.state_mut().view = view.clone();
+            h.state_mut().prefs.layout = layout;
+            h.run();
+            // The clock of the harness goes on by 250 ms a frame.
+            h.ctx.options_mut(|o| o.input_options.max_double_click_delay = 1000.0);
+            let rects = |h: &Ui| h.query_all_by_label(entry).map(|n| n.rect()).collect::<Vec<_>>();
+            let before = rects(&h);
+            h.get_by_label("steam a, Update available, Steam").click_secondary();
+            h.run();
+            // The game may have the same button outside of the menu.
+            let at = rects(&h).into_iter().find(|r| !before.contains(r)).unwrap().center();
+            for clicks in 1..=3 {
+                for pressed in [true, false] {
+                    h.event(egui::Event::PointerMoved(at));
+                    h.event(egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    });
+                    h.run_steps(1);
+                }
+                until(&mut h, "the answer", |a| a.busy_actions.is_empty());
+                let a = h.state();
+                let done = calls.lock().unwrap().len() + a.prefs.ignored.len();
+                if a.dialog.is_some() || a.view != view || done != 1 {
+                    wrong.push(format!("{entry}, {view:?}, {layout:?}, {clicks} clicks: {done} done"));
+                    break;
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
