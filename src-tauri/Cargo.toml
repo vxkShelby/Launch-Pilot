@@ -1,3 +1,8 @@
+# Workspace root: target\ and Cargo.lock are here. The app is
+# crates/launchpilot-native, on top of crates/launchpilot-core.
+#
+# The package itself is an empty program. `tauri bundle` (package-native.ps1) takes
+# the name of the exe it packs from the package next to tauri.conf.json.
 [package]
 name = "launchpilot"
 version = "0.10.0"
@@ -5,47 +10,15 @@ description = "Unified game-launcher update manager"
 authors = ["mmedv"]
 license = "MIT"
 edition = "2021"
+publish = false
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
-# This manifest is also the workspace root, so target\ and Cargo.lock stay in
-# src-tauri\ where the release workflow and tauri-cli expect them.
-# launchpilot-core: providers + command logic, no Tauri. launchpilot-native:
-# the egui front end (not shipped; see .research/native-progress.md).
 [workspace]
 members = ["crates/launchpilot-core", "crates/launchpilot-native"]
-# Only the shipped app by default (review r7 M5): the release job holds the
-# signing key and must not build the unshipped native crate. CI names the
-# other crates with -p.
-default-members = ["."]
+default-members = ["crates/launchpilot-core", "crates/launchpilot-native"]
 
-[lib]
-# The `_lib` suffix may seem redundant but it is necessary
-# to make the lib name unique and wouldn't conflict with the bin name.
-# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
-name = "launchpilot_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
-
-[build-dependencies]
-tauri-build = { version = "~2.8", features = [] }
-
-[dependencies]
-tauri = { version = "~2.13", features = ["tray-icon"] }
-tauri-plugin-updater = "~2.14"
-tauri-plugin-process = "~2.4"
-tauri-plugin-notification = "2"
-tauri-plugin-autostart = "2"
-launchpilot-core = { path = "crates/launchpilot-core" }
-# tauri::generate_context! expands to serde_json paths.
-serde_json = "1"
-serde = { version = "1", features = ["derive"] }
-
-[target.'cfg(windows)'.dependencies]
-tauri-plugin-single-instance = "2"
-
-# Smaller target\debug: file:line backtraces for our crate, no debuginfo for
+# Smaller target\debug: file:line backtraces for our crates, no debuginfo for
 # dependencies (debugger variable inspection is lost; raise locally if needed).
-# incremental stays at the dev default (true): it speeds rebuilds of this crate.
+# incremental stays at the dev default (true): it speeds rebuilds.
 # https://doc.rust-lang.org/cargo/reference/profiles.html#debug
 # https://doc.rust-lang.org/cargo/reference/profiles.html#incremental
 # https://doc.rust-lang.org/cargo/reference/profiles.html#overrides
@@ -55,7 +28,6 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
-# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
 codegen-units = 1
 lto = true

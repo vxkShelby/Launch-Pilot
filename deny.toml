@@ -8,8 +8,8 @@
 # `cargo deny check` until the section exists. [sources] is not set either.
 
 [graph]
-# Only the Windows graph ships. Without this, Linux-only crates (zbus, glib,
-# ...) from Tauri's dependency tree would be checked too.
+# Only the Windows graph ships. Without this, crates for other systems would be
+# checked too.
 targets = ["x86_64-pc-windows-msvc"]
 
 [advisories]
@@ -20,6 +20,5 @@ targets = ["x86_64-pc-windows-msvc"]
 ignore = []
 
 [bans]
-# Several copies of reqwest, base64 and windows-sys are in the lock today
-# (Tauri's updater pulls newer ones); report, do not fail.
+# Report, do not fail.
 multiple-versions = "warn"

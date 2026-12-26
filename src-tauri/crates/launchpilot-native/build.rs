@@ -4,7 +4,6 @@
 fn main() -> std::io::Result<()> {
     println!("cargo:rerun-if-changed=../../icons/icon.ico");
     // Without this the exe needs VCRUNTIME140.dll, which a clean Windows lacks.
-    // tauri-build does the same for the web app.
     static_vcruntime::metabuild();
     let name = if std::env::var_os("CARGO_FEATURE_REAL_APP").is_some() {
         "LaunchPilot"

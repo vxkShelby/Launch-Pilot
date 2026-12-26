@@ -3,7 +3,7 @@
 # uninstall entry as the 0.9.x installers. Starts and installs nothing.
 #
 # `tauri bundle` packs target\release\launchpilot.exe without building it, so the
-# native exe is put there under the web app's file name, for the time of the call.
+# native exe is put there under the installed file name, for the time of the call.
 #
 # Needs: npm ci; TAURI_SIGNING_PRIVATE_KEY (and _PASSWORD). Prints the folder with
 # the installer, its .sig and latest.json. -Config: more JSON for the bundler, for
@@ -49,7 +49,7 @@ try {
   npx --no-install tauri bundle --ci --bundles nsis --no-binary-patching --config .github/tauri-native.json @more
   Assert-Ok 'tauri bundle'
 } finally {
-  Remove-Item $packed # the next web build puts its own exe back
+  Remove-Item $packed
 }
 
 $setup = Join-Path $out "LaunchPilot_${version}_x64-setup.exe"

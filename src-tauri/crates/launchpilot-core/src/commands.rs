@@ -2,8 +2,7 @@ use crate::providers::{all_providers, redact_user_paths, running_process_names, 
 use serde::{Deserialize, Serialize};
 
 // Threading: every function here blocks (registry scans, PowerShell spawns,
-// 4 s network timeouts). Front ends must call them off their UI thread: the
-// Tauri crate wraps each in `spawn_blocking`, the native app runs them on its
+// 4 s network timeouts). The app must call them off its UI thread, on its
 // worker threads. Ids coming from a UI go through `is_safe_id` here.
 
 /// Static id list — fast, no registry/network/process work — so the
@@ -45,43 +44,6 @@ pub struct IconPixels {
     pub bgra: Vec<u8>,
 }
 
-impl IconPixels {
-    /// A minimal, valid 32bpp BMP file around the pixel data as a
-    /// `data:image/bmp;base64` string the web frontend drops into `<img src>`.
-    pub fn bmp_data_uri(&self) -> String {
-        let (width, height) = (self.width as i32, self.height as i32);
-        let pixel_data_size = self.bgra.len() as u32;
-        let file_header_size: u32 = 14;
-        let info_header_size: u32 = 40;
-        let file_size = file_header_size + info_header_size + pixel_data_size;
-
-        let mut bmp_bytes = Vec::with_capacity(file_size as usize);
-        bmp_bytes.extend_from_slice(b"BM");
-        bmp_bytes.extend_from_slice(&file_size.to_le_bytes());
-        bmp_bytes.extend_from_slice(&0u16.to_le_bytes());
-        bmp_bytes.extend_from_slice(&0u16.to_le_bytes());
-        bmp_bytes.extend_from_slice(&(file_header_size + info_header_size).to_le_bytes());
-        bmp_bytes.extend_from_slice(&info_header_size.to_le_bytes());
-        bmp_bytes.extend_from_slice(&width.to_le_bytes());
-        bmp_bytes.extend_from_slice(&(-height).to_le_bytes()); // negative = top-down in-file too
-        bmp_bytes.extend_from_slice(&1u16.to_le_bytes());
-        bmp_bytes.extend_from_slice(&32u16.to_le_bytes());
-        bmp_bytes.extend_from_slice(&0u32.to_le_bytes());
-        bmp_bytes.extend_from_slice(&pixel_data_size.to_le_bytes());
-        bmp_bytes.extend_from_slice(&0i32.to_le_bytes());
-        bmp_bytes.extend_from_slice(&0i32.to_le_bytes());
-        bmp_bytes.extend_from_slice(&0u32.to_le_bytes());
-        bmp_bytes.extend_from_slice(&0u32.to_le_bytes());
-        bmp_bytes.extend_from_slice(&self.bgra);
-
-        use base64::Engine;
-        format!(
-            "data:image/bmp;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(&bmp_bytes)
-        )
-    }
-}
-
 /// Reads the real icon Windows itself associates with a local exe/file
 /// (the exact icon shown in Explorer/the taskbar for that file — via the
 /// standard shell + GDI APIs) as BGRA pixels. No icon is
@@ -112,7 +74,7 @@ fn icon_pixels(path: &std::path::Path) -> Option<IconPixels> {
 
     // SHGetFileInfoW wants COM initialised on the calling thread (Microsoft's
     // docs for it say so). These calls now run on pool threads, not the main
-    // UI thread that Tauri/WebView2 already set up as an STA, so init here
+    // UI thread, so init here
     // and pair it with CoUninitialize when the guard drops.
     let _com = crate::providers::ComGuard::init();
 
@@ -189,11 +151,6 @@ fn icon_pixels(path: &std::path::Path) -> Option<IconPixels> {
 #[cfg(not(windows))]
 fn icon_pixels(_path: &std::path::Path) -> Option<IconPixels> {
     None
-}
-
-#[cfg(test)]
-fn extract_icon_data_uri(path: &std::path::Path) -> Option<String> {
-    icon_pixels(path).map(|p| p.bmp_data_uri())
 }
 
 /// The launcher client's own icon. Blocking (shell/GDI calls).
@@ -635,7 +592,7 @@ mod tests {
         if !exe.exists() {
             return;
         }
-        let uri = std::thread::spawn(move || extract_icon_data_uri(&exe)).join().unwrap();
-        assert!(uri.is_some_and(|u| u.starts_with("data:image/bmp;base64,")));
+        let icon = std::thread::spawn(move || icon_pixels(&exe)).join().unwrap().unwrap();
+        assert!(icon.width > 0 && icon.bgra.len() == (icon.width * icon.height * 4) as usize);
     }
 }
