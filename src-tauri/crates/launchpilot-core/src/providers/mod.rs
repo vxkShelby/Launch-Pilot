@@ -62,7 +62,8 @@ pub struct Game {
     /// Steam pending update: bytes to download (`BytesToDownload`); while it
     /// waits, without those already downloaded. Only set while the status is pending/updating.
     pub update_bytes_total: Option<u64>,
-    /// Steam running update: bytes already downloaded (`BytesDownloaded`).
+    /// Running update: bytes already downloaded. No provider sets it now: what
+    /// Steam's manifest says is from when the update started.
     pub update_bytes_done: Option<u64>,
     /// Steam pending update: unix seconds Steam plans to start the update
     /// (`ScheduledAutoUpdate`); `null` when nothing is scheduled (0).

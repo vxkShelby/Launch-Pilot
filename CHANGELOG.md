@@ -16,6 +16,8 @@ UNVERIFIED: nothing in this section was seen in the running app. It has automate
   in All games, in their counts and in the copied report. The two are matched by Steam's
   own app id, never by name. The page of Ubisoft Connect and its number in the sidebar
   still have every game, and when Steam is hidden the game is shown under Ubisoft Connect.
+- A running Steam download shows its size, but no percentage, progress bar or amount left.
+  Steam saves those numbers when a download starts or stops, so they stood still.
 
 ## 0.10.1 - 2026-12-26
 

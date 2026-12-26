@@ -128,8 +128,11 @@ fn num(state: &std::collections::HashMap<String, vdf::Value>, key: &str) -> Opti
 /// Semantics are inferred from observed data, not from Valve documentation:
 /// on the one live pending game seen (appid 730, StateFlags 6) these read
 /// BytesToDownload=4869745696, BytesDownloaded=0 and a ScheduledAutoUpdate
-/// in the future. Values mid-download (StateFlags 1030) were not observed
-/// first-hand.
+/// in the future.
+///
+/// Steam writes `BytesDownloaded` when an update starts or stops, not while it
+/// runs (seen on 2026-12-26: the same figure for 17 minutes of a download), so
+/// a running update reports only its whole size, never how much is done.
 ///
 /// A waiting update reports what is left to download (UNVERIFIED for one that
 /// has started: no such manifest was seen). Nothing left is no size: idle
@@ -159,11 +162,10 @@ fn game_from_state(state: &std::collections::HashMap<String, vdf::Value>, runnin
     let pending = matches!(status, UpdateStatus::UpdateAvailable | UpdateStatus::Updating);
     let nonzero = |v: Option<u64>| v.filter(|n| *n != 0);
     let total = if pending { nonzero(num(state, "BytesToDownload")) } else { None };
-    let done = total.and(num(state, "BytesDownloaded"));
-    // A waiting update shows what is left; only a running one has progress.
-    let (to_download, done) = match status {
-        UpdateStatus::Updating => (total, done),
-        _ => (nonzero(total.map(|t| t.saturating_sub(done.unwrap_or(0)))), None),
+    let done = num(state, "BytesDownloaded").unwrap_or(0);
+    let to_download = match status {
+        UpdateStatus::Updating => total,
+        _ => nonzero(total.map(|t| t.saturating_sub(done))),
     };
 
     Some(Game {
@@ -176,7 +178,6 @@ fn game_from_state(state: &std::collections::HashMap<String, vdf::Value>, runnin
         last_updated: num(state, "LastUpdated"),
         last_played: nonzero(num(state, "LastPlayed")),
         update_bytes_total: to_download,
-        update_bytes_done: done,
         update_scheduled: if pending {
             nonzero(num(state, "ScheduledAutoUpdate"))
         } else {
@@ -554,11 +555,11 @@ mod tests {
     }
 
     #[test]
-    fn mid_download_manifest_reports_progress() {
+    fn a_running_download_reports_its_size_but_not_the_old_progress() {
         let g = game_from_manifest(&manifest(1030, 100, 101, 5000, 1200, 0, 0)).unwrap();
         assert_eq!(g.status, UpdateStatus::Updating);
         assert_eq!(g.update_bytes_total, Some(5000));
-        assert_eq!(g.update_bytes_done, Some(1200));
+        assert_eq!(g.update_bytes_done, None);
         assert_eq!(g.update_scheduled, None); // 0 = nothing scheduled
         assert_eq!(g.last_played, None); // 0 = unset, not "never played"
     }

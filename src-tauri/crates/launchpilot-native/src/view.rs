@@ -314,6 +314,7 @@ pub fn sub_line(g: &Game, can_update: bool, now_secs: u64) -> Vec<Part> {
                     format_size(Some(total))
                 )));
             }
+            (UpdateStatus::Updating, Some(total), None) => parts.push(part(format!("Download size {}", format_size(Some(total))))),
             (_, Some(total), _) => parts.push(part(format!("{} to download", format_size(Some(total))))),
             _ => {}
         }
@@ -636,6 +637,9 @@ mod tests {
         g.workshop_pending = Some(0);
         let text: Vec<String> = sub_line(&g, true, 0).into_iter().map(|p| p.text).collect();
         assert_eq!(text, ["1 KB of 2 KB (50%)", "Build 42", "No play time recorded"]);
+        g.update_bytes_done = None;
+        assert_eq!(sub_line(&g, true, 0)[0].text, "Download size 2 KB");
+        assert_eq!((percent(&g), part_done(&g), bytes_left(&g)), (None, None, None));
         let mut e = game("X", UpdateStatus::UpdateAvailable);
         e.launcher = "epic";
         assert_eq!(sub_line(&e, false, 0)[0].text, "Start this update from the launcher itself");
