@@ -26,6 +26,12 @@ pub fn game_key(g: &Game) -> String {
     format!("{}:{}", g.launcher, g.id)
 }
 
+/// The key of the Steam row of a Ubisoft game that was found in Steam's own
+/// manifest: both ids carry the same Steam app id.
+pub fn steam_key(key: &str) -> Option<String> {
+    Some(format!("steam:{}", key.strip_prefix("ubisoft:steam-")?))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum StatusFilter {
     #[default]

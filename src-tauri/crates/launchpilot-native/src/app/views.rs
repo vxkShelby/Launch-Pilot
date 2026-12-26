@@ -69,7 +69,8 @@ impl App {
         for (id, lane) in self.shown.iter().filter(|(id, _)| self.view.covers(id)) {
             let Some(r) = lane.result() else { continue };
             let name = self.label(id);
-            for g in &r.games {
+            let own = matches!(self.view, View::Launcher(_));
+            for g in r.games.iter().filter(|g| own || !on_steam_row(&self.shown, g)) {
                 let ignored = self.is_ignored(&view::game_key(g));
                 t.listed += usize::from(view::matches(g, &name, ignored, query, filter));
                 if ignored || !matches!(lane, Lane::Ok { .. }) {
@@ -762,7 +763,7 @@ impl App {
     /// Nothing waits, or nothing is known yet.
     fn quiet_hero_ui(&mut self, ui: &mut egui::Ui, played: Option<&Item>, c: &logic::OverviewCounts, page: f32) {
         let visible = self.visible_games().count();
-        let ignored = self.ok_results().map(|(_, r)| r.games.len()).sum::<usize>() - visible;
+        let ignored = self.listed_games().count() - visible;
         let failed = self.failed_names();
         let read = self.ok_results().filter(|(_, r)| !r.games.is_empty()).count();
         let answered = self.lanes.values().any(|l| matches!(l, Lane::Ok { .. } | Lane::Error { .. }));
@@ -1001,7 +1002,7 @@ impl App {
             }
         }
         let visible = self.visible_games().count();
-        let ignored = self.ok_results().map(|(_, r)| r.games.len()).sum::<usize>() - visible;
+        let ignored = self.listed_games().count() - visible;
         if ignored > 0 {
             lines.push(format!("{} ignored by you.", plural(ignored, "game")));
         }

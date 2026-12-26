@@ -1162,3 +1162,90 @@ fn a_double_click_in_the_menu_of_a_game_acts_once_and_opens_nothing_under_it() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Steam lists 10 and 20 (and what is in `more`), Ubisoft Connect the same through
+/// Steam, a game Steam does not list, and its own copy with the name of a Steam game.
+fn steam_and_ubisoft(more: Arc<Mutex<Vec<&'static str>>>) -> Backend {
+    Backend {
+        ids: Arc::new(|| vec!["steam".into(), "ubisoft".into()]),
+        fetch: Arc::new(move |id: &str| {
+            let id = ["steam", "ubisoft"].into_iter().find(|x| *x == id)?;
+            let game = |n: String, name: &str| Game {
+                launcher: id,
+                id: n,
+                name: name.into(),
+                status: if id == "steam" {
+                    UpdateStatus::UpToDate
+                } else {
+                    UpdateStatus::Unknown
+                },
+                ..Default::default()
+            };
+            let before = if id == "steam" { "" } else { "steam-" };
+            let mut games = vec![game(format!("{before}10"), "Ten"), game(format!("{before}20"), "Twenty")];
+            games.extend(more.lock().unwrap().iter().map(|n| game(format!("{before}{n}"), n)));
+            if id == "ubisoft" {
+                games.extend([game("steam-99".into(), "Elsewhere"), game("10".into(), "Ten")]);
+            }
+            Some(ProviderResult {
+                id,
+                name: id,
+                games,
+                running: None,
+                can_launch: true,
+                can_update: true,
+                error: None,
+                notice: None,
+            })
+        }),
+        ..Backend::offline()
+    }
+}
+
+#[test]
+fn a_ubisoft_game_installed_through_steam_is_listed_once_while_steam_lists_it() {
+    let more = Arc::new(Mutex::new(Vec::new()));
+    let mut h = harness_with(steam_and_ubisoft(more.clone()));
+    let kept = IgnoredEntry {
+        label: "Twenty (Ubisoft Connect)".into(),
+        build: None,
+    };
+    h.state_mut().prefs.ignored.insert("ubisoft:steam-20".into(), kept);
+    h.set_size(egui::vec2(1100.0, 720.0));
+    h.run();
+    let ubisoft = |h: &Ui| h.query_all_by_label_contains(", Unknown, Ubisoft Connect").count();
+    h.get_by_label("Ten, Up to date, Steam");
+    h.get_by_label("Twenty, Up to date, Steam");
+    // Only the one Steam does not list, and the one that has just the same name.
+    assert_eq!(ubisoft(&h), 2);
+    h.get_by_label("Elsewhere, Unknown, Ubisoft Connect");
+    h.get_by_label("Ten, Unknown, Ubisoft Connect");
+    h.get_by_label("All games, 4 games");
+    assert_eq!(h.state().tally().listed, 4);
+
+    // Its own page and count keep every game, and their windows open.
+    click(&mut h, "Ubisoft Connect, 3 games");
+    assert_eq!((ubisoft(&h), h.state().tally().listed), (4, 4));
+    press(&mut h, "Twenty, Unknown, Ubisoft Connect, ignored");
+    press(&mut h, "Close");
+    click(&mut h, "Overview");
+    h.get_by_label_contains("4 games on 2 launchers");
+    assert!(h.query_by_label_contains("ignored by you").is_none(), "Steam's row is not ignored");
+
+    // A new one is one change, and what was ignored stays so.
+    more.lock().unwrap().push("30");
+    refresh_and_wait(&mut h);
+    refresh_and_wait(&mut h);
+    let new = |h: &Ui| h.state().prefs.history.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+    assert_eq!(new(&h), ["30"]);
+    assert!(h.state().prefs.ignored.contains_key("ubisoft:steam-20"));
+
+    // Without Steam's list they are all there again, and none of them is new.
+    h.state_mut().set_hidden("steam", true);
+    h.state_mut().view = View::All;
+    refresh_and_wait(&mut h);
+    // The rows stay still for a second after input in the list.
+    until(&mut h, "the rows", |a| a.unpainted.is_empty());
+    assert_eq!(ubisoft(&h), 5);
+    assert_eq!(new(&h), ["30"]);
+}

@@ -55,6 +55,16 @@ pub type Action = Arc<dyn Fn(&str, &str, bool) -> Result<(), String> + Send + Sy
 pub type ReadIcon = Arc<dyn Fn(&str, Option<&str>) -> Option<IconPixels> + Send + Sync>;
 pub type Space = Arc<dyn Fn(&[PendingItem]) -> SpaceReport + Send + Sync>;
 
+/// Steam lists this Ubisoft game too, so outside of Ubisoft Connect's own page
+/// only the Steam row stands for it.
+fn on_steam_row(lanes: &BTreeMap<String, Lane>, g: &Game) -> bool {
+    let Some(key) = view::steam_key(&view::game_key(g)) else {
+        return false;
+    };
+    let steam = lanes.get("steam").and_then(Lane::result);
+    steam.is_some_and(|r| r.games.iter().any(|s| view::game_key(s) == key))
+}
+
 /// How the app gets its data and starts actions. Tests and `--demo` swap in
 /// fakes, so nothing real is ever started from a test.
 pub struct Backend {
@@ -875,11 +885,16 @@ impl App {
         self.prefs.ignored.contains_key(key)
     }
 
-    /// Games that are not ignored, of the launchers read successfully.
-    fn visible_games(&self) -> impl Iterator<Item = &Game> {
+    /// Games of the launchers read successfully, each once.
+    fn listed_games(&self) -> impl Iterator<Item = &Game> {
         self.ok_results()
             .flat_map(|(_, r)| &r.games)
-            .filter(|g| !self.is_ignored(&view::game_key(g)))
+            .filter(|g| !on_steam_row(&self.lanes, g))
+    }
+
+    /// The ones that are not ignored.
+    fn visible_games(&self) -> impl Iterator<Item = &Game> {
+        self.listed_games().filter(|g| !self.is_ignored(&view::game_key(g)))
     }
 
     /// (update available, updating) over `visible_games`.
@@ -1036,10 +1051,14 @@ impl App {
         self.last_snapshot = Some(stored.clone());
         self.prefs.last_seen = Some(stored);
         let earlier = std::mem::take(&mut self.snapshot_from_earlier_session);
+        // The stored check keeps both rows of a Ubisoft game from Steam, so the
+        // second one is not new when Steam is hidden; as a change it is told once.
+        let mut listed = next.games.clone();
+        listed.retain(|k, _| !view::steam_key(k).is_some_and(|s| next.games.contains_key(&s)));
         let changes = prev.as_ref().map(|prev| {
             diff_snapshots(
                 &prev.games,
-                &next.games,
+                &listed,
                 |l| prev.ok.iter().any(|x| x == l) && next.ok.iter().any(|x| x == l),
                 |k| self.prefs.ignored.contains_key(k),
             )
@@ -1352,7 +1371,8 @@ impl App {
     }
 
     fn copy_report(&mut self, ctx: &egui::Context) {
-        let lanes: Vec<(String, Vec<Game>)> = self.ok_results().map(|(id, r)| (self.label(id), r.games.clone())).collect();
+        let once = |r: &ProviderResult| r.games.iter().filter(|g| !on_steam_row(&self.lanes, g)).cloned().collect();
+        let lanes: Vec<(String, Vec<Game>)> = self.ok_results().map(|(id, r)| (self.label(id), once(r))).collect();
         if lanes.iter().all(|(_, g)| g.is_empty()) {
             self.say("Nothing to copy yet.");
             return;

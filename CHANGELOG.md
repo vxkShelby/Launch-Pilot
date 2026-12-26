@@ -12,6 +12,10 @@ UNVERIFIED: nothing in this section was seen in the running app. It has automate
 ### Fixes
 - A double click on Update, Launch or Ignore in the right-click menu of a game does that
   once and no longer opens the game that lies under the menu.
+- A Ubisoft game installed through Steam is shown once, in its Steam row, on the Overview,
+  in All games, in their counts and in the copied report. The two are matched by Steam's
+  own app id, never by name. The page of Ubisoft Connect and its number in the sidebar
+  still have every game, and when Steam is hidden the game is shown under Ubisoft Connect.
 
 ## 0.10.1 - 2026-12-26
 

@@ -413,7 +413,9 @@ impl App {
     /// Runs `show` with the game as the last check found it.
     fn with_game<T>(&mut self, key: &str, show: impl FnOnce(&mut Self, &Item) -> T) -> Option<T> {
         let lanes = std::mem::take(&mut self.lanes);
-        let view = std::mem::take(&mut self.view); // the default: every launcher
+        // Its launcher's own page lists every game of it.
+        let own = View::Launcher(key.split(':').next().unwrap_or_default().into());
+        let view = std::mem::replace(&mut self.view, own);
         let item = self.items(&lanes, SortMode::Name).into_iter().find(|i| i.key() == key);
         self.view = view;
         // `show` may ask what a launcher can do.

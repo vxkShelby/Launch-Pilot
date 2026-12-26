@@ -209,7 +209,9 @@ impl App {
                 can_update: r.can_update,
                 stale: matches!(lane, Lane::Error { .. }),
             });
-            items.extend(r.games.iter().map(|g| Item {
+            let own = matches!(self.view, View::Launcher(_));
+            let games = r.games.iter().filter(|g| own || !on_steam_row(lanes, g));
+            items.extend(games.map(|g| Item {
                 g,
                 from: from.clone(),
                 ignored: self.is_ignored(&view::game_key(g)),
