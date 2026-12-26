@@ -382,6 +382,22 @@ pub fn update_note(g: &Game, can_update: bool, now_secs: u64) -> String {
     }
 }
 
+/// The same note in fewer and fewer words, for narrow places.
+pub fn shorter_notes(note: String) -> Vec<String> {
+    let mut all = Vec::new();
+    for (long, short) in [("Was scheduled ", "Was due "), ("Scheduled ", "Due ")] {
+        if let Some(when) = note.strip_prefix(long) {
+            all.extend([format!("{short}{when}"), when.into()]);
+            all.extend(when.split(", ").next().map(String::from));
+        }
+    }
+    if note == "Size not reported" {
+        all.extend(["Size unknown".into(), "Size ?".into()]);
+    }
+    all.insert(0, note);
+    all
+}
+
 /// `Why unknown: …` / `Note: …` line under a row.
 pub fn reason_line(g: &Game) -> Option<String> {
     let r = g.status_reason.as_deref()?;
@@ -579,6 +595,12 @@ mod tests {
         let mut g = game("X", UpdateStatus::UpdateAvailable);
         assert_eq!(update_note(&g, true, 0), "Size not reported");
         assert_eq!(update_note(&g, false, 0), "Start from the launcher");
+        assert_eq!(shorter_notes(update_note(&g, true, 0)).last().unwrap(), "Size ?");
+        assert_eq!(
+            shorter_notes("Was scheduled 26. 12., 4:11".into())[1..],
+            ["Was due 26. 12., 4:11", "26. 12., 4:11", "26. 12."]
+        );
+        assert_eq!(shorter_notes("2 KB".into()), ["2 KB"]);
         g.update_scheduled = Some(1_795_929_385);
         assert!(update_note(&g, true, 0).starts_with("Scheduled "));
         assert!(update_note(&g, true, 1_796_000_000).starts_with("Was scheduled "));

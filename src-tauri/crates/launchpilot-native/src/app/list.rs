@@ -545,12 +545,15 @@ impl App {
         let g = item.g;
         let (cover, icon) = self.picture(ui, g, Use::Tile);
         let (mut text, mut end) = (theme::status_word(g.status).to_string(), String::new());
+        let update = item.can_start() && view::update_is_request(g.launcher);
+        // "Update" only where the strip is that button.
+        let waits = if update { "Update" } else { "Waiting" };
         match item.mark() {
             _ if item.ignored => text = "Ignored".into(),
             Mark::Status(UpdateStatus::UpdateAvailable) => {
-                text = g.update_bytes_total.map_or("Update".into(), |b| view::format_size(Some(b)));
+                text = g.update_bytes_total.map_or(waits.into(), |b| view::format_size(Some(b)));
             }
-            Mark::Quiet(UpdateStatus::UpdateAvailable) => text = "Update".into(),
+            Mark::Quiet(UpdateStatus::UpdateAvailable) => text = waits.into(),
             Mark::Status(UpdateStatus::Updating) => {
                 if let Some(p) = view::percent(g) {
                     text = p;
@@ -559,7 +562,6 @@ impl App {
             }
             _ => {}
         }
-        let update = item.can_start() && view::update_is_request(g.launcher);
         let button = update.then(|| self.strip_button(ui, item, r.rect));
         let tile = theme::Tile {
             art: Art {
@@ -588,11 +590,12 @@ impl App {
         let key = item.key();
         let idle = !self.busy_actions.contains(&key);
         let (_, name, tip) = update_words(item.g, &item.from.name);
-        let sense = if idle { egui::Sense::click() } else { egui::Sense::hover() };
-        let b = ui.interact(theme::tile_strip(tile), Id::unique(("tile update", &key)), sense);
+        // Also while busy: else the focus is lost and a click goes to the cover below.
+        let b = ui.interact(theme::tile_strip(tile), Id::unique(("tile update", &key)), egui::Sense::click());
         b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, idle, &name));
         self.stops.at.insert(b.id, Some(self.stops.order.len() - 1));
-        if b.clicked() {
+        // One request for a double click, also when the first one is already sent.
+        if b.clicked() && !b.double_clicked() && !b.triple_clicked() {
             self.run_action(item.g, &item.from.name, Ask::Update);
         }
         self.row_buttons.insert(b.id, key);
@@ -669,7 +672,7 @@ impl App {
             launcher_icon: self.icons.get(g.launcher, None),
             mark: item.mark(),
             status: if item.ignored { "Ignored" } else { theme::status_word(g.status) },
-            download: &download,
+            download: &view::shorter_notes(download),
             download_is_error: msg.is_some_and(|m| m.is_error),
             size: &view::size_text(g).unwrap_or("–".into()),
             build: g.installed_build.as_deref().unwrap_or("–"),

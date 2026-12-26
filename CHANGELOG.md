@@ -44,7 +44,8 @@ files of one PC.
   "Most played", its last column shows that value.
 - The icon of the launcher stands beside the status under a cover, not on the picture, and
   is left out on the page of one launcher.
-- With a Windows contrast theme, games are always shown as a list, not as empty covers.
+- With a Windows contrast theme, games are always shown as a list, not as empty covers,
+  and Settings do not offer covers.
 - Settings use the same controls as the rest of the window.
 - The web-based app of 0.9.x is removed from the source code. The installed app
   and its installer stay the same; the last web version is the tag `v0.9.7`.
@@ -72,7 +73,8 @@ files of one PC.
 - Chinese, Japanese and Korean names are drawn with the fonts of Windows, read when
   the first such name is shown, instead of boxes.
 - Long launcher names in the sidebar take a second line instead of ending in "…".
-- The day of a scheduled update is no longer cut on its card.
+- What is known about a waiting update is put in fewer words where it does not fit, on
+  cards and in the list, so the day of a scheduled update is no longer cut.
 - A message from before no longer appears in a dialog that is opened later.
 - Turning animations off or on in Windows takes effect while LaunchPilot runs.
 

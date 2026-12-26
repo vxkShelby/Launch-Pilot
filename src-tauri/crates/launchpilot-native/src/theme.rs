@@ -412,6 +412,13 @@ fn text(ui: &egui::Ui, s: &str, font: FontId, color: Color32, width: f32) -> Arc
     ui.painter().layout_job(job)
 }
 
+/// The first of `words` that fits on one line, else the last one, cut.
+fn first_that_fits(ui: &egui::Ui, words: &[String], font: FontId, color: Color32, width: f32) -> Arc<egui::Galley> {
+    let mut all = words.iter().map(|w| text(ui, w, font.clone(), color, width));
+    let fits = all.clone().find(|g| !g.elided);
+    fits.or_else(|| all.next_back()).unwrap_or_else(|| text(ui, "", font, color, width))
+}
+
 /// Paints it with its left edge at x, centred on y; returns its right edge.
 fn put(ui: &egui::Ui, g: Arc<egui::Galley>, x: f32, y: f32) -> f32 {
     let (right, top) = (x + g.size().x, y - g.size().y / 2.0);
@@ -932,7 +939,7 @@ pub fn card(ui: &egui::Ui, r: &egui::Response, c: &Card) -> Rect {
 
 /// What is known about an update, with its sign: the first of `words` that fits,
 /// else the last one, cut.
-pub fn update_line(ui: &egui::Ui, rect: Rect, words: &[&str]) {
+pub fn update_line(ui: &egui::Ui, rect: Rect, words: &[String]) {
     let p = of(ui);
     sign(
         ui,
@@ -941,10 +948,8 @@ pub fn update_line(ui: &egui::Ui, rect: Rect, words: &[&str]) {
         rect.center().y,
         p.mark(UpdateStatus::UpdateAvailable),
     );
-    let mut g = words.iter().map(|w| text(ui, w, font(12.0), p.text, rect.width() - 19.0));
-    if let Some(g) = g.clone().find(|g| !g.elided).or_else(|| g.next_back()) {
-        put(ui, g, rect.left() + 19.0, rect.center().y);
-    }
+    let g = first_that_fits(ui, words, font(12.0), p.text, rect.width() - 19.0);
+    put(ui, g, rect.left() + 19.0, rect.center().y);
 }
 
 /// A chip, a bar and what is left of a download.
@@ -1047,7 +1052,8 @@ pub struct Row<'a> {
     pub launcher_icon: Option<egui::TextureId>,
     pub mark: Mark,
     pub status: &'a str,
-    pub download: &'a str,
+    /// The first that fits is shown.
+    pub download: &'a [String],
     pub download_is_error: bool,
     pub size: &'a str,
     pub build: &'a str,
@@ -1108,7 +1114,12 @@ pub fn row(ui: &egui::Ui, r: &egui::Response, c: &Columns, row: &Row) -> Rect {
             (_, true) => p.text,
             _ => p.weak,
         };
-        put(ui, text(ui, row.download, font(12.5), color, c.download.1), c.download.0, y);
+        put(
+            ui,
+            first_that_fits(ui, row.download, font(12.5), color, c.download.1),
+            c.download.0,
+            y,
+        );
     }
     if let Some(right) = c.installed {
         let size = text(ui, row.size, font(12.5), p.text, 84.0);
