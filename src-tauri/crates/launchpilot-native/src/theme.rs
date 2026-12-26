@@ -757,7 +757,8 @@ impl Mark {
 
 pub struct Tile<'a> {
     pub art: Art<'a>,
-    pub launcher_icon: Option<egui::TextureId>,
+    /// Whose game it is, where the view mixes launchers: its icon, if read already.
+    pub launcher: Option<Option<egui::TextureId>>,
     pub mark: Mark,
     /// In the strip under the cover, and at its right end.
     pub text: &'a str,
@@ -801,12 +802,8 @@ pub fn tile(ui: &egui::Ui, r: &egui::Response, t: &Tile) {
     );
     ui.painter().rect_filled(strip, bottom, fill);
     art(ui, cover, top, &t.art, Format::Upright);
-    if t.art.texture.is_some() {
-        badge(ui, cover.min + Vec2::splat(5.0), t.launcher_icon, t.art.launcher);
-    } else if plain(ui) {
+    if t.art.texture.is_none() && plain(ui) {
         ui.painter().hline(rect.x_range(), strip.top(), Stroke::new(1.0, p.line));
-    } else {
-        badge(ui, cover.min + Vec2::splat(5.0), t.launcher_icon, t.art.launcher);
     }
     if let Some(done) = t.progress {
         let bar = Rect::from_min_size(strip.min, vec2(strip.width() * done.clamp(0.0, 1.0), 3.0));
@@ -822,8 +819,14 @@ pub fn tile(ui: &egui::Ui, r: &egui::Response, t: &Tile) {
     let f = if t.mark.pending() { bold(11.5) } else { font(11.5) };
     let end = text(ui, t.end, f.clone(), color, strip.width());
     let left = strip.left() + 23.0;
-    let right = strip.right() - 7.0 - end.size().x;
-    let words = text(ui, t.text, f, color, right - left - if t.end.is_empty() { 0.0 } else { 4.0 });
+    let mut right = strip.right() - 7.0 - end.size().x;
+    // Not on the cover: the name of the game often stands in its corner.
+    if let Some(texture) = t.launcher.filter(|_| t.end.is_empty()) {
+        let place = Rect::from_center_size(pos2(strip.right() - 11.0, y), Vec2::splat(14.0));
+        icon(ui, place, texture, t.art.launcher);
+        right = place.left() + 2.0;
+    }
+    let words = text(ui, t.text, f, color, right - left - if right < strip.right() - 7.0 { 4.0 } else { 0.0 });
     put(ui, words, left, y);
     put(ui, end, right, y);
     let radius = CornerRadius::same(RADIUS);

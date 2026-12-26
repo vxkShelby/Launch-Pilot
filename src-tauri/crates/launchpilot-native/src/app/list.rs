@@ -529,7 +529,7 @@ impl App {
                 name: &g.name,
                 launcher: &item.from.name,
             },
-            launcher_icon: self.icons.get(g.launcher, None),
+            launcher: (!matches!(self.view, View::Launcher(_))).then(|| self.icons.get(g.launcher, None)),
             mark: item.mark(),
             text: &text,
             end: &end,

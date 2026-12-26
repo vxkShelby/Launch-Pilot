@@ -540,3 +540,23 @@ fn the_taskbar_button_counts_the_requests_of_update_all() {
     }
     until(&mut h, "the end", |a| a.taskbar_progress().is_none());
 }
+
+#[test]
+fn nothing_lies_on_a_cover_and_only_mixed_views_name_the_launcher() {
+    let mut h = harness_with(two_launchers(Arc::default()));
+    // The letter that stands for Steam's icon; the art without a picture has a big one.
+    let marks = |h: &Ui| {
+        let tile = h.get_by_label("steam c, Up to date, Steam").rect();
+        let small = |(r, g): &&(egui::Rect, Arc<egui::Galley>)| tile.contains(r.center()) && g.text() == "S" && r.height() < 20.0;
+        let found: Vec<f32> = painted(h).iter().filter(small).map(|(r, _)| tile.bottom() - r.top()).collect();
+        found
+    };
+    let mixed = marks(&h);
+    assert!(mixed.len() == 1 && mixed[0] < 25.0, "in the strip under the cover: {mixed:?}");
+    h.state_mut().view = View::Launcher("steam".into());
+    h.run();
+    assert!(marks(&h).is_empty());
+    // It leaves the word its room.
+    let tile = h.get_by_label("steam c, Up to date, Steam").rect();
+    assert!(painted(&h).iter().all(|(r, g)| !tile.contains(r.center()) || !g.elided));
+}
