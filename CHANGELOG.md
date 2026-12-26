@@ -41,6 +41,8 @@ run on the real files of one PC, and the window parts have automated tests.
   wrong "Recent changes" lines if it comes back.
 - Leftover folders: a Steam library with a manifest that does not name its game folder
   no longer has any game folder listed as a leftover.
+- Battle.net games have the name Battle.net itself gives them ("Overwatch", not
+  "Overwatch 2").
 
 ## 0.10.0 - 2026-12-25
 

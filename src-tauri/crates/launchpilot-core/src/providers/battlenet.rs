@@ -53,6 +53,8 @@ const UNINSTALL_KEYS: [&str; 2] = [
 ];
 
 // Known Blizzard product uid -> display name, per Playnite's BattleNetLibrary.
+// Only for an entry without a `DisplayName`; `prometheus` is named as Battle.net
+// itself names it on the reference machine (registry and aggregate.json).
 const KNOWN_PRODUCTS: &[(&str, &str)] = &[
     ("wow", "World of Warcraft"),
     ("wow_classic", "World of Warcraft Classic"),
@@ -61,7 +63,7 @@ const KNOWN_PRODUCTS: &[(&str, &str)] = &[
     ("fenris", "Diablo IV"),
     ("s1", "StarCraft"),
     ("s2", "StarCraft II"),
-    ("prometheus", "Overwatch 2"),
+    ("prometheus", "Overwatch"),
     ("hero", "Heroes of the Storm"),
     ("hsb", "Hearthstone"),
     ("wlby", "Crash Bandicoot 4"),
@@ -546,14 +548,13 @@ fn uid_of(uninstall_string: &str) -> Option<&str> {
     (!uid.is_empty() && uid != "battle.net").then_some(uid)
 }
 
-/// Known product table, then the uninstall key's own `DisplayName` (present
-/// on the reference machine's StarCraft II entry), then the raw uid.
+/// The uninstall key's own `DisplayName` (present for both games of the
+/// reference machine), then the known product table, then the raw uid.
 fn product_name(uid: &str, display_name: Option<String>) -> String {
-    KNOWN_PRODUCTS
-        .iter()
-        .find(|(id, _)| *id == uid)
-        .map(|(_, n)| n.to_string())
-        .or_else(|| display_name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()))
+    display_name
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .or_else(|| KNOWN_PRODUCTS.iter().find(|(id, _)| *id == uid).map(|(_, n)| n.to_string()))
         .unwrap_or_else(|| uid.to_string())
 }
 
@@ -759,7 +760,10 @@ mod tests {
     }
 
     #[test]
-    fn unknown_uid_uses_display_name_before_raw_uid() {
+    fn the_launchers_own_name_comes_before_the_table_and_the_raw_uid() {
+        assert_eq!(product_name("s2", Some("Its Own Name".into())), "Its Own Name");
+        assert_eq!(product_name("s2", Some("  ".into())), "StarCraft II");
+        assert_eq!(product_name("s2", None), "StarCraft II");
         assert_eq!(product_name("zz_new", Some("New Game".into())), "New Game");
         assert_eq!(product_name("zz_new", Some("  ".into())), "zz_new");
         assert_eq!(product_name("zz_new", None), "zz_new");
