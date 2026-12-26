@@ -203,7 +203,7 @@ fn asking_words(g: &Game, launcher: &str) -> [String; 2] {
 
 /// Pressed, but not as the rest of a double click: that sends one request, also
 /// when the first one is already sent.
-fn pressed_once(b: &egui::Response) -> bool {
+pub(super) fn pressed_once(b: &egui::Response) -> bool {
     b.clicked() && !b.double_clicked() && !b.triple_clicked()
 }
 
@@ -813,7 +813,7 @@ impl App {
         let button = look(ui, text);
         let b = theme::button(ui, idle, button);
         b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, idle, format!("Launch {}", g.name)));
-        if b.clicked() {
+        if pressed_once(&b) {
             self.run_action(g, &self.label(g.launcher), Ask::Launch);
         }
         Some(b)

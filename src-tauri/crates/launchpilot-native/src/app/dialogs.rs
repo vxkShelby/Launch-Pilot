@@ -592,7 +592,7 @@ impl App {
                 ids.push(b.id);
                 first(app, ui, &ids);
                 // Its answer goes to the status bar; the window is not needed any more.
-                done |= b.clicked();
+                done |= super::list::pressed_once(&b);
             }
             if item.ignored || item.waits() {
                 // One id for both, so the focus stays when one becomes the other.

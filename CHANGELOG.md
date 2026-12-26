@@ -5,12 +5,12 @@ LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md
 is updated in the same release. Releases before v0.7.0 have no entries here
 (see the git history).
 
-## Unreleased (0.10.2)
+## 0.10.2 - 2026-12-26
 
-UNVERIFIED: nothing in this section was seen in the running app. It has automated tests.
+UNVERIFIED: nothing in this section was seen in the running app. It has automated tests, and the
+motion was checked frame by frame in them.
 
 ### Changed
-UNVERIFIED: the motion was checked frame by frame in tests, never seen in a running app.
 - A cover rises a little under the pointer and sits down when it is pressed.
 - A game's window grows out of its cover and goes back into it when it closes. Clicks, keys
   and the focus do not wait for it.

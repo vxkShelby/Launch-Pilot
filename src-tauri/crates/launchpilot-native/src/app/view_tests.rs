@@ -13,7 +13,13 @@ fn on_overview(backend: Backend) -> Ui {
     let mut h = harness_with(backend);
     h.state_mut().view = View::Overview;
     h.run();
+    settle(&mut h);
     h
+}
+
+/// The Overview's game changes while its pictures are looked for on a thread.
+fn settle(h: &mut Ui) {
+    until(h, "the pictures", |a| a.covers.idle());
 }
 
 /// Steam and Epic with games in every state; writes down what is read.
@@ -1131,6 +1137,7 @@ fn a_double_click_in_the_menu_of_a_game_acts_once_and_opens_nothing_under_it() {
             h.state_mut().view = view.clone();
             h.state_mut().prefs.layout = layout;
             h.run();
+            settle(&mut h);
             // The clock of the harness goes on by 250 ms a frame.
             h.ctx.options_mut(|o| o.input_options.max_double_click_delay = 1000.0);
             let rects = |h: &Ui| h.query_all_by_label(entry).map(|n| n.rect()).collect::<Vec<_>>();
