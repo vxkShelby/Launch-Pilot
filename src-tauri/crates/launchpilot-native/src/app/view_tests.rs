@@ -508,3 +508,28 @@ fn a_long_launcher_name_is_never_cut_in_the_sidebar() {
         }
     }
 }
+
+/// Same numbers as the web app: launcher calls done, gone once all are sent.
+#[test]
+fn the_taskbar_button_counts_the_requests_of_update_all() {
+    let base = updates(Arc::default(), false);
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (wait, action) = (Mutex::new(wait), base.action.clone());
+    let mut h = harness_with(Backend {
+        action: Arc::new(move |l, g, u| {
+            wait.lock().unwrap().recv().unwrap();
+            action(l, g, u)
+        }),
+        ..base
+    });
+    assert_eq!(h.state().taskbar_progress(), None);
+    click(&mut h, "Update all, 6 games");
+    assert_eq!(h.state().taskbar_progress(), None, "nothing is sent yet");
+    press(&mut h, "Send and open");
+    // EA, GOG and two Steam games.
+    for done in 0..4 {
+        until(&mut h, "the next step", |a| a.taskbar_progress() == Some((done, 4)));
+        go.send(()).unwrap();
+    }
+    until(&mut h, "the end", |a| a.taskbar_progress().is_none());
+}

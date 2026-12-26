@@ -33,6 +33,7 @@ mod web_prefs;
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use wgpu::rwh::{HasWindowHandle, RawWindowHandle};
 
 #[cfg(not(windows))]
 compile_error!("the native front end is Windows only");
@@ -118,13 +119,22 @@ fn demo_backend(n: usize) -> app::Backend {
 struct NativeApp {
     app: app::App,
     metrics_file: Option<String>,
+    /// What the taskbar button shows.
+    taskbar: Option<(usize, usize)>,
 }
 
 impl eframe::App for NativeApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // Runs before every `ui`, and alone while the window is minimised, so
         // refreshes and timers keep going.
         self.app.tick();
+        let progress = self.app.taskbar_progress();
+        if self.taskbar != progress {
+            self.taskbar = progress;
+            if let Ok(RawWindowHandle::Win32(w)) = frame.window_handle().map(|h| h.as_raw()) {
+                let _ = shell::set_taskbar_progress(w.hwnd.get(), progress);
+            }
+        }
         let (minimized, focused, close) = ctx.input(|i| {
             let v = i.viewport();
             (v.minimized == Some(true), v.focused == Some(true), v.close_requested())
@@ -264,7 +274,11 @@ fn main() {
             let _ = wake.ctx.set(cc.egui_ctx.clone());
             app.window_opened();
             STARTUP_DONE.store(true, Ordering::SeqCst);
-            Ok(Box::new(NativeApp { app, metrics_file }))
+            Ok(Box::new(NativeApp {
+                app,
+                metrics_file,
+                taskbar: None,
+            }))
         }),
     );
     // For example no usable Direct3D 12 device.

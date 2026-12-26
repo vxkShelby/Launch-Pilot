@@ -344,6 +344,26 @@ mod win {
         unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     }
 
+    /// Progress on the window's taskbar button, `(done, all)`; None takes it away.
+    /// Decoration only, so a failure is not reported.
+    pub fn set_taskbar_progress(window: isize, progress: Option<(usize, usize)>) -> windows::core::Result<()> {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+        use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList, TBPF_NOPROGRESS, TBPF_NORMAL};
+        let window = HWND(window as *mut _);
+        // SAFETY: plain COM calls on the UI thread, where winit has started COM; a
+        // window that is gone is an error, not a fault.
+        unsafe {
+            let bar: ITaskbarList3 = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER)?;
+            bar.HrInit()?;
+            let Some((done, all)) = progress else {
+                return bar.SetProgressState(window, TBPF_NOPROGRESS);
+            };
+            bar.SetProgressState(window, TBPF_NORMAL)?;
+            bar.SetProgressValue(window, done as u64, all as u64)
+        }
+    }
+
     /// The hidden `--minimized` start: tray and refreshes run with no window at
     /// all, so nothing can appear or take focus. (eframe cannot start hidden: it
     /// shows its window after the first painted frame, whatever `with_visible`

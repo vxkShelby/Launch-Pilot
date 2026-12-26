@@ -29,6 +29,8 @@ pub(super) struct UpdateAll {
     first_failure: String,
     /// Games whose launcher was hidden after the run started.
     skipped: usize,
+    /// Every step is done; the launchers get time to react.
+    sent: bool,
 }
 
 impl UpdateAll {
@@ -311,7 +313,15 @@ impl App {
             failed: 0,
             first_failure: String::new(),
             skipped: 0,
+            sent: false,
         });
+    }
+
+    /// For the taskbar button: launcher calls done and all of them (not download
+    /// progress), while Update all sends them.
+    pub fn taskbar_progress(&self) -> Option<(usize, usize)> {
+        let run = self.update_all.as_ref().filter(|r| !r.sent)?;
+        Some((run.working, run.steps.len()))
     }
 
     pub(super) fn poll_update_all(&mut self) {
@@ -322,6 +332,7 @@ impl App {
                 AllMsg::Did(i, result) => self.step_done(&mut run, i, result),
                 AllMsg::Skipped(i) => run.skipped += run.steps[i].games.len(),
                 AllMsg::Sent => {
+                    run.sent = true;
                     let text = run.summary();
                     self.say_for(text, RESULT_FOR);
                 }
