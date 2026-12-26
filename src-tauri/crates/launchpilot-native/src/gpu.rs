@@ -80,7 +80,11 @@ mod tests {
             let calls = std::cell::RefCell::new(Vec::new());
             let open = |software| {
                 calls.borrow_mut().push(software);
-                if fails.contains(&software) { Err(software) } else { Ok(()) }
+                if fails.contains(&software) {
+                    Err(software)
+                } else {
+                    Ok(())
+                }
             };
             let ended = start(open, || opened);
             assert_eq!(*calls.borrow(), tried);
@@ -95,7 +99,9 @@ mod tests {
         let device = std::cell::RefCell::new(None);
         let open = |software| {
             let mut config = options(software);
-            let WgpuSetup::CreateNew(setup) = &mut config.wgpu_setup else { unreachable!() };
+            let WgpuSetup::CreateNew(setup) = &mut config.wgpu_setup else {
+                unreachable!()
+            };
             if !software {
                 let good = setup.device_descriptor.clone();
                 setup.device_descriptor = Arc::new(move |adapter| {

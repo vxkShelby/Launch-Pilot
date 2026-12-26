@@ -330,7 +330,8 @@ impl App {
     /// Totals of a launcher, what it wants to say, and why its check failed.
     fn about_ui(&mut self, ui: &mut egui::Ui, lanes: &BTreeMap<String, Lane>) {
         let own = matches!(self.view, View::Launcher(_));
-        for id in self.ids.clone().iter().filter(|id| self.view.covers(id)) {
+        let ids: Vec<String> = self.ids.iter().filter(|id| self.view.covers(id)).cloned().collect();
+        for id in &ids {
             let Some(lane) = lanes.get(id) else { continue };
             let name = self.label(id);
             if own {
@@ -558,7 +559,8 @@ impl App {
             }
             _ => {}
         }
-        let button = item.can_start().then(|| self.strip_button(ui, item, r.rect));
+        let update = item.can_start() && view::update_is_request(g.launcher);
+        let button = update.then(|| self.strip_button(ui, item, r.rect));
         let tile = theme::Tile {
             art: Art {
                 texture: cover.as_ref(),
@@ -571,7 +573,7 @@ impl App {
             text: &text,
             end: &end,
             progress: view::part_done(g).filter(|_| matches!(item.mark(), Mark::Status(_))),
-            button: button.as_ref().map(|b| (b, update_words(g, &item.from.name).0)),
+            button: button.as_ref(),
         };
         theme::tile(ui, r, &tile);
         self.menu(r, item);

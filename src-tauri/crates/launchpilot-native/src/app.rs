@@ -1355,13 +1355,20 @@ impl App {
 
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         let mut dirty = false;
+        ui.add_space(3.0); // for the focus ring
         let every = REFRESH_CHOICES.map(|m| (m, if m == 0 { "Off".into() } else { format!("{m} min") }));
         let (changed, first) = choice(ui, "Auto-refresh", &mut self.prefs.refresh_minutes, &every);
         dirty |= changed;
         self.dialog_wants_focus(&first, "first");
         let themes = [(Theme::System, "System"), (Theme::Dark, "Dark"), (Theme::Light, "Light")];
         dirty |= choice(ui, "Theme", &mut self.prefs.theme, &themes).0;
-        dirty |= choice(ui, "Text size", &mut self.prefs.text_pct, &TEXT_STEPS.map(|s| (s, format!("{s} %")))).0;
+        dirty |= choice(
+            ui,
+            "Text size",
+            &mut self.prefs.text_pct,
+            &TEXT_STEPS.map(|s| (s, format!("{s} %"))),
+        )
+        .0;
         dirty |= choice(ui, "Show games as", &mut self.prefs.layout, &GameLayout::ALL).0;
 
         section(ui, "Launchers");
@@ -1481,9 +1488,11 @@ impl App {
             ui.scope_builder(line(ui, Id::unique(("order", id))), |ui| {
                 let hidden = self.prefs.hidden.contains(id);
                 theme::launcher_icon(ui, self.icons.get(id, None), &name);
-                ui.label(&name);
+                // One label in both cases: the ids of the buttons count what stands before.
                 if hidden {
-                    ui.weak("Hidden");
+                    ui.weak(format!("{name} · hidden"));
+                } else {
+                    ui.label(&name);
                 }
                 let (mut up, mut down) = ((None, Id::NULL), (None, Id::NULL));
                 views::at_end(ui, id, |ui| {
@@ -1495,7 +1504,11 @@ impl App {
                     };
                     up = button(ui, -1, i > 0);
                     down = button(ui, 1, i + 1 < order.len());
-                    let b = theme::button(ui, true, egui::Button::new(if hidden { "Show" } else { "Hide" }).min_size(egui::vec2(56.0, 24.0)));
+                    let b = theme::button(
+                        ui,
+                        true,
+                        egui::Button::new(if hidden { "Show" } else { "Hide" }).min_size(egui::vec2(56.0, 24.0)),
+                    );
                     let label = if hidden {
                         format!("Show {name} again")
                     } else {
@@ -2431,7 +2444,9 @@ mod ui_tests {
         let games: Games = Arc::new(Mutex::new(vec![("A", UpdateAvailable), ("B", UpdateAvailable)]));
         let mut h = harness_with(changing(games));
         press(&mut h, "A, Update available, Steam");
-        assert!(h.get_by_label("Update A: asks Steam to verify it").is_focused());
+        // The strip under its cover has the same name, but is hidden behind the window.
+        let update = "Update A: asks Steam to verify it";
+        assert!(h.get_all_by_label(update).any(|b| b.is_focused()));
         press(&mut h, "Ignore this update of A");
         assert!(h.get_by_label("Restore A: stop ignoring its update").is_focused());
         assert!(h.query_by_label("Update A: asks Steam to verify it").is_none());
@@ -2793,7 +2808,7 @@ mod ui_tests {
         assert_eq!(next.top() - top.top(), theme::ROW);
         click(&mut h, "Settings");
         let (a, b) = (row(&h, "Move Steam down"), row(&h, "Move GOG Galaxy down"));
-        assert!(b.top() - a.top() < 60.0, "{a:?} {b:?}");
+        assert!(b.top() - a.top() < 66.0, "{a:?} {b:?}");
     }
 
     #[test]

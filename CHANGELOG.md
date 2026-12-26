@@ -25,8 +25,7 @@ is updated in the same release. Releases before v0.7.0 have no entries here
 - The page of a launcher whose check failed has buttons to check it again and to open it.
 - Sorted by "Recently updated" or "Most played", the last column of the list shows that value.
 - A message from before no longer appears in a dialog that is opened later.
-- The strip under the cover of a waiting game is a button: Update, or Open where the
-  launcher can only be opened.
+- The strip under the cover of a waiting Steam game is its Update button.
 - Right-click a game for Update, Launch, Ignore and Restore, as far as the game has them.
 - Settings use the same controls as the rest of the window.
 - During the first check the Overview shows how many launchers have answered.

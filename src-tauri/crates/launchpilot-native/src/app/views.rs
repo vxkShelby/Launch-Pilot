@@ -716,7 +716,9 @@ impl App {
 
     fn hero_title(&mut self, ui: &mut egui::Ui, item: &Item, page: f32) {
         let g = item.g;
-        let logo = (!theme::plain(ui) && page >= LOW).then(|| self.covers.get(g.launcher, &g.id, Use::Logo)).flatten();
+        let logo = (!theme::plain(ui) && page >= LOW)
+            .then(|| self.covers.get(g.launcher, &g.id, Use::Logo))
+            .flatten();
         let r = match logo {
             Some(t) => {
                 let r = theme::logo(ui, &t);
@@ -724,7 +726,9 @@ impl App {
                 r
             }
             None => {
-                let words = RichText::new(&g.name).font(theme::bold(if page < LOW { 24.0 } else { 32.0 })).color(theme::of(ui).text);
+                let words = RichText::new(&g.name)
+                    .font(theme::bold(if page < LOW { 24.0 } else { 32.0 }))
+                    .color(theme::of(ui).text);
                 let r = ui.add(egui::Label::new(words).wrap());
                 ui.add_space(8.0);
                 r
@@ -764,7 +768,11 @@ impl App {
         // It covers only what could be read: say what could not.
         let mut bits = Vec::new();
         let head = if !self.first_pass_done {
-            bits.push(format!("{} of {} answered", self.refresher.settled, plural(self.refresher.total, "launcher")));
+            bits.push(format!(
+                "{} of {} answered",
+                self.refresher.settled,
+                plural(self.refresher.total, "launcher")
+            ));
             "Checking launchers…"
         } else if !answered {
             bits.push(self.nothing_found());
@@ -913,9 +921,12 @@ impl App {
                 None => view::update_note(g, item.from.can_update, now_ms() / 1000),
             };
             // The tooltip has all of it.
-            let when = note.strip_prefix("Scheduled ").or(note.strip_prefix("Was scheduled ")).unwrap_or(&note);
-            let day = when.split(", ").next().unwrap_or(when);
-            theme::update_line(ui, line, if when == note { &[&note] } else { &[&note, when, day] });
+            let when = note
+                .strip_prefix("Scheduled ")
+                .or(note.strip_prefix("Was scheduled "))
+                .unwrap_or(&note);
+            let day = when.split(", ").next().filter(|_| when != note).unwrap_or(when);
+            theme::update_line(ui, line, &[&note, when, day]);
         }
         r.on_hover_ui(|ui| self.tip_ui(ui, item));
     }

@@ -444,16 +444,10 @@ fn high_contrast_asks_for_no_pictures() {
 #[test]
 fn animations_follow_the_windows_setting_while_running() {
     let mut h = harness_with(two_launchers(Arc::default()));
-    let moving = |h: &Ui| {
-        let s = h.ctx.global_style();
-        (s.animation_time, s.scroll_animation)
-    };
-    let before = moving(&h);
-    assert!(before.0 > 0.0);
-    for (on, expected) in [(false, (0.0, egui::style::ScrollAnimation::none())), (true, before)] {
+    for on in [false, true] {
         h.state().animations.store(on, std::sync::atomic::Ordering::Relaxed);
         h.run();
-        assert_eq!(moving(&h), expected);
+        assert_eq!(h.state().look, Some((None, on)));
     }
 }
 
@@ -564,14 +558,15 @@ fn nothing_lies_on_a_cover_and_only_mixed_views_name_the_launcher() {
 #[test]
 fn a_low_window_still_shows_the_buttons_and_the_games_below_the_picture() {
     let mut h = on_overview(two_launchers(Arc::default()));
-    h.set_size(egui::vec2(800.0, 500.0));
+    // The harness has a margin of 8 around the app.
+    h.set_size(egui::vec2(816.0, 516.0));
     h.run_steps(8);
     let tile = h.get_by_label("epic e, Up to date, Epic Games").rect();
     assert!(tile.top() + 25.0 < h.state().list_rect.bottom(), "{tile:?}");
     h.get_by_label("Update steam b: asks Steam to verify it");
     // Text of 200 % in 800 x 600.
     h.state_mut().prefs.text_pct = 200;
-    h.set_size(egui::vec2(400.0, 300.0));
+    h.set_size(egui::vec2(832.0, 632.0));
     h.run_steps(8);
     let page = h.state().list_rect;
     assert!(page.height() < 300.0, "{page:?}");
@@ -659,7 +654,10 @@ fn the_list_shows_what_it_is_sorted_by() {
     let texts = painted(&h);
     assert!(texts.iter().any(|(_, g)| g.text() == "Play time"));
     let time = list::short_time(12_240);
-    assert!(texts.iter().any(|(r, g)| row.contains(r.center()) && g.text() == time && !g.elided), "{time}");
+    assert!(
+        texts.iter().any(|(r, g)| row.contains(r.center()) && g.text() == time && !g.elided),
+        "{time}"
+    );
     h.state_mut().prefs.sort = SortMode::LastUpdated;
     h.run();
     assert!(painted(&h).iter().any(|(_, g)| g.text() == "Updated"));
@@ -672,7 +670,9 @@ fn a_dialog_shows_only_messages_from_after_it_opened() {
     click(&mut h, "steam c, Up to date, Steam");
     let shown = |h: &Ui, words: &str| {
         let shapes = &h.output().shapes;
-        shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == words && s.clip_rect.is_positive()))
+        shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == words && s.clip_rect.is_positive()))
     };
     assert!(!shown(&h, "from before"));
     h.state_mut().say("from now");
@@ -688,8 +688,9 @@ fn the_strip_under_a_waiting_cover_sends_the_update_and_opens_nothing() {
     let strip = h.get_by_label("Update steam 1: asks Steam to verify it").rect();
     assert_eq!(strip.bottom(), tile.bottom());
     assert!(strip.height() < 30.0);
-    // A launcher that is only opened says so.
-    h.get_by_label("Open launcher to update ea 1: opens EA app");
+    // A launcher that can only be opened has no Update to offer.
+    h.get_by_label("ea 1, Update available, EA app");
+    assert!(h.query_by_label_contains("Open launcher to update").is_none());
     click(&mut h, "Update steam 1: asks Steam to verify it");
     until(&mut h, "the answer", |a| a.busy_actions.is_empty());
     assert_eq!(*calls.lock().unwrap(), ["steam:1:true"]);
@@ -761,7 +762,10 @@ fn settings_are_chosen_from_segments() {
         assert_eq!(h.get_by_label(name).accesskit_node().role(), egui::accesskit::Role::RadioButton);
     }
     let p = &h.state().prefs;
-    assert_eq!((p.refresh_minutes, p.theme, p.text_pct, p.layout), (60, Theme::Light, 110, GameLayout::List));
+    assert_eq!(
+        (p.refresh_minutes, p.theme, p.text_pct, p.layout),
+        (60, Theme::Light, 110, GameLayout::List)
+    );
 }
 
 #[test]
@@ -804,7 +808,13 @@ fn a_tall_window_shows_more_lines_of_covers_on_the_overview() {
         fetch: Arc::new(move |id| {
             let mut r = fetch(id)?;
             if id == "epic" {
-                r.games = (0..90).map(|i| Game { id: i.to_string(), name: format!("epic {i}"), ..r.games[0].clone() }).collect();
+                r.games = (0..90)
+                    .map(|i| Game {
+                        id: i.to_string(),
+                        name: format!("epic {i}"),
+                        ..r.games[0].clone()
+                    })
+                    .collect();
             }
             Some(r)
         }),
@@ -813,7 +823,10 @@ fn a_tall_window_shows_more_lines_of_covers_on_the_overview() {
     let mut lines = |height: f32| {
         h.set_size(egui::vec2(1100.0, height));
         h.run_steps(8);
-        let tops: BTreeSet<i32> = h.get_all_by_label_contains(", Up to date, Epic Games").map(|n| n.rect().top() as i32).collect();
+        let tops: BTreeSet<i32> = h
+            .get_all_by_label_contains(", Up to date, Epic Games")
+            .map(|n| n.rect().top() as i32)
+            .collect();
         tops.len()
     };
     assert_eq!(lines(720.0), 1);

@@ -10,9 +10,9 @@
 //! colours, and pictures, gradients and the accent are left out.
 
 use crate::contrast;
-use eframe::egui::epaint::text::{FontTweak, VariationCoords};
+use eframe::egui::epaint::text::{FallbackRequest, FontInsert, FontProvider, FontTweak, VariationCoords};
 use eframe::egui::epaint::{Mesh, RectShape};
-use eframe::egui::text::{FallbackRequest, FontData, FontDefinitions, FontInsert, FontProvider, LayoutJob, TextWrapping};
+use eframe::egui::text::{FontData, FontDefinitions, LayoutJob, TextWrapping};
 use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, FontFamily, FontId, Id, Rect, Shape, Stroke, StrokeKind, TextStyle, Vec2};
 use launchpilot_core::logic::status_label;
 use launchpilot_core::providers::UpdateStatus;
@@ -242,10 +242,13 @@ fn fonts() -> FontDefinitions {
     all
 }
 
+/// A file, and the characters it is asked for.
+type WindowsFont = (&'static str, fn(char) -> bool);
+
 /// Chinese, Japanese and Korean fonts are too large to bundle: Windows' own are
 /// read, each when the first character it is for is shown (4 to 20 MB, kept in
 /// memory from then on). The first in the list that has the character is used.
-const WINDOWS_FONTS: [(&str, fn(char) -> bool); 5] = [
+const WINDOWS_FONTS: [WindowsFont; 5] = [
     ("malgun.ttf", hangul),
     ("YuGothM.ttc", kana),
     ("msyh.ttc", east_asian),
@@ -270,12 +273,17 @@ fn east_asian(c: char) -> bool {
 /// egui asks these in order for a character no font has yet, once for each weight.
 fn windows_fonts() -> Vec<Arc<dyn FontProvider>> {
     let folder = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())).join("Fonts");
-    let provider = |(file, meant_for): (&'static str, fn(char) -> bool)| -> Arc<dyn FontProvider> {
+    let provider = |(file, meant_for): WindowsFont| -> Arc<dyn FontProvider> {
         let path = folder.join(file);
         let read: OnceLock<Option<FontData>> = OnceLock::new();
         Arc::new(move |r: &FallbackRequest| {
             r.cluster.chars().next().filter(|c| meant_for(*c))?;
-            let data = read.get_or_init(|| std::fs::read(&path).ok().map(FontData::from_owned));
+            // Hinted, the strokes of neighbours touch at the sizes used here.
+            let look = FontTweak {
+                hinting: Some(false),
+                ..Default::default()
+            };
+            let data = read.get_or_init(|| Some(FontData::from_owned(std::fs::read(&path).ok()?).tweak(look)));
             Some(FontInsert::new(file, data.clone()?, Vec::new()))
         })
     };
@@ -325,6 +333,10 @@ pub fn margin(ui: &egui::Ui) -> i8 {
 pub fn apply(ctx: &egui::Context, system: Option<contrast::Palette>, animations: bool) {
     ctx.set_fonts(fonts());
     ctx.set_font_providers(windows_fonts());
+    // As egui had it before it was first turned off.
+    let now = ctx.global_style();
+    let now = (now.animation_time, now.scroll_animation);
+    let moving = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(Id::unique("moving"), || now));
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         ctx.style_mut_of(theme, |s| {
             for (style, f) in [
@@ -339,10 +351,8 @@ pub fn apply(ctx: &egui::Context, system: Option<contrast::Palette>, animations:
             s.spacing.item_spacing = vec2(GAP, 5.0);
             s.spacing.button_padding = vec2(12.0, 5.0);
             s.spacing.interact_size.y = 24.0;
-            // Both ways: the setting can change while the app runs.
-            let moving = egui::Style::default();
             (s.animation_time, s.scroll_animation) = if animations {
-                (moving.animation_time, moving.scroll_animation)
+                moving
             } else {
                 (0.0, egui::style::ScrollAnimation::none())
             };
@@ -762,8 +772,8 @@ pub struct Tile<'a> {
     pub end: &'a str,
     /// Part of the download that is done.
     pub progress: Option<f32>,
-    /// The strip is a button, and what it says under the pointer or with the focus.
-    pub button: Option<(&'a egui::Response, &'a str)>,
+    /// The strip is the Update button.
+    pub button: Option<&'a egui::Response>,
 }
 
 /// The strip under a cover.
@@ -784,7 +794,7 @@ pub fn tile(ui: &egui::Ui, r: &egui::Response, t: &Tile) {
     let cover = Rect::from_min_max(rect.min, pos2(rect.right(), strip.top()));
     let status = t.mark.status();
     let full = t.mark == Mark::Status(UpdateStatus::UpdateAvailable) && !plain(ui);
-    let pressed = t.button.filter(|(b, _)| b.enabled() && (b.hovered() || b.has_focus()));
+    let pressed = t.button.filter(|b| b.enabled() && (b.hovered() || b.has_focus()));
     let (fill, color) = if pressed.is_some() && !plain(ui) {
         (accent(ui), p.ink)
     } else if full {
@@ -834,8 +844,14 @@ pub fn tile(ui: &egui::Ui, r: &egui::Response, t: &Tile) {
         icon(ui, place, texture, t.art.launcher);
         right = place.left() + 2.0;
     }
-    let words = pressed.map_or(t.text, |(_, words)| words);
-    let words = text(ui, words, f, color, right - left - if right < strip.right() - 7.0 { 4.0 } else { 0.0 });
+    let words = if pressed.is_some() { "Update" } else { t.text };
+    let words = text(
+        ui,
+        words,
+        f,
+        color,
+        right - left - if right < strip.right() - 7.0 { 4.0 } else { 0.0 },
+    );
     put(ui, words, left, y);
     put(ui, end, right, y);
     let radius = CornerRadius::same(RADIUS);
@@ -846,7 +862,7 @@ pub fn tile(ui: &egui::Ui, r: &egui::Response, t: &Tile) {
         ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, p.line), StrokeKind::Inside);
     }
     touched(ui, r, RADIUS);
-    if let Some((b, _)) = t.button {
+    if let Some(b) = t.button {
         own_focus(ui, b, RADIUS);
     }
 }
@@ -925,8 +941,8 @@ pub fn update_line(ui: &egui::Ui, rect: Rect, words: &[&str]) {
         rect.center().y,
         p.mark(UpdateStatus::UpdateAvailable),
     );
-    let g = words.iter().map(|w| text(ui, w, font(12.0), p.text, rect.width() - 19.0));
-    if let Some(g) = g.clone().find(|g| !g.elided).or(g.last()) {
+    let mut g = words.iter().map(|w| text(ui, w, font(12.0), p.text, rect.width() - 19.0));
+    if let Some(g) = g.clone().find(|g| !g.elided).or_else(|| g.next_back()) {
         put(ui, g, rect.left() + 19.0, rect.center().y);
     }
 }
@@ -1386,11 +1402,7 @@ pub fn nav_item(ui: &mut egui::Ui, id: Id, item: &NavItem) -> egui::Response {
         (rect.right() - 8.0, y)
     };
     if badge {
-        let (fill, color, line) = if item.failed {
-            (p.error, p.surface, NONE)
-        } else {
-            p.chips[0]
-        };
+        let (fill, color, line) = if item.failed { (p.error, p.surface, NONE) } else { p.chips[0] };
         let badge = Rect::from_min_size(pos2(edge - badge_size.x, middle - badge_size.y / 2.0), badge_size);
         ui.painter().rect(badge, 8.0, fill, Stroke::new(1.0, line), StrokeKind::Inside);
         put(ui, number(ui, color), badge.center().x - number_width / 2.0, middle);
@@ -1513,7 +1525,12 @@ pub fn fold_header(ui: &mut egui::Ui, id: Id, label: &str, open: bool) -> egui::
     if r.hovered() {
         ui.painter().rect_filled(rect, 4.0, p.hover);
     }
-    chevron(ui, pos2(rect.left() + 8.0, rect.center().y), if open { Vec2::DOWN } else { Vec2::RIGHT }, p.weak);
+    chevron(
+        ui,
+        pos2(rect.left() + 8.0, rect.center().y),
+        if open { Vec2::DOWN } else { Vec2::RIGHT },
+        p.weak,
+    );
     put(ui, g, rect.left() + 20.0, rect.center().y);
     own_focus(ui, &r, 4);
     r
@@ -1597,20 +1614,20 @@ mod tests {
 
     #[test]
     fn east_asian_names_are_drawn_with_the_fonts_of_windows() {
-        let ctx = egui::Context::default();
-        apply(&ctx, None, true);
-        let mut out = ctx.run_ui(Default::default(), |ui| {
-            let found = || ui.ctx().fonts(|f| f.discovered_fonts().len());
-            let has = |f: &FontId, s: &str| ui.ctx().fonts_mut(|x| x.has_glyphs(f, s));
-            has(&font(13.0), "Update čšžľ Ведьмак ™");
-            assert_eq!(found(), 0, "nothing is read without need");
-            for f in [font(13.0), bold(13.0)] {
-                for name in ["검은사막", "ゼルダの伝説", "原神", "黑神話：悟空", "崩坏：星穹铁道"] {
-                    assert!(has(&f, name), "{name}");
-                }
-            }
-        });
-        out.textures_delta.clear();
+        // Each alone: a font that is there already is used for the next one too.
+        for name in ["검은사막", "ゼルダの伝説", "原神", "黑神話：悟空", "崩坏：星穹铁道"] {
+            let ctx = egui::Context::default();
+            apply(&ctx, None, true);
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let found = || ui.ctx().fonts(|f| f.discovered_fonts().len());
+                let has = |f: &FontId, s: &str| ui.ctx().fonts_mut(|x| x.has_glyphs(f, s));
+                has(&font(13.0), "Update čšžľ Ведьмак ™");
+                assert_eq!(found(), 0, "nothing is read without need");
+                assert!(has(&font(13.0), name), "{name}");
+                assert!(has(&bold(13.0), name), "{name}");
+            });
+            out.textures_delta.clear();
+        }
     }
 
     #[test]
@@ -1619,5 +1636,17 @@ mod tests {
         assert!(c.status - c.name.0 < 520.0 && c.button < 1180.0);
         assert_eq!(Columns::new(0.0, 900.0, true).button, 900.0 - BUTTON);
         assert_eq!(Columns::new(5.0, 900.0, false).name.0, 5.0, "no gap where a picture would be");
+    }
+
+    #[test]
+    fn animations_can_be_turned_off_and_on_again() {
+        let ctx = egui::Context::default();
+        let moving = || (ctx.global_style().animation_time, ctx.global_style().scroll_animation);
+        let before = moving();
+        assert!(before.0 > 0.0);
+        for (on, expected) in [(true, before), (false, (0.0, egui::style::ScrollAnimation::none())), (true, before)] {
+            apply(&ctx, None, on);
+            assert_eq!(moving(), expected);
+        }
     }
 }

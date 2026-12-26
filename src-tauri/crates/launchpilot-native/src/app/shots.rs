@@ -453,6 +453,14 @@ fn save_shots() {
         save(&name("overview"), &mut s);
         show(&mut s, View::All, Covers);
         save(&name("all-games"), &mut s);
+        s.h.run_steps(2); // LP_ONLY may have skipped the picture, and with it the frame
+        if s.h.query_by_label("Update Counter-Strike 2: asks Steam to verify it").is_some() {
+            s.h.get_by_label("Update Counter-Strike 2: asks Steam to verify it").hover();
+            save(&name("cover-update"), &mut s);
+            s.h.get_by_label("Counter-Strike 2, Update available, Steam").click_secondary();
+            save(&name("game-menu"), &mut s);
+            s.h.key_press(Key::Escape);
+        }
         show(&mut s, View::All, List);
         save(&name("all-games-list"), &mut s);
         show(&mut s, steam(), Covers);
@@ -526,7 +534,15 @@ fn save_shots() {
         }),
         ..library()
     };
-    let names = ["原神", "崩坏：星穹铁道", "黑神話：悟空", "ゼルダの伝説", "ファイナルファンタジー XIV", "검은사막", "NieR:Automata 尼尔"];
+    let names = [
+        "原神",
+        "崩坏：星穹铁道",
+        "黑神話：悟空",
+        "ゼルダの伝説",
+        "ファイナルファンタジー XIV",
+        "검은사막",
+        "NieR:Automata 尼尔",
+    ];
     let east_asian = Backend {
         ids: Arc::new(|| vec!["steam".into()]),
         fetch: Arc::new(move |_| {

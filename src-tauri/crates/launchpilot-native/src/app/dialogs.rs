@@ -8,7 +8,6 @@ use covers::Use;
 use launchpilot_core::logic::{compare_libraries, group_leftovers, library_json, parse_library, size_by_launcher, LibraryEntry};
 use list::Item;
 use view::format_size;
-use views::IGNORE_TIP;
 
 /// The leftovers search gives up waiting after this (the web app's limit).
 const LEFTOVERS_TIMEOUT: Duration = Duration::from_secs(30);
