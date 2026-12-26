@@ -153,7 +153,8 @@ fn game_from_state(state: &std::collections::HashMap<String, vdf::Value>, runnin
     }
     let name = state.get("name")?.as_str()?.to_string();
     let flags = num(state, "StateFlags").unwrap_or(0);
-    let buildid = state.get("buildid").and_then(|v| v.as_str()).filter(|b| *b != "0");
+    let raw_build = state.get("buildid").and_then(|v| v.as_str());
+    let buildid = raw_build.filter(|b| *b != "0");
     let target_buildid = state.get("TargetBuildID").and_then(|v| v.as_str());
 
     // Steam's first download of a game has the same bits as an update, but no
@@ -166,7 +167,7 @@ fn game_from_state(state: &std::collections::HashMap<String, vdf::Value>, runnin
         (UpdateStatus::Unknown, Some("Steam has not finished installing this game"))
     } else {
         (
-            derive_status(flags, buildid, target_buildid, running),
+            derive_status(flags, raw_build, target_buildid, running),
             started_reason(flags, running),
         )
     };
@@ -800,6 +801,11 @@ mod tests {
                 assert_eq!((g.update_bytes_total, g.update_scheduled), (None, None));
             }
         }
+        // An installed game without a build number but with a newer target still waits.
+        assert_eq!(
+            game_from_manifest(&manifest(4, 0, 101, 5000, 0, 0, 0)).unwrap().status,
+            UpdateStatus::UpdateAvailable
+        );
         // An update of an installed game stays one, also without the "installed" bit.
         for flags in [1030, 1026] {
             assert_eq!(
