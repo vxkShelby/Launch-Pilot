@@ -1478,15 +1478,30 @@ pub fn status_word(s: UpdateStatus) -> &'static str {
 }
 
 // ------------------------------------------------------------------ folds
-/// Disclosure triangle.
-fn chevron(ui: &egui::Ui, c: egui::Pos2, open: bool, color: Color32) {
-    let p = if open {
-        [vec2(-4.0, -2.0), vec2(0.0, 2.0), vec2(4.0, -2.0)]
-    } else {
-        [vec2(-2.0, -4.0), vec2(2.0, 0.0), vec2(-2.0, 4.0)]
-    };
-    let points = p.map(|d| c + d).to_vec();
+/// Disclosure triangle; `to` is where it points.
+fn chevron(ui: &egui::Ui, c: egui::Pos2, to: Vec2, color: Color32) {
+    let (tip, side) = (to * 2.0, to.rot90() * 4.0);
+    let points = vec![c - tip + side, c + tip, c - tip - side];
     ui.painter().add(Shape::line(points, Stroke::new(1.5, color)));
+}
+
+/// A button with an arrow up or down.
+pub fn arrow(ui: &mut egui::Ui, enabled: bool, up: bool) -> egui::Response {
+    let r = button(ui, enabled, egui::Button::new("").min_size(vec2(28.0, 24.0)));
+    let p = of(ui);
+    let color = match contrast::of(ui.ctx()) {
+        _ if enabled => p.text,
+        Some(c) => c.gray_text,
+        None => mix(p.surface, p.weak, 0.5),
+    };
+    chevron(ui, r.rect.center(), if up { Vec2::UP } else { Vec2::DOWN }, color);
+    r
+}
+
+/// A launcher's icon in a line of widgets.
+pub fn launcher_icon(ui: &mut egui::Ui, texture: Option<egui::TextureId>, name: &str) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(LAUNCHER_ICON), egui::Sense::hover());
+    icon(ui, rect, texture, name);
 }
 
 /// A header that shows or hides what is under it.
@@ -1498,7 +1513,7 @@ pub fn fold_header(ui: &mut egui::Ui, id: Id, label: &str, open: bool) -> egui::
     if r.hovered() {
         ui.painter().rect_filled(rect, 4.0, p.hover);
     }
-    chevron(ui, pos2(rect.left() + 8.0, rect.center().y), open, p.weak);
+    chevron(ui, pos2(rect.left() + 8.0, rect.center().y), if open { Vec2::DOWN } else { Vec2::RIGHT }, p.weak);
     put(ui, g, rect.left() + 20.0, rect.center().y);
     own_focus(ui, &r, 4);
     r

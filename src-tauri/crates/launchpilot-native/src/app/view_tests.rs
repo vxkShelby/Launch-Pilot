@@ -751,3 +751,15 @@ fn a_right_click_offers_only_what_the_game_can_do() {
     assert!(h.state().prefs.ignored.is_empty());
     assert!(calls.lock().unwrap().is_empty());
 }
+
+#[test]
+fn settings_are_chosen_from_segments() {
+    let mut h = harness_with(two_launchers(Arc::default()));
+    click(&mut h, "Settings");
+    for name in ["Auto-refresh: 60 min", "Theme: Light", "Text size: 110 %", "Show games as: List"] {
+        click(&mut h, name);
+        assert_eq!(h.get_by_label(name).accesskit_node().role(), egui::accesskit::Role::RadioButton);
+    }
+    let p = &h.state().prefs;
+    assert_eq!((p.refresh_minutes, p.theme, p.text_pct, p.layout), (60, Theme::Light, 110, GameLayout::List));
+}

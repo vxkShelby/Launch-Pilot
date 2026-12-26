@@ -1219,7 +1219,7 @@ const VERY_LOW: f32 = 400.0;
 
 /// Widgets at the right end of a line, or on the next one if they do not fit.
 /// Their width is known from the last frame.
-fn at_end(ui: &mut egui::Ui, salt: &str, add: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn at_end(ui: &mut egui::Ui, salt: &str, add: impl FnOnce(&mut egui::Ui)) {
     let id = Id::unique(("width at the end", salt));
     let known: Option<f32> = ui.data(|d| d.get_temp(id));
     let line = ui.max_rect().width();
