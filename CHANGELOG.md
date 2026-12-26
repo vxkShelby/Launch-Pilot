@@ -16,6 +16,8 @@ run on the real files of one PC, and the window parts have automated tests.
   as before. **Privacy:** for this LaunchPilot now reads the app type from Steam's
   local app index (`appcache\appinfo\`). An older Steam client without that folder
   works as before.
+- Battle.net games show when they were last played. **Privacy:** read from the
+  Battle.net Agent's local file `aggregate.json`.
 
 ## 0.10.0 - 2026-12-25
 

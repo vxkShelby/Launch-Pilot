@@ -143,6 +143,7 @@ request**, changes none of them and stores none of it.
 | File | What is used |
 |---|---|
 | `<Steam>\appcache\appinfo\appinfo_<xx>.vdf` | Whether Steam calls an installed app a game, a tool or an application |
+| `%ProgramData%\Battle.net\Agent\aggregate.json` | Product code and last-played time of each installed Battle.net game |
 
 ## Changes to this policy
 

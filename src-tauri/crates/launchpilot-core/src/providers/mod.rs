@@ -35,7 +35,7 @@ pub enum UpdateStatus {
 /// | `installed_build`    | Steam (buildid), Epic, GOG, EA, Battle.net, Wargaming, Prism, AotR |
 /// | `size_bytes`         | Steam (SizeOnDisk), Epic (InstallSize), EA (EstimatedSize, approx.) |
 /// | `last_updated`       | Steam only (LastUpdated, unix seconds)                    |
-/// | `last_played`        | Steam (LastPlayed), PrismLauncher instances (lastLaunchTime) |
+/// | `last_played`        | Steam (LastPlayed), Battle.net (aggregate.json), PrismLauncher instances (lastLaunchTime) |
 /// | `install_date`       | GOG only (INSTALLDATE, local time string)                 |
 /// | `update_bytes_total`, `update_bytes_done`, `update_scheduled` | Steam only, and only while `status` is `update_available` / `updating` |
 /// | `latest_build`       | Steam (TargetBuildID), GOG, Battle.net (VersionsName), only with a pending update |
@@ -54,7 +54,7 @@ pub struct Game {
     pub size_bytes: Option<u64>,
     /// Unix seconds the launcher last patched this game. Steam only.
     pub last_updated: Option<u64>,
-    /// Unix seconds the game was last started (per install). Steam, Prism.
+    /// Unix seconds the game was last played, as its launcher wrote it.
     pub last_played: Option<u64>,
     /// GOG's `INSTALLDATE`, `YYYY-MM-DD HH:MM:SS` in the machine's local time.
     /// The string carries no timezone, so it is not converted to an epoch.
