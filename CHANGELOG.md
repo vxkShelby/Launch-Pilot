@@ -19,6 +19,7 @@ is updated in the same release. Releases before v0.7.0 have no entries here
   is left out on the page of one launcher.
 - In a low window or with large text, the picture of the Overview is smaller and its buttons
   stay in view.
+- The day of a scheduled update is no longer cut on its card.
 
 ## 0.10.0 - 2026-12-25
 

@@ -580,3 +580,19 @@ fn a_low_window_still_shows_the_buttons_and_the_games_below_the_picture() {
         assert!(page.contains_rect(b), "{b:?} in {page:?}");
     }
 }
+
+#[test]
+fn the_day_of_a_scheduled_update_is_never_cut_on_its_card() {
+    let mut h = on_overview(shots::library());
+    for size in [[1100.0, 720.0], [800.0, 720.0]] {
+        h.set_size(size.into());
+        h.run_steps(8);
+        let card = h.get_by_label("ELDEN RING, Update available, Steam").rect();
+        let texts = painted(&h);
+        let on_card: Vec<_> = texts.iter().filter(|(r, _)| card.contains(r.center())).collect();
+        assert!(on_card.iter().any(|(_, g)| g.text() == "Update"));
+        for (_, g) in on_card {
+            assert!(!g.elided, "{} at {size:?}", g.text());
+        }
+    }
+}

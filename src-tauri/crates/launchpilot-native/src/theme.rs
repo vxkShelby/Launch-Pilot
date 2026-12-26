@@ -901,8 +901,9 @@ pub fn card(ui: &egui::Ui, r: &egui::Response, c: &Card) -> Rect {
     Rect::from_min_max(pos2(rect.left() + 10.0, under + 31.0), pos2(rect.right() - 10.0, under + 57.0))
 }
 
-/// `left` to do, or what is known about an update, with its sign.
-pub fn update_line(ui: &egui::Ui, rect: Rect, words: &str) {
+/// What is known about an update, with its sign: the first of `words` that fits,
+/// else the last one, cut.
+pub fn update_line(ui: &egui::Ui, rect: Rect, words: &[&str]) {
     let p = of(ui);
     sign(
         ui,
@@ -911,8 +912,10 @@ pub fn update_line(ui: &egui::Ui, rect: Rect, words: &str) {
         rect.center().y,
         p.mark(UpdateStatus::UpdateAvailable),
     );
-    let g = text(ui, words, font(12.0), p.text, rect.width() - 19.0);
-    put(ui, g, rect.left() + 19.0, rect.center().y);
+    let g = words.iter().map(|w| text(ui, w, font(12.0), p.text, rect.width() - 19.0));
+    if let Some(g) = g.clone().find(|g| !g.elided).or(g.last()) {
+        put(ui, g, rect.left() + 19.0, rect.center().y);
+    }
 }
 
 /// A chip, a bar and what is left of a download.

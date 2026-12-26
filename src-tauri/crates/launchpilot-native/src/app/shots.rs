@@ -154,7 +154,7 @@ fn render(h: &Harness<'static, App>, textures: &Textures) -> egui::IconData {
 const DAY: u64 = 86_400;
 
 /// A library like a real one, with a launcher for every state.
-fn library() -> Backend {
+pub(super) fn library() -> Backend {
     use UpdateStatus::*;
     let gb = |n: f64| Some((n * 1_073_741_824.0) as u64);
     let played = |days: u64| Some(1_795_900_000 - days * DAY);
