@@ -382,7 +382,7 @@ pub fn update_note(g: &Game, can_update: bool, now_secs: u64) -> String {
     }
 }
 
-/// The same note in fewer and fewer words, for narrow places; a tooltip has all of it.
+/// The same note in fewer and fewer words, for narrow places.
 pub fn shorter_notes(note: String) -> Vec<String> {
     let mut all = Vec::new();
     for (long, short) in [("Was scheduled ", "Was due "), ("Scheduled ", "Due ")] {
@@ -392,7 +392,7 @@ pub fn shorter_notes(note: String) -> Vec<String> {
         }
     }
     if note == "Size not reported" {
-        all.extend(["Size unknown".into(), "No size".into()]);
+        all.extend(["Size unknown".into(), "Size ?".into()]);
     }
     all.insert(0, note);
     all
@@ -595,7 +595,7 @@ mod tests {
         let mut g = game("X", UpdateStatus::UpdateAvailable);
         assert_eq!(update_note(&g, true, 0), "Size not reported");
         assert_eq!(update_note(&g, false, 0), "Start from the launcher");
-        assert_eq!(shorter_notes(update_note(&g, true, 0)).last().unwrap(), "No size");
+        assert_eq!(shorter_notes(update_note(&g, true, 0)).last().unwrap(), "Size ?");
         assert_eq!(
             shorter_notes("Was scheduled 26. 12., 4:11".into())[1..],
             ["Was due 26. 12., 4:11", "26. 12., 4:11", "26. 12."]
