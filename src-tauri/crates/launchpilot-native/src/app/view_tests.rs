@@ -122,6 +122,43 @@ fn a_tool_is_never_the_featured_game_but_its_update_is_still_shown() {
 }
 
 #[test]
+fn whats_new_opens_the_news_page_and_shows_a_cached_post_only_with_its_date() {
+    let opened: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (log, base) = (opened.clone(), two_launchers(Arc::default()));
+    let fetch = base.fetch.clone();
+    let mut h = on_overview(Backend {
+        fetch: Arc::new(move |id| {
+            let mut r = fetch(id)?;
+            r.games[0].cached_news = Some(("Patch 7".into(), 1_795_929_385));
+            Some(r)
+        }),
+        open_news: Arc::new(move |id| {
+            log.lock().unwrap().push(id.into());
+            Ok(())
+        }),
+        ..base
+    });
+    press(&mut h, "steam a, Update available, Steam");
+    let date = view::format_date(1_795_929_385).unwrap();
+    h.get_by_label(&format!("Newest update post in Steam's cache, from {date}: Patch 7"));
+    press(&mut h, "What's new in steam a, opens the browser");
+    for _ in 0..200 {
+        if !opened.lock().unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(*opened.lock().unwrap(), ["a"]);
+    h.run();
+    press(&mut h, "Close");
+    // Only Steam games have the link.
+    click(&mut h, "Show all 5 games");
+    press(&mut h, "epic e, Up to date, Epic Games");
+    h.get_by_label("Close");
+    assert!(h.query_by_label_contains("What's new").is_none());
+}
+
+#[test]
 fn everything_up_to_date_is_said_only_when_every_game_was_read_and_is() {
     let games: Games = Arc::new(Mutex::new(vec![("A", UpdateStatus::UpToDate)]));
     let mut h = on_overview(changing(games.clone()));

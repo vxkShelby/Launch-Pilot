@@ -32,7 +32,7 @@ macro_rules! own_update {
 pub(super) const NETWORK_TEXT: &str = concat!(
     "No accounts, no telemetry, no analytics. LaunchPilot makes only these requests: GitHub, to check for its own updates and for PrismLauncher's latest release if PrismLauncher is installed; GOG's public content API, with the product ids of your installed GOG games, to read their latest build; Blizzard's public version service, with the region and public product code of each installed Battle.net game, to read its current build; Modrinth's public API, with the project ids of the mods in PrismLauncher instances where a Modrinth pack index is found, plus their Minecraft version and loader, to check for mod updates. Game names, folder paths and personal identifiers are not sent. ",
     own_update!(),
-    " Update and Open buttons hand off to the launchers, which then go online on their own."
+    " Update and Open buttons hand off to the launchers, which then go online on their own. What's new on a Steam game opens its news page on store.steampowered.com in your browser."
 );
 
 pub(super) enum Dialog {
@@ -449,6 +449,9 @@ impl App {
                     l.on_hover_text(t);
                 }
             }
+            if g.launcher == "steam" {
+                app.whats_new_ui(ui, item);
+            }
             match view::reason_line(g) {
                 Some(why) => drop(ui.weak(why)),
                 None if g.status == UpdateStatus::Unknown => drop(ui.weak(view::UNKNOWN_TIP)),
@@ -458,6 +461,20 @@ impl App {
         });
         if shown.is_none() {
             ui.label("The last check no longer lists this game.");
+        }
+    }
+
+    /// The game's news page, and the newest update post Steam has cached.
+    fn whats_new_ui(&mut self, ui: &mut egui::Ui, item: &Item) {
+        if let Some((title, date)) = item.g.cached_news.as_ref().and_then(|(t, at)| Some((t, view::format_date(*at)?))) {
+            ui.label(format!("Newest update post in Steam's cache, from {date}: {title}"))
+                .on_hover_text("Steam stored this post on this PC. It may be old, and it is not necessarily about an update that waits.");
+        }
+        let b = theme::link(ui, "What's new").on_hover_text("Opens the game's news page on store.steampowered.com in your browser.");
+        let name = format!("What's new in {}, opens the browser", item.g.name);
+        b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Link, true, &name));
+        if b.clicked() {
+            self.run_action(item.g, &item.from.name, Ask::News);
         }
     }
 

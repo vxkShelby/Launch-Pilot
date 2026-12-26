@@ -16,6 +16,12 @@ run on the real files of one PC, and the window parts have automated tests.
   as before. **Privacy:** for this LaunchPilot now reads the app type from Steam's
   local app index (`appcache\appinfo\`). An older Steam client without that folder
   works as before.
+- **What's new** in a Steam game's window opens the game's news page on
+  store.steampowered.com in your browser. Above it is the title and date of the newest
+  update post Steam has cached on this PC, when there is one; it may be older than the
+  update that waits. **Privacy:** the title comes from Steam's local
+  `userdata\<account>\config\librarycache\<appid>.json`; LaunchPilot itself makes no
+  new request.
 - Epic games show when they were last played, while the older Epic launcher is in
   use. **Privacy:** read from its local `GameUserSettings.ini`; that file also holds
   account ids and sign-in data, which LaunchPilot does not use, keep or show.

@@ -246,6 +246,42 @@ fn workshop_pending(content: &str) -> Option<u32> {
     Some(details.values().filter(|v| differs(v) == Some(true)).count() as u32)
 }
 
+/// Title and unix time of the newest update post in Steam's own news cache,
+/// `userdata\<account>\config\librarycache\<appid>.json`: a list of `[key, {data}]`
+/// pairs, of which `activityfeed` holds the posts. Steam writes the file (seen,
+/// not documented), so the post can be old and need not be about the update that
+/// waits. The event types are the ones seen there as "Small Update / Patch
+/// Notes", "Regular Update" and "Major Update".
+fn cached_news(json: &str) -> Option<(String, u64)> {
+    const UPDATE_POSTS: std::ops::RangeInclusive<u64> = 12..=14;
+    const MAX_TITLE: usize = 160;
+    let root: serde_json::Value = serde_json::from_str(json).ok()?;
+    let feed = root.as_array()?.iter().find(|pair| pair[0] == "activityfeed")?;
+    let post = |entry: &serde_json::Value| {
+        let details = &entry["details"];
+        details["eType"].as_u64().filter(|t| UPDATE_POSTS.contains(t))?;
+        let time = details["rtPostTime"].as_u64().filter(|t| *t > 0)?;
+        let title: String = details["strTitle"]
+            .as_str()?
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_TITLE)
+            .collect();
+        (!title.trim().is_empty()).then(|| (title.trim().to_string(), time))
+    };
+    feed[1]["data"].as_array()?.iter().filter_map(post).max_by_key(|(_, time)| *time)
+}
+
+/// Opens the game's news page on Steam's website in the default browser.
+pub fn open_news(game_id: &str) -> Result<(), String> {
+    super::shell_execute(&news_url(game_id)?, None).map_err(|e| format!("could not open the browser: {e}"))
+}
+
+fn news_url(game_id: &str) -> Result<String, String> {
+    let id: u32 = game_id.parse().map_err(|_| "invalid game id")?;
+    Ok(format!("https://store.steampowered.com/news/app/{id}"))
+}
+
 impl LauncherProvider for SteamProvider {
     fn id(&self) -> &'static str {
         "steam"
@@ -261,8 +297,10 @@ impl LauncherProvider for SteamProvider {
 
     fn list_games(&self) -> Result<Vec<Game>, String> {
         let steam_path = self.steam_path().ok_or("Steam not installed")?;
-        let playtimes = play_time_user(&steam_path)
-            .and_then(|id| super::read_text_capped(steam_path.join(format!("userdata\\{id}\\config\\localconfig.vdf"))).ok())
+        let config = play_time_user(&steam_path).map(|id| steam_path.join(format!("userdata\\{id}\\config")));
+        let playtimes = config
+            .as_ref()
+            .and_then(|c| super::read_text_capped(c.join("localconfig.vdf")).ok())
             .map(|c| playtimes_from_localconfig(&c))
             .unwrap_or_default();
         let rows = steam_common::manifests()
@@ -270,6 +308,11 @@ impl LauncherProvider for SteamProvider {
             .filter_map(|m| Some((m, game_from_state(m.state.as_ref()?)?)))
             .map(|(m, mut g)| {
                 g.play_time_minutes = playtimes.get(&g.id).copied();
+                // file_appid comes from a file name, like below.
+                g.cached_news = config
+                    .as_ref()
+                    .and_then(|c| super::read_text_capped(c.join("librarycache").join(format!("{}.json", m.file_appid))).ok())
+                    .and_then(|json| cached_news(&json));
                 g.not_a_game = steam_common::is_not_a_game(&steam_path, &g.id);
                 // Same library as the manifest; file_appid comes from a file name, so it holds no path separator.
                 g.workshop_pending =
@@ -536,6 +579,66 @@ mod tests {
         assert_eq!(workshop_pending(empty), Some(0));
         assert_eq!(workshop_pending(""), None);
         assert_eq!(workshop_pending("\"AppWorkshop\"\n{\n\t\"appid\"\t\t\"1\"\n}\n"), None);
+    }
+
+    #[test]
+    fn cached_news_is_the_newest_update_post() {
+        // Shape of the real files, posts made up.
+        let post = |kind: u32, time: &str, title: &str| {
+            format!(r#"{{"usernews":"","details":{{"gid":"1","eType":{kind},"rtPostTime":{time},"strTitle":"{title}"}}}}"#)
+        };
+        let feed = |posts: &[String]| {
+            format!(
+                r#"[["badge",{{"version":1,"data":{{}}}}],["activityfeed",{{"version":4,"data":[{}]}}]]"#,
+                posts.join(",")
+            )
+        };
+        let json = feed(&[
+            post(12, "100", "Old patch"),
+            post(13, "300", " Patch\\n 2 "),
+            post(14, "200", "Big one"),
+            post(28, "900", "Only news"),
+            post(12, "0", "No date"),
+            post(12, r#""950""#, "Date as text"),
+            post(12, "960", ""),
+            r#"{"usernews":""}"#.into(),
+            "5".into(),
+        ]);
+        assert_eq!(cached_news(&json), Some(("Patch 2".into(), 300)));
+        let long = feed(&[post(12, "1", &"\u{e9}".repeat(5000))]);
+        assert_eq!(cached_news(&long).unwrap().0.chars().count(), 160);
+        for cut in 0..json.len() {
+            assert_eq!(cached_news(&json[..cut]), None);
+        }
+        let empty = feed(&[]);
+        for none in [empty.as_str(), "[]", "{}", "[1,[],[\"activityfeed\"]]", r#"{"nVersion":1}"#] {
+            assert_eq!(cached_news(none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn the_news_address_is_built_only_from_a_number() {
+        assert_eq!(news_url("10").unwrap(), "https://store.steampowered.com/news/app/10");
+        for bad in ["", "10/../x", "10?x", "a", "-1", "99999999999"] {
+            assert!(news_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// Prints counts, no names.
+    #[test]
+    #[ignore = "reads the Steam installed on this PC"]
+    fn cached_news_of_the_installed_steam_games() {
+        let games = SteamProvider.list_games().unwrap();
+        let news: Vec<u64> = games.iter().filter_map(|g| Some(g.cached_news.as_ref()?.1)).collect();
+        let tools = games.iter().filter(|g| g.not_a_game).count();
+        eprintln!(
+            "NEWS {} of {} games, times {:?}..{:?}, {tools} not games",
+            news.len(),
+            games.len(),
+            news.iter().min(),
+            news.iter().max()
+        );
+        assert!(!news.is_empty());
     }
 
     #[test]

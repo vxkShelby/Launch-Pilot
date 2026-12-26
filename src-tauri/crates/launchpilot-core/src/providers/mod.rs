@@ -86,6 +86,10 @@ pub struct Game {
     /// Steam only: Steam's own index calls this a tool or an application, so it
     /// is never the featured game. False = a game, or not known.
     pub not_a_game: bool,
+    /// Steam only: title and unix seconds of the newest update post Steam has
+    /// cached for this game. It can be old, and it is not said to be about the
+    /// pending update: show it only with its date.
+    pub cached_news: Option<(String, u64)>,
     /// Why `status` is what it is, when the provider can say (mostly why it
     /// is Unknown: "GitHub rate limit reached (HTTP 403)", ...). Plain text
     /// for a tooltip; omitted from the JSON when there is nothing to say.
