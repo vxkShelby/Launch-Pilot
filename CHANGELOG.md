@@ -33,6 +33,8 @@ run on the real files of one PC, and the window parts have automated tests.
   listed as waiting, with a note. **Privacy:** when an update has started, LaunchPilot
   reads Steam's local `logs\content_log.txt` to see whether Steam is working on it.
   UNVERIFIED with a paused update in a real game manifest.
+- Ubisoft games installed through Steam say that their update status is on their
+  Steam row. They are still listed under both launchers.
 
 ## 0.10.0 - 2026-12-25
 

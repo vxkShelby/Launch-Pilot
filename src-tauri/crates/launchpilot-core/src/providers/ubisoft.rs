@@ -55,6 +55,21 @@ fn running_from_command_lines(output: Option<&str>) -> bool {
     lines.is_empty() || lines.iter().any(|line| !line.contains("-upc_desktop_mode"))
 }
 
+/// The Ubisoft row of a game that Steam installed and lists too.
+fn steam_row(appid: &str, name: &str) -> Game {
+    Game {
+        launcher: "ubisoft",
+        id: format!("steam-{appid}"),
+        name: name.to_string(),
+        status: UpdateStatus::Unknown,
+        status_reason: Some(
+            "Ubisoft Connect's local files do not say; this game was installed through Steam, so its update status is on its Steam row"
+                .into(),
+        ),
+        ..Game::default()
+    }
+}
+
 impl UbisoftProvider {
     fn steam_path() -> Option<PathBuf> {
         steam_common::steam_path()
@@ -83,14 +98,7 @@ impl UbisoftProvider {
             if !has_ubisoft_installer {
                 continue;
             }
-            games.push(Game {
-                launcher: "ubisoft",
-                id: format!("steam-{appid}"),
-                name: name.to_string(),
-                installed_build: None,
-                status: UpdateStatus::Unknown,
-                ..Game::default()
-            });
+            games.push(steam_row(appid, name));
         }
         steam_common::unique_rows(games)
     }
@@ -285,5 +293,16 @@ mod tests {
     fn tray_helper_only_is_not_running() {
         assert!(!r(Some("\"X:\\Ubisoft Game Launcher\\upc.exe\" -upc_desktop_mode\r\n")));
         assert!(r(Some("\"X:\\U\\upc.exe\" -upc_desktop_mode\r\n\"X:\\U\\UbisoftConnect.exe\"\r\n")));
+    }
+
+    #[test]
+    fn a_game_installed_through_steam_points_to_its_steam_row() {
+        let g = super::steam_row("10", "Made Up");
+        assert_eq!((g.id.as_str(), g.status), ("steam-10", crate::providers::UpdateStatus::Unknown));
+        let why = g.status_reason.unwrap();
+        assert!(
+            why.contains("Ubisoft Connect's local files do not say") && why.contains("Steam row"),
+            "{why}"
+        );
     }
 }
