@@ -63,7 +63,7 @@ they break one of these boundaries:
   what they do is their vendor's responsibility.
 - The installer not being Authenticode-signed and the SmartScreen warning that
   causes. This is known and stated in the README.
-- Advisories in development-only tools (for example the Vite dev server) that
+- Advisories in development-only tools (for example the Tauri CLI that packs the installer) that
   are not part of the installer. They are still fixed through normal
   dependency updates.
 

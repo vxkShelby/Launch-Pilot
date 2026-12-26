@@ -1,16 +1,6 @@
 version: 2
 # Weekly, grouped PRs, so pinned action SHAs and lockfiles get security bumps
 # without a flood of single-package PRs.
-#
-# Tauri: the @tauri-apps/* npm packages and the tauri / tauri-plugin-* crates
-# must share major.minor (`tauri build` refuses a mismatch; commit 9ef7fd9).
-# Each ecosystem gets its own `tauri` group, so the Tauri bumps arrive as one
-# npm PR and one cargo PR on the same day, separate from unrelated updates.
-# Merge the two together (or redo them as one commit). CI fails a one-sided
-# bump: .github/scripts/check-version.sh compares the two lock files.
-# Not used: `multi-ecosystem-groups` (one PR across npm + cargo). An entry in
-# such a group needs `patterns`, and the docs do not say whether updates for
-# the dependencies outside those patterns still get PRs; untested here.
 updates:
   - package-ecosystem: github-actions
     directory: /
@@ -25,8 +15,6 @@ updates:
     schedule:
       interval: weekly
     groups:
-      tauri: # first match wins, so this must stay before the catch-all
-        patterns: ["tauri", "tauri-*"]
       cargo:
         patterns: ["*"]
     ignore:
@@ -40,12 +28,9 @@ updates:
       - dependency-name: windows-sys
         versions: [">=0.62"]
 
+  # Only the Tauri CLI, which packs the installer. Compare the generated installer
+  # script before merging a bump (CONTRIBUTING.md, "The installer").
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: weekly
-    groups:
-      tauri:
-        patterns: ["@tauri-apps/*"]
-      npm:
-        patterns: ["*"]

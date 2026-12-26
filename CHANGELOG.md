@@ -5,6 +5,12 @@ LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md
 is updated in the same release. Releases before v0.7.0 have no entries here
 (see the git history).
 
+## Unreleased
+
+### Changed
+- The web-based app of 0.9.x is removed from the source code. The installed app
+  and its installer stay the same; the last web version is the tag `v0.9.7`.
+
 ## 0.10.0 - 2026-12-25
 
 LaunchPilot is rewritten as a native Rust app. UNVERIFIED: nothing in this
