@@ -859,6 +859,45 @@ fn a_right_click_offers_only_what_the_game_can_do() {
 }
 
 #[test]
+fn a_paused_update_works_in_the_strip_the_menu_and_the_window() {
+    let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (sent, base) = (calls.clone(), two_launchers(Arc::default()));
+    let fetch = base.fetch.clone();
+    let mut h = harness_with(Backend {
+        fetch: Arc::new(move |id| {
+            let mut r = fetch(id)?;
+            r.games[0].status_reason = Some("Steam has paused this update".into());
+            r.games[0].cached_news = Some(("Patch 7".into(), 1_795_929_385));
+            Some(r)
+        }),
+        action: Arc::new(move |l, g, u| {
+            sent.lock().unwrap().push(format!("{l}:{g}:{u}"));
+            Ok(())
+        }),
+        ..base
+    });
+    h.set_size(egui::vec2(1100.0, 720.0));
+    h.run();
+    let update = "Update steam a: asks Steam to verify it";
+    h.get_by_label(update).hover();
+    h.run();
+    h.get_by_label_contains("Note: Steam has paused this update");
+    click(&mut h, update);
+    until(&mut h, "the answer", |a| a.busy_actions.is_empty());
+    h.get_by_label("steam a, Update available, Steam").click_secondary();
+    h.run();
+    h.get_by_label("Ignore this update of steam a");
+    h.key_press(Key::Escape);
+    h.run();
+    press(&mut h, "steam a, Update available, Steam");
+    h.get_by_label("Note: Steam has paused this update");
+    h.get_by_label("2 KB to download");
+    h.get_by_label_contains("Last played");
+    h.get_by_label("What's new in steam a, opens the browser");
+    assert_eq!(*calls.lock().unwrap(), ["steam:a:true"]);
+}
+
+#[test]
 fn settings_are_chosen_from_segments() {
     let mut h = harness_with(two_launchers(Arc::default()));
     click(&mut h, "Settings");

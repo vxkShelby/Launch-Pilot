@@ -597,7 +597,9 @@ impl App {
         }
         self.row_buttons.insert(b.id, key);
         let note = view::update_note(item.g, item.from.can_update, now_ms() / 1000);
-        b.on_hover_text(format!("{tip} · {note}"))
+        // It covers the cover's own tip, so it says why too, for example "paused".
+        let why = view::reason_line(item.g).map_or(String::new(), |w| format!("\n{w}"));
+        b.on_hover_text(format!("{tip} · {note}{why}"))
     }
 
     /// The picture says neither the name nor the details for certain.

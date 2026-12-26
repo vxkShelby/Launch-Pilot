@@ -306,7 +306,10 @@ fn real_library(done: bool) -> Backend {
         match g.id.as_str() {
             _ if done => {}
             "2483190" => (g.status, g.update_bytes_total) = (UpdateAvailable, gb(8.4)),
-            "730" => (g.status, g.update_bytes_total) = (UpdateAvailable, gb(1.2)),
+            "730" => {
+                (g.status, g.update_bytes_total) = (UpdateAvailable, gb(1.2));
+                g.status_reason = Some("Steam has paused this update".into());
+            }
             "1601580" => (g.status, g.update_scheduled) = (UpdateAvailable, Some(1_798_254_660)),
             "526870" => (g.status, g.update_bytes_total, g.update_bytes_done) = (Updating, gb(4.1), gb(1.7)),
             "223850" => (g.status, g.status_reason) = (Unknown, Some("No target build listed".into())),
