@@ -29,6 +29,7 @@ is updated in the same release. Releases before v0.7.0 have no entries here
   launcher can only be opened.
 - Right-click a game for Update, Launch, Ignore and Restore, as far as the game has them.
 - Settings use the same controls as the rest of the window.
+- During the first check the Overview shows how many launchers have answered.
 
 ## 0.10.0 - 2026-12-25
 

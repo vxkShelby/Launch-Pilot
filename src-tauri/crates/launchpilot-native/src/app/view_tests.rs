@@ -763,3 +763,35 @@ fn settings_are_chosen_from_segments() {
     let p = &h.state().prefs;
     assert_eq!((p.refresh_minutes, p.theme, p.text_pct, p.layout), (60, Theme::Light, 110, GameLayout::List));
 }
+
+#[test]
+fn the_overview_shows_how_far_the_first_check_is() {
+    let gate = Arc::new(Mutex::new(()));
+    let (wait, base) = (gate.clone(), two_launchers(Arc::default()));
+    let fetch = base.fetch.clone();
+    let held = gate.lock().unwrap();
+    let backend = Backend {
+        fetch: Arc::new(move |id| {
+            if id == "steam" {
+                drop(wait.lock());
+            }
+            fetch(id)
+        }),
+        ..base
+    };
+    let app = App::new(backend, Prefs::default(), fake_shell(), Arc::new(|| {}));
+    let mut h = Harness::new_ui_state(
+        |ui, app: &mut App| {
+            app.tick();
+            app.ui(ui);
+        },
+        app,
+    );
+    until(&mut h, "Epic", |a| a.refresher.settled == 1);
+    let bar = h.get_by_role_and_label(egui::accesskit::Role::ProgressIndicator, "Launchers checked");
+    assert_eq!(bar.accesskit_node().numeric_value(), Some(50.0));
+    h.get_by_label_contains("1 of 2 launchers answered");
+    drop(held);
+    until(&mut h, "the first check", |a| a.first_pass_done);
+    assert!(h.query_by_label("Launchers checked").is_none());
+}

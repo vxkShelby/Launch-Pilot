@@ -763,6 +763,7 @@ impl App {
         // It covers only what could be read: say what could not.
         let mut bits = Vec::new();
         let head = if !self.first_pass_done {
+            bits.push(format!("{} of {} answered", self.refresher.settled, plural(self.refresher.total, "launcher")));
             "Checking launchers…"
         } else if !answered {
             bits.push(self.nothing_found());
@@ -802,6 +803,9 @@ impl App {
         two_tone(ui, &bits.join(" · "), &checked.unwrap_or_default());
         ui.add_space(16.0);
         if !self.first_pass_done {
+            let part = self.refresher.settled as f32 / self.refresher.total.max(1) as f32;
+            let bar = theme::progress(ui, part);
+            ui.ctx().accesskit_node_builder(bar.id, |n| n.set_label("Launchers checked"));
             return;
         }
         ui.scope_builder(line(ui, Id::unique("quiet hero")), |ui| {
