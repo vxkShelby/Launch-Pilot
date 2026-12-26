@@ -778,7 +778,7 @@ impl App {
                 }
                 match (c.available, waiting) {
                     (_, false) => "No updates pending",
-                    (0, _) => "An update is installing",
+                    (0, _) => "Updating now",
                     (1, _) => "1 update available",
                     _ => "Updates available",
                 }
@@ -831,7 +831,11 @@ impl App {
         }
         // The same games as in "N more": not the one on the picture.
         let c = overview_counts(rest.iter().map(|i| i.g));
-        let mut more = format!("{} more", rest.len());
+        let (title, mut more) = if hero.as_ref().is_some_and(pending) {
+            ("Also waiting", format!("{} more", rest.len()))
+        } else {
+            ("Waiting", plural(rest.len(), "update"))
+        };
         let updating = rest.iter().filter(|i| i.g.status == UpdateStatus::Updating).count();
         if updating > 0 {
             more.push_str(&format!(" · {updating} updating now"));
@@ -847,7 +851,7 @@ impl App {
         let full = ui.available_width();
         let columns = (((full + gap) / (theme::CARD_MIN + gap)) as usize).clamp(1, theme::CARDS);
         let hidden = rest.len() > theme::CARDS;
-        head(ui, "Also waiting", &more, |ui| {
+        head(ui, title, &more, |ui| {
             ui.weak(RichText::new(size).font(theme::font(12.0)));
             if hidden {
                 self.show_all(ui, "Show every waiting game", "Show all");
@@ -857,7 +861,7 @@ impl App {
         let height = theme::card_height(width);
         let min = ui.cursor().min;
         let cards = &rest[..rest.len().min(theme::CARDS)];
-        group(ui, "waiting", LIST, "Also waiting", |ui| {
+        group(ui, "waiting", LIST, title, |ui| {
             for (n, item) in cards.iter().enumerate() {
                 let at = egui::vec2((n % columns) as f32 * (width + gap), (n / columns) as f32 * (height + gap));
                 self.card_ui(ui, item, egui::Rect::from_min_size(min + at, egui::vec2(width, height)));

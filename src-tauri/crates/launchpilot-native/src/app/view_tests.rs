@@ -121,6 +121,28 @@ fn a_tool_is_never_the_featured_game_but_its_update_is_still_shown() {
     h.get_by_label("1 update available");
     h.get_by_label("steam b, Update available, Steam");
     assert!(h.query_by_label("Launch steam b").is_none());
+    // Nothing on the picture waits, so this is not "also" or "more".
+    h.get_by_role_and_label(egui::accesskit::Role::Heading, "Waiting");
+    h.get_by_label("1 update");
+    assert!(h.query_by_label("Also waiting").is_none() && h.query_by_label("1 more").is_none());
+}
+
+#[test]
+fn updating_tools_are_named_like_every_other_running_update() {
+    let base = two_launchers(Arc::default());
+    let fetch = base.fetch.clone();
+    let h = on_overview(Backend {
+        fetch: Arc::new(move |id| {
+            let mut r = fetch(id)?;
+            for g in r.games.iter_mut().filter(|g| g.status == UpdateStatus::UpdateAvailable) {
+                (g.status, g.not_a_game) = (UpdateStatus::Updating, true);
+            }
+            Some(r)
+        }),
+        ..base
+    });
+    h.get_by_label("Updating now");
+    h.get_by_label("2 updates · 2 updating now");
 }
 
 #[test]
