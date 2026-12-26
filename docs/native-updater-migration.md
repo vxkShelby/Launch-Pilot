@@ -205,11 +205,11 @@ files is [U]; prefer the small own implementation above.
 
 `tauri bundle` packs an already built `target\release\launchpilot.exe` and does not
 check whose it is [T] `bundle.rs`. So `.github/scripts/package-native.ps1` builds
-the native exe, puts it there under that name, and calls it with the unchanged
+the native exe, puts it there under that name, and calls it with the web app's
 `src-tauri/tauri.conf.json`. Template, `hooks.nsh`, product name, identifier,
 publisher, install folder and uninstall key are then the released app's by
 construction, and `/P`, `/S`, `/UPDATE`, `/R`, `/ARGS` are the template's own. Only
-`.github/tauri-native.json` differs: the installer no longer downloads WebView2.
+`webviewInstallMode` differs: the installer no longer downloads WebView2.
 
 - With `/UPDATE` the template neither runs the old uninstaller nor touches
   shortcuts; it closes the app, overwrites the exe and rewrites the uninstall entry

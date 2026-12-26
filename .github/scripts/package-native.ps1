@@ -46,7 +46,7 @@ Copy-Item $native $packed
 try {
   $more = $Config | ForEach-Object { '--config', $_ }
   # No patching: that marker is for tauri-plugin-updater, which is not in this exe.
-  npx --no-install tauri bundle --ci --bundles nsis --no-binary-patching --config .github/tauri-native.json @more
+  npx --no-install tauri bundle --ci --bundles nsis --no-binary-patching @more
   Assert-Ok 'tauri bundle'
 } finally {
   Remove-Item $packed
