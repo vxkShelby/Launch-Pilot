@@ -829,7 +829,8 @@ impl App {
         if rest.is_empty() {
             return;
         }
-        let c = overview_counts(self.visible_games());
+        // The same games as in "N more": not the one on the picture.
+        let c = overview_counts(rest.iter().map(|i| i.g));
         let mut more = format!("{} more", rest.len());
         let updating = rest.iter().filter(|i| i.g.status == UpdateStatus::Updating).count();
         if updating > 0 {

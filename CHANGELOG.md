@@ -45,6 +45,8 @@ run on the real files of one PC, and the window parts have automated tests.
   "Overwatch 2").
 - Wargaming: a note says when Game Center is closed, because its statuses are then
   only as new as its last check.
+- Overview: the download size under "Also waiting" counts the same games as the
+  number next to it.
 
 ## 0.10.0 - 2026-12-25
 

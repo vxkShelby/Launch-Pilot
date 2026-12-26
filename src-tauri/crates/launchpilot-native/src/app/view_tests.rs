@@ -71,7 +71,9 @@ fn every_start_opens_on_the_overview_with_the_next_update_and_what_was_played() 
     h.get_by_label("Launch steam b");
     // The other one is a card, and only games that are up to date follow.
     h.get_by_label("steam a, Update available, Steam");
-    h.get_by_label("2 KB to download, known for 1 of 2");
+    // Only the card's own download: b, on the picture, is not counted here.
+    h.get_by_label("1 more");
+    h.get_by_label("2 KB to download");
     h.get_by_role_and_label(egui::accesskit::Role::Heading, "Up to date, played lately");
     h.get_by_label("epic e, Up to date, Epic Games");
     assert!(h.query_by_label("steam d, Unknown, Steam").is_none());
