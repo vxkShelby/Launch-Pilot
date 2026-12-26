@@ -293,10 +293,11 @@ fn write_into(dir: &Path, verified: &[u8]) -> std::io::Result<Staged> {
 }
 
 /// Passive install in update mode, then start LaunchPilot again with `args`:
-/// what tauri-plugin-updater 2.14.1 passes. /ARGS has to come last.
+/// what tauri-plugin-updater 2.14.1 passes. /ARGS has to come last. Without
+/// `--minimized` ("Start with Windows"): who asks for a restart wants to see it.
 fn installer_args(args: &[String]) -> String {
     let mut s = String::from("/P /UPDATE /R /ARGS");
-    for a in args {
+    for a in args.iter().filter(|a| *a != "--minimized") {
         s.push(' ');
         s.push_str(&escape(a));
     }
@@ -633,7 +634,9 @@ mod tests {
     fn installer_arguments_are_the_tauri_updaters() {
         let args = |a: &[&str]| installer_args(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(args(&[]), "/P /UPDATE /R /ARGS");
-        assert_eq!(args(&["--minimized"]), "/P /UPDATE /R /ARGS --minimized");
+        assert_eq!(args(&["--other"]), "/P /UPDATE /R /ARGS --other");
+        // The restart after an update shows the window.
+        assert_eq!(args(&["--minimized", "--other"]), "/P /UPDATE /R /ARGS --other");
         // Nothing passed on can become an NSIS switch of its own.
         assert_eq!(args(&["/S", "a b\\", "q\"", ""]), r#"/P /UPDATE /R /ARGS "/S" "a b\\" q\" """#);
     }

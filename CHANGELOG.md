@@ -35,6 +35,8 @@ run on the real files of one PC, and the window parts have automated tests.
   UNVERIFIED with a paused update in a real game manifest.
 - Ubisoft games installed through Steam say that their update status is on their
   Steam row. They are still listed under both launchers.
+- "Install & restart" shows the window again also when LaunchPilot was started with
+  Windows. UNVERIFIED with a real installer.
 
 ## 0.10.0 - 2026-12-25
 
