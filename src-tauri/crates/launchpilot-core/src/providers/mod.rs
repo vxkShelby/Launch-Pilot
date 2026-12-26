@@ -83,6 +83,9 @@ pub struct Game {
     /// observed (every item matched on the reference machine), so this is
     /// inferred from the key names; it never changes `status`.
     pub workshop_pending: Option<u32>,
+    /// Steam only: Steam's own index calls this a tool or an application, so it
+    /// is never the featured game. False = a game, or not known.
+    pub not_a_game: bool,
     /// Why `status` is what it is, when the provider can say (mostly why it
     /// is Unknown: "GitHub rate limit reached (HTTP 403)", ...). Plain text
     /// for a tooltip; omitted from the JSON when there is nothing to say.

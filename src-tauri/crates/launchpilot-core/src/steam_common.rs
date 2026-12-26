@@ -175,9 +175,166 @@ pub fn game_dir(steamapps: &Path, installdir: &str) -> Option<PathBuf> {
     plain.then(|| steamapps.join("common").join(rel))
 }
 
+/// `Type` flags in Steam's app index: the kinds of installed non-games seen on
+/// the reference machine. Other values (soundtracks, ...) were not seen
+/// installed there and are left alone.
+const TYPE_APPLICATION: u32 = 2;
+const TYPE_TOOL: u32 = 4;
+
+/// Steam itself lists this app as a tool or an application. False also when the
+/// type is not known: no shard (a client that still has the single
+/// `appinfo.vdf`), a damaged one or another format.
+pub fn is_not_a_game(steam_path: &Path, appid: &str) -> bool {
+    app_type(steam_path, appid).is_some_and(|t| t & (TYPE_APPLICATION | TYPE_TOOL) != 0)
+}
+
+/// The largest of the 256 shards on the reference machine has 0.2 MB.
+const MAX_SHARD: u64 = 4 * 1024 * 1024;
+
+fn app_type(steam_path: &Path, appid: &str) -> Option<u32> {
+    use std::io::Read;
+    let appid: u32 = appid.parse().ok()?;
+    let name = format!("appinfo_{:02x}.vdf", shard_of(appid));
+    let file = std::fs::File::open(steam_path.join("appcache").join("appinfo").join(name)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_SHARD + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= MAX_SHARD).then(|| type_in_shard(&bytes, appid))?
+}
+
+/// Low byte of the MurmurHash3 finalizer of the appid.
+fn shard_of(appid: u32) -> u32 {
+    let mut h = appid;
+    h = (h ^ (h >> 16)).wrapping_mul(0x85eb_ca6b);
+    h = (h ^ (h >> 13)).wrapping_mul(0xc2b2_ae35);
+    (h ^ (h >> 16)) & 0xff
+}
+
+/// `Type` of one app in the index of an `appcache\appinfo\appinfo_<xx>.vdf`.
+///
+/// Not documented by Valve; layout from https://github.com/SteamDatabase/SteamAppInfo
+/// ("Shard Files (Version 42+)"), both CRCs and every entry checked against the
+/// 256 files of the reference machine. Little-endian: a header of 11 u32 (magic,
+/// universe, shard, shard count, app count, index size, string count, string
+/// table size, data size, CRC of index + string table, CRC of the header so
+/// far), then per app: appid, data offset, data size, summary size, and
+/// `summary size` bytes that hold the type after 37 others.
+fn type_in_shard(bytes: &[u8], appid: u32) -> Option<u32> {
+    const MAGIC: u32 = 0x0756_442a;
+    const HEADER: usize = 44;
+    let u32_at = |b: &[u8], at: usize| Some(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?));
+    let field = |n: usize| u32_at(bytes, n * 4);
+    if field(0)? != MAGIC || field(10)? != crc32(bytes.get(..40)?) {
+        return None;
+    }
+    let (index_size, strings_size) = (field(5)? as usize, field(7)? as usize);
+    let checked = bytes.get(HEADER..)?.get(..index_size.checked_add(strings_size)?)?;
+    if field(9)? != crc32(checked) {
+        return None;
+    }
+    let mut rest = &checked[..index_size];
+    while !rest.is_empty() {
+        let entry = rest.get(..(u32_at(rest, 12)? as usize).checked_add(16)?)?;
+        if u32_at(entry, 0)? == appid {
+            // 0: Steam does not know it either.
+            return u32_at(entry, 53).filter(|t| *t != 0);
+        }
+        rest = &rest[entry.len()..];
+    }
+    None
+}
+
+/// CRC-32 as in zlib.
+fn crc32(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(!0, |crc, b| {
+        (0..8).fold(crc ^ u32::from(*b), |c, _| (c >> 1) ^ (0xedb8_8320 & (c & 1).wrapping_neg()))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shard with made-up apps: (appid, type, extra bytes at the entry's end).
+    fn shard(apps: &[(u32, u32, usize)]) -> Vec<u8> {
+        let mut checked = Vec::new();
+        for (appid, kind, extra) in apps {
+            for n in [*appid, 0, 0, (41 + extra) as u32] {
+                checked.extend(n.to_le_bytes());
+            }
+            checked.extend([0xaa; 37]);
+            checked.extend(kind.to_le_bytes());
+            checked.extend(vec![0xbb; *extra]);
+        }
+        let index_size = checked.len() as u32;
+        checked.extend(b"name\0");
+        let mut file = Vec::new();
+        for n in [0x0756_442a, 1, 0, 256, apps.len() as u32, index_size, 1, 5, 0, crc32(&checked)] {
+            file.extend(u32::to_le_bytes(n));
+        }
+        file.extend(crc32(&file).to_le_bytes());
+        file.extend(checked);
+        file
+    }
+
+    #[test]
+    fn app_type_is_read_from_the_shard_index() {
+        assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+        let file = shard(&[(10, 1, 23), (20, 4, 31), (30, 0, 0), (40, 2, 0)]);
+        let found = [10, 20, 30, 40, 50].map(|id| type_in_shard(&file, id));
+        assert_eq!(found, [Some(1), Some(4), None, Some(2), None]);
+    }
+
+    #[test]
+    fn a_damaged_shard_gives_no_type_and_never_panics() {
+        let good = shard(&[(10, 1, 23), (20, 4, 31)]);
+        for cut in 0..good.len() {
+            assert_eq!(type_in_shard(&good[..cut], 20), None, "cut at {cut}");
+            let mut bad = good.clone();
+            bad[cut] ^= 0x5a;
+            assert_eq!(type_in_shard(&bad, 20), None, "byte {cut} changed");
+        }
+        // Right checksums, but sizes that lead out of the index.
+        for size in [0u32, 3, 1 << 20, u32::MAX] {
+            let mut bad = good.clone();
+            bad[44 + 12..44 + 16].copy_from_slice(&size.to_le_bytes());
+            let crc = crc32(&bad[44..]);
+            bad[36..40].copy_from_slice(&crc.to_le_bytes());
+            let crc = crc32(&bad[..40]);
+            bad[40..44].copy_from_slice(&crc.to_le_bytes());
+            type_in_shard(&bad, 20);
+            assert_eq!(type_in_shard(&bad, 10), None, "{size}");
+        }
+    }
+
+    #[test]
+    fn a_client_without_shards_calls_nothing_a_tool() {
+        let steam = temp("shards");
+        assert!(!is_not_a_game(&steam, "20"));
+        let dir = steam.join("appcache").join("appinfo");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(steam.join("appcache").join("appinfo.vdf"), "old").unwrap();
+        assert!(!is_not_a_game(&steam, "20"));
+        let put = |id: u32, kind| std::fs::write(dir.join(format!("appinfo_{:02x}.vdf", shard_of(id))), shard(&[(id, kind, 0)])).unwrap();
+        for (kind, expected) in [(1, false), (2, true), (4, true), (8, false), (0, false)] {
+            put(20, kind);
+            assert_eq!(is_not_a_game(&steam, "20"), expected, "{kind}");
+        }
+        assert!(!is_not_a_game(&steam, "not a number"));
+        std::fs::remove_dir_all(&steam).unwrap();
+    }
+
+    /// Prints counts, no names.
+    #[test]
+    #[ignore = "reads the Steam installed on this PC"]
+    fn types_of_the_installed_steam_apps() {
+        let steam = steam_path().unwrap();
+        let mut counts = std::collections::BTreeMap::new();
+        for m in manifests().iter() {
+            *counts.entry(app_type(&steam, &m.file_appid)).or_insert(0) += 1;
+        }
+        eprintln!("TYPES {counts:?}");
+        assert!(counts.keys().all(Option::is_some));
+    }
 
     #[test]
     fn unlistable_library_leaves_a_stateless_marker() {

@@ -135,6 +135,15 @@ on screen in memory only, and never downloads, copies or changes them. A game
 whose picture is not in that folder, and every game of another launcher, is
 shown without one, with the icon of its own program where one is found. This adds **no network request** and stores nothing.
 
+## Newly read files
+
+Since the version after 0.10.0 LaunchPilot also reads these. It adds **no network
+request**, changes none of them and stores none of it.
+
+| File | What is used |
+|---|---|
+| `<Steam>\appcache\appinfo\appinfo_<xx>.vdf` | Whether Steam calls an installed app a game, a tool or an application |
+
 ## Changes to this policy
 
 Any change to what LaunchPilot sends or stores is listed in

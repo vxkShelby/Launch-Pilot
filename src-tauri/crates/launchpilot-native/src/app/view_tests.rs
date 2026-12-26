@@ -100,6 +100,28 @@ fn ignoring_on_the_overview_goes_on_with_the_next_update_and_ends_with_the_last_
 }
 
 #[test]
+fn a_tool_is_never_the_featured_game_but_its_update_is_still_shown() {
+    let base = two_launchers(Arc::default());
+    let fetch = base.fetch.clone();
+    let mut h = on_overview(Backend {
+        fetch: Arc::new(move |id| {
+            let mut r = fetch(id)?;
+            // b was played after a, and is the update that would be featured.
+            r.games.iter_mut().for_each(|g| g.not_a_game = g.name == "steam b");
+            Some(r)
+        }),
+        ..base
+    });
+    h.get_by_label("Ignore this update of steam a");
+    press(&mut h, "Ignore this update of steam a");
+    // Only the tool waits: the last played game is featured, the update is counted.
+    h.get_by_label("Launch epic e");
+    h.get_by_label("1 update available");
+    h.get_by_label("steam b, Update available, Steam");
+    assert!(h.query_by_label("Launch steam b").is_none());
+}
+
+#[test]
 fn everything_up_to_date_is_said_only_when_every_game_was_read_and_is() {
     let games: Games = Arc::new(Mutex::new(vec![("A", UpdateStatus::UpToDate)]));
     let mut h = on_overview(changing(games.clone()));

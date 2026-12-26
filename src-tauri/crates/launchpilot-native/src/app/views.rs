@@ -542,11 +542,10 @@ impl App {
     // ----------------------------------------------------------- overview
     /// The game the Overview is about: the first one that waits for an update,
     /// else the one that is updating, else the one played last. One with a picture
-    /// goes first.
-    // shortcut: tools sold as games (benchmarks, wallpaper apps) are not left out,
-    // because no local file read so far says what they are.
+    /// goes first. Never what Steam calls a tool or an application.
     fn hero_of(&mut self, items: &[Item]) -> Option<usize> {
         let mut first = |fits: &dyn Fn(&Item) -> bool| {
+            let fits = |i: &Item| !i.g.not_a_game && fits(i);
             let has = |app: &mut App, i: &Item| fits(i) && !app.covers.has_none(i.g.launcher, &i.g.id, Use::Hero);
             let with_picture = items.iter().position(|i| has(self, i));
             with_picture.or_else(|| items.iter().position(fits))
@@ -554,7 +553,7 @@ impl App {
         first(&|i| i.waits())
             .or_else(|| first(&|i| i.mark() == theme::Mark::Status(UpdateStatus::Updating)))
             .or_else(|| {
-                let played = |i: &Item| !i.ignored && i.g.last_played.is_some();
+                let played = |i: &Item| !i.ignored && !i.g.not_a_game && i.g.last_played.is_some();
                 let newest = items.iter().filter(|i| played(i)).max_by_key(|i| i.g.last_played)?;
                 items.iter().position(|i| std::ptr::eq(i.g, newest.g))
             })
@@ -766,7 +765,9 @@ impl App {
         } else {
             let on = format!("{} on {}", plural(visible, "game"), plural(read, "launcher"));
             let gaps = self.gaps();
-            if c.unknown == 0 && failed.is_empty() && gaps.is_empty() {
+            // Only a tool or an application waits: it is not on the picture.
+            let waiting = c.available + c.updating > 0;
+            if !waiting && c.unknown == 0 && failed.is_empty() && gaps.is_empty() {
                 bits.push(format!("{on}, nothing to download"));
                 "Everything is up to date"
             } else {
@@ -775,7 +776,12 @@ impl App {
                 if c.unknown > 0 {
                     bits.push(format!("{} with unknown status", c.unknown));
                 }
-                "No updates pending"
+                match (c.available, waiting) {
+                    (_, false) => "No updates pending",
+                    (0, _) => "An update is installing",
+                    (1, _) => "1 update available",
+                    _ => "Updates available",
+                }
             }
         };
         if !failed.is_empty() {

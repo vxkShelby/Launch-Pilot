@@ -5,6 +5,18 @@ LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md
 is updated in the same release. Releases before v0.7.0 have no entries here
 (see the git history).
 
+## Unreleased
+
+UNVERIFIED: nothing in this section was seen in the running app. The readers were
+run on the real files of one PC, and the window parts have automated tests.
+
+### Added
+- Steam tools and applications (benchmarks, wallpaper programs, ...) are no longer
+  the Overview's featured game. They keep their row and their updates are counted
+  as before. **Privacy:** for this LaunchPilot now reads the app type from Steam's
+  local app index (`appcache\appinfo\`). An older Steam client without that folder
+  works as before.
+
 ## 0.10.0 - 2026-12-25
 
 LaunchPilot is rewritten as a native Rust app. UNVERIFIED: nothing in this

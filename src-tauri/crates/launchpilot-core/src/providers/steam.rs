@@ -29,8 +29,8 @@ const STATE_UPDATE_RUNNING: u64 = 1024;
 
 /// Steam appids that have an appmanifest but are not games, so they get no
 /// row, no Launch button and no place in the pending count. Only ids seen on
-/// the reference machine are listed (all 61 of its manifests were checked;
-/// manifests carry no app-type field to filter on generically):
+/// the reference machine are listed. Other tools and applications keep their
+/// row: `Game::not_a_game`, from Steam's app index, marks them.
 ///   228980 "Steamworks Common Redistributables" (installdir "Steamworks
 ///   Shared") — Steam's shared runtime installers (DirectX, VC++ ...).
 /// Proton / Steam Linux Runtime / SDK appids were not present locally and
@@ -270,6 +270,7 @@ impl LauncherProvider for SteamProvider {
             .filter_map(|m| Some((m, game_from_state(m.state.as_ref()?)?)))
             .map(|(m, mut g)| {
                 g.play_time_minutes = playtimes.get(&g.id).copied();
+                g.not_a_game = steam_common::is_not_a_game(&steam_path, &g.id);
                 // Same library as the manifest; file_appid comes from a file name, so it holds no path separator.
                 g.workshop_pending =
                     super::read_text_capped(m.steamapps.join("workshop").join(format!("appworkshop_{}.acf", m.file_appid)))
