@@ -39,7 +39,7 @@ files of one PC.
   works as before.
 - During the first check the Overview shows how many launchers have answered.
 - In a tall window the Overview shows more lines of covers. In a low window or with large
-  text its picture is smaller and its buttons stay in view.
+  text its picture is smaller, and Update and Launch stay in view.
 - In a wide window the columns of the list stay together. Sorted by "Recently updated" or
   "Most played", its last column shows that value.
 - The icon of the launcher stands beside the status under a cover, not on the picture, and
