@@ -7,6 +7,7 @@
 //! therefore not used.
 
 use eframe::egui::{self, Color32, Id, Stroke, Visuals};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -87,24 +88,29 @@ pub fn of(ctx: &egui::Context) -> Option<Palette> {
     ctx.data(|d| d.get_temp::<Option<Palette>>(Id::NULL)).flatten()
 }
 
-/// Reads the palette now and keeps it current; `changed` is called on a worker thread.
+/// "Show animations in Windows".
+pub type Animations = Arc<AtomicBool>;
+
+/// Reads the palette and the animations setting now and keeps them current; `changed` is called on a worker thread.
 // shortcut: asks once a second, because eframe does not pass WM_SETTINGCHANGE on;
 // use the message if it ever does.
-pub fn watch(changed: impl Fn() + Send + 'static) -> Current {
+pub fn watch(changed: impl Fn() + Send + 'static) -> (Current, Animations) {
     let current: Current = Arc::new(Mutex::new(read()));
-    let shared = current.clone();
-    // Without this thread the palette just stays as it was at the start.
+    let animations = Arc::new(AtomicBool::new(animations_on()));
+    let shared = (current.clone(), animations.clone());
+    // Without this thread both just stay as they were at the start.
     let _ = std::thread::Builder::new().name("contrast".into()).spawn(move || loop {
         std::thread::sleep(Duration::from_secs(1));
-        let now = read();
-        let Ok(mut known) = shared.lock() else { return };
-        if *known != now {
-            *known = now;
+        let (palette, on) = (read(), animations_on());
+        let Ok(mut known) = shared.0.lock() else { return };
+        let moved = shared.1.swap(on, Ordering::Relaxed) != on;
+        if moved || *known != palette {
+            *known = palette;
             drop(known);
             changed();
         }
     });
-    current
+    (current, animations)
 }
 
 /// The system palette, if a contrast theme is on.
@@ -134,8 +140,8 @@ fn read() -> Option<Palette> {
     })
 }
 
-/// "Show animations in Windows"; read once at the start.
-pub fn animations_on() -> bool {
+/// Asks Windows; on if it does not answer.
+fn animations_on() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
     let mut on: i32 = 1;
     // SAFETY: this action writes one BOOL to the address given.

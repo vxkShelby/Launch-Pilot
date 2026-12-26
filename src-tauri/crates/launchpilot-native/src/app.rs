@@ -298,10 +298,10 @@ pub struct App {
     pub metrics: Metrics,
     /// The Windows contrast theme in use, if any; main.rs keeps it current.
     pub contrast: contrast::Current,
-    /// "Show animations in Windows" is on.
-    pub animations: bool,
+    /// The same for "Show animations in Windows".
+    pub animations: contrast::Animations,
     /// What `apply_look` last set.
-    look: Option<Option<Palette>>,
+    look: Option<(Option<Palette>, bool)>,
     /// `--exit-after-ms`: quit then, like Quit in the tray menu.
     pub exit_at: Option<Instant>,
     /// Called from worker threads when there is something for `tick`.
@@ -405,7 +405,7 @@ impl App {
                 ..Default::default()
             },
             contrast: Default::default(),
-            animations: true,
+            animations: Arc::new(true.into()),
             look: None,
             exit_at: None,
             wake,
@@ -1092,10 +1092,11 @@ impl App {
             Theme::Light => egui::ThemePreference::Light,
         });
         let contrast = self.contrast.lock().map_or(None, |c| *c);
-        if self.look != Some(contrast) {
-            self.look = Some(contrast);
+        let animations = self.animations.load(std::sync::atomic::Ordering::Relaxed);
+        if self.look != Some((contrast, animations)) {
+            self.look = Some((contrast, animations));
             contrast::set(ctx, contrast);
-            theme::apply(ctx, contrast, self.animations);
+            theme::apply(ctx, contrast, animations);
             ctx.request_repaint(); // what is behind this frame's `Ui` has the old colour
         }
         let z = self.prefs.text_pct as f32 / 100.0;

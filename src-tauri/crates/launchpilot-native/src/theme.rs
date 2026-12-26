@@ -339,10 +339,13 @@ pub fn apply(ctx: &egui::Context, system: Option<contrast::Palette>, animations:
             s.spacing.item_spacing = vec2(GAP, 5.0);
             s.spacing.button_padding = vec2(12.0, 5.0);
             s.spacing.interact_size.y = 24.0;
-            if !animations {
-                s.animation_time = 0.0;
-                s.scroll_animation = egui::style::ScrollAnimation::none();
-            }
+            // Both ways: the setting can change while the app runs.
+            let moving = egui::Style::default();
+            (s.animation_time, s.scroll_animation) = if animations {
+                (moving.animation_time, moving.scroll_animation)
+            } else {
+                (0.0, egui::style::ScrollAnimation::none())
+            };
             if let Some(p) = system {
                 s.visuals = p.visuals();
                 // The scroll bar must not fade into the background.

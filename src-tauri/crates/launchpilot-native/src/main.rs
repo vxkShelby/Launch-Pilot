@@ -231,8 +231,7 @@ fn main() {
     let (waker, repaint) = (wake.clone(), wake.clone());
     let mut app = app::App::new(backend, prefs, parts, Arc::new(move || waker.wake()));
     app.metrics.start = Some(t0);
-    app.contrast = contrast::watch(move || repaint.wake());
-    app.animations = contrast::animations_on();
+    (app.contrast, app.animations) = contrast::watch(move || repaint.wake());
     if real && !app.prefs.intro_seen {
         app.open_intro();
     }

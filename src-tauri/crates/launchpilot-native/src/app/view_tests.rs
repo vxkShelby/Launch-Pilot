@@ -442,12 +442,19 @@ fn high_contrast_asks_for_no_pictures() {
 }
 
 #[test]
-fn without_animations_in_windows_nothing_moves() {
+fn animations_follow_the_windows_setting_while_running() {
     let mut h = harness_with(two_launchers(Arc::default()));
-    h.state_mut().animations = false;
-    h.state_mut().look = None;
-    h.run();
-    assert_eq!(h.ctx.global_style().animation_time, 0.0);
+    let moving = |h: &Ui| {
+        let s = h.ctx.global_style();
+        (s.animation_time, s.scroll_animation)
+    };
+    let before = moving(&h);
+    assert!(before.0 > 0.0);
+    for (on, expected) in [(false, (0.0, egui::style::ScrollAnimation::none())), (true, before)] {
+        h.state().animations.store(on, std::sync::atomic::Ordering::Relaxed);
+        h.run();
+        assert_eq!(moving(&h), expected);
+    }
 }
 
 /// Every line of text in the last frame.
