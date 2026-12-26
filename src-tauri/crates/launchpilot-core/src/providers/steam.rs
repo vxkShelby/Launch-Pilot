@@ -97,6 +97,19 @@ fn update_is_running(log: &str, appid: &str) -> Option<bool> {
     Some(states.split(',').any(|s| s.trim() == "Update Running"))
 }
 
+/// The answer of the newest log that mentions the app; `logs` is newest first.
+/// Steam starts a new log at about 4 MB, also in the middle of a download, and
+/// then the last state line is in the previous file. An unreadable log ends the
+/// search: an older one could be out of date.
+fn running_in_logs<'a>(logs: impl IntoIterator<Item = Option<&'a str>>, appid: &str) -> Option<bool> {
+    for log in logs {
+        if let Some(running) = update_is_running(log?, appid) {
+            return Some(running);
+        }
+    }
+    None
+}
+
 /// Reads a manifest field as a number. Steam writes every value as a quoted
 /// string; a missing or non-numeric key is `None`.
 fn num(state: &std::collections::HashMap<String, vdf::Value>, key: &str) -> Option<u64> {
@@ -333,14 +346,16 @@ impl LauncherProvider for SteamProvider {
             .map(|c| playtimes_from_localconfig(&c))
             .unwrap_or_default();
         // Read only when an update has started, and then once.
-        let log = std::cell::OnceCell::new();
+        let logs = ["content_log.txt", "content_log.previous.txt"].map(|name| {
+            let path = steam_path.join("logs").join(name);
+            std::cell::LazyCell::new(move || super::read_text_capped(path).ok())
+        });
         let running = |appid: &str| {
             let processes = super::running_process_names();
             if !processes.is_empty() && !processes.contains("steam.exe") {
                 return Some(false); // the log's last line may be from before a crash
             }
-            let log = log.get_or_init(|| super::read_text_capped(steam_path.join("logs").join("content_log.txt")).ok());
-            update_is_running(log.as_deref()?, appid)
+            running_in_logs(logs.iter().map(|log| log.as_deref()), appid)
         };
         let rows = steam_common::manifests()
             .iter()
@@ -725,6 +740,23 @@ mod tests {
         }
         assert_eq!(update_is_running(&log, "1"), None);
         assert_eq!(update_is_running("AppID 10 state changed\n] AppID \n", "10"), None);
+    }
+
+    #[test]
+    fn after_a_log_rotation_the_previous_log_answers() {
+        let line = |id: &str, states: &str| format!("[2026-01-02 03:04:05] AppID {id} state changed : {states}\n");
+        let (runs, stopped) = (
+            line("10", "Update Running,Update Started,"),
+            line("10", "Update Started, (Suspended)"),
+        );
+        let other = line("20", "Fully Installed,");
+        let ask = |logs: [Option<&str>; 2]| running_in_logs(logs, "10");
+        assert_eq!(ask([Some(&other), Some(&runs)]), Some(true));
+        assert_eq!(ask([Some(&other), Some(&stopped)]), Some(false));
+        assert_eq!(ask([Some(&stopped), Some(&runs)]), Some(false), "the newer log wins");
+        assert_eq!(ask([Some(&other), Some(&other)]), None);
+        assert_eq!(ask([Some(&other), None]), None);
+        assert_eq!(ask([None, Some(&runs)]), None, "the old log may be out of date");
     }
 
     #[test]
