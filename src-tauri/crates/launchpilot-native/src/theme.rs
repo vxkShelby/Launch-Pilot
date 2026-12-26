@@ -699,16 +699,13 @@ fn art(ui: &egui::Ui, rect: Rect, radius: CornerRadius, a: &Art, format: Format)
     let bottom = rect.bottom() - 9.0;
     if format == Format::Wide {
         if plain {
-            return; // the name is right below
+            return;
         }
         square(pos2(rect.left() + 8.0, bottom - 26.0));
-        let x = rect.left() + 43.0;
-        let launcher = text(ui, a.launcher, font(10.5), small, rect.width() / 2.0);
-        let room = rect.right() - 8.0 - x - launcher.size().x - 8.0;
-        let name = text(ui, a.name, bold(15.0), title, room);
-        let end = x + name.size().x + 8.0;
-        clip.galley(pos2(x, bottom - 22.0), name, title);
-        clip.galley(pos2(end, bottom - 18.0), launcher, small);
+        // The name of the game stands under a card and above a window's picture.
+        let launcher = text(ui, a.launcher, font(12.0), small, rect.width() - 51.0);
+        let y = bottom - 13.0 - launcher.size().y / 2.0;
+        clip.galley(pos2(rect.left() + 43.0, y), launcher, small);
         return;
     }
     let width = rect.width() - 16.0;
