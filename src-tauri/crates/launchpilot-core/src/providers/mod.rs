@@ -35,12 +35,12 @@ pub enum UpdateStatus {
 /// | `installed_build`    | Steam (buildid), Epic, GOG, EA, Battle.net, Wargaming, Prism, AotR |
 /// | `size_bytes`         | Steam (SizeOnDisk), Epic (InstallSize), EA (EstimatedSize, approx.) |
 /// | `last_updated`       | Steam only (LastUpdated, unix seconds)                    |
-/// | `last_played`        | Steam (LastPlayed), PrismLauncher instances (lastLaunchTime) |
+/// | `last_played`        | Steam (LastPlayed), Epic (GameUserSettings.ini), Battle.net (aggregate.json), PrismLauncher instances (lastLaunchTime) |
 /// | `install_date`       | GOG only (INSTALLDATE, local time string)                 |
 /// | `update_bytes_total`, `update_bytes_done`, `update_scheduled` | Steam only, and only while `status` is `update_available` / `updating` |
 /// | `latest_build`       | Steam (TargetBuildID), GOG, Battle.net (VersionsName), only with a pending update |
 ///
-/// Deliberately NOT populated (no verified source): Epic last-played;
+/// Deliberately NOT populated (no verified source):
 /// Battle.net / Ubisoft / Wargaming sizes (their Uninstall `EstimatedSize` is
 /// empty on the reference machine); GOG size (the registry value there is an
 /// installer stub, not the game size).
@@ -54,15 +54,15 @@ pub struct Game {
     pub size_bytes: Option<u64>,
     /// Unix seconds the launcher last patched this game. Steam only.
     pub last_updated: Option<u64>,
-    /// Unix seconds the game was last started (per install). Steam, Prism.
+    /// Unix seconds the game was last played, as its launcher wrote it.
     pub last_played: Option<u64>,
     /// GOG's `INSTALLDATE`, `YYYY-MM-DD HH:MM:SS` in the machine's local time.
     /// The string carries no timezone, so it is not converted to an epoch.
     pub install_date: Option<String>,
-    /// Steam pending update: bytes Steam says it must download
-    /// (`BytesToDownload`). Only set while the status is pending/updating.
+    /// Steam pending update: bytes to download (`BytesToDownload`); while it
+    /// waits, without those already downloaded. Only set while the status is pending/updating.
     pub update_bytes_total: Option<u64>,
-    /// Steam pending update: bytes already downloaded (`BytesDownloaded`).
+    /// Steam running update: bytes already downloaded (`BytesDownloaded`).
     pub update_bytes_done: Option<u64>,
     /// Steam pending update: unix seconds Steam plans to start the update
     /// (`ScheduledAutoUpdate`); `null` when nothing is scheduled (0).
@@ -83,6 +83,13 @@ pub struct Game {
     /// observed (every item matched on the reference machine), so this is
     /// inferred from the key names; it never changes `status`.
     pub workshop_pending: Option<u32>,
+    /// Steam only: Steam's own index calls this a tool or an application, so it
+    /// is never the featured game. False = a game, or not known.
+    pub not_a_game: bool,
+    /// Steam only: title and unix seconds of the newest update post Steam has
+    /// cached for this game. It can be old, and it is not said to be about the
+    /// pending update: show it only with its date.
+    pub cached_news: Option<(String, u64)>,
     /// Why `status` is what it is, when the provider can say (mostly why it
     /// is Unknown: "GitHub rate limit reached (HTTP 403)", ...). Plain text
     /// for a tooltip; omitted from the JSON when there is nothing to say.

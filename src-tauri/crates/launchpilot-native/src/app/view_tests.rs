@@ -71,7 +71,9 @@ fn every_start_opens_on_the_overview_with_the_next_update_and_what_was_played() 
     h.get_by_label("Launch steam b");
     // The other one is a card, and only games that are up to date follow.
     h.get_by_label("steam a, Update available, Steam");
-    h.get_by_label("2 KB to download, known for 1 of 2");
+    // Only the card's own download: b, on the picture, is not counted here.
+    h.get_by_label("1 more");
+    h.get_by_label("2 KB to download");
     h.get_by_role_and_label(egui::accesskit::Role::Heading, "Up to date, played lately");
     h.get_by_label("epic e, Up to date, Epic Games");
     assert!(h.query_by_label("steam d, Unknown, Steam").is_none());
@@ -97,6 +99,109 @@ fn ignoring_on_the_overview_goes_on_with_the_next_update_and_ends_with_the_last_
     h.get_by_role_and_label(egui::accesskit::Role::Heading, "Jump back in");
     h.get_by_label("2 games ignored by you.");
     assert!(h.query_by_label_contains("Update steam").is_none());
+}
+
+#[test]
+fn a_tool_is_never_the_featured_game_but_its_update_is_still_shown() {
+    let base = two_launchers(Arc::default());
+    let fetch = base.fetch.clone();
+    let mut h = on_overview(Backend {
+        fetch: Arc::new(move |id| {
+            let mut r = fetch(id)?;
+            // b was played after a, and is the update that would be featured.
+            r.games.iter_mut().for_each(|g| g.not_a_game = g.name == "steam b");
+            Some(r)
+        }),
+        ..base
+    });
+    h.get_by_label("Ignore this update of steam a");
+    press(&mut h, "Ignore this update of steam a");
+    // Only the tool waits: the last played game is featured, the update is counted.
+    h.get_by_label("Launch epic e");
+    h.get_by_label("1 update available");
+    h.get_by_label("steam b, Update available, Steam");
+    assert!(h.query_by_label("Launch steam b").is_none());
+    // Nothing on the picture waits, so this is not "also" or "more".
+    h.get_by_role_and_label(egui::accesskit::Role::Heading, "Waiting");
+    h.get_by_label("1 update");
+    assert!(h.query_by_label("Also waiting").is_none() && h.query_by_label("1 more").is_none());
+}
+
+#[test]
+fn updating_tools_are_named_like_every_other_running_update() {
+    let base = two_launchers(Arc::default());
+    let fetch = base.fetch.clone();
+    let h = on_overview(Backend {
+        fetch: Arc::new(move |id| {
+            let mut r = fetch(id)?;
+            for g in r.games.iter_mut().filter(|g| g.status == UpdateStatus::UpdateAvailable) {
+                (g.status, g.not_a_game) = (UpdateStatus::Updating, true);
+            }
+            Some(r)
+        }),
+        ..base
+    });
+    h.get_by_label("Updating now");
+    h.get_by_label("2 updates · 2 updating now");
+}
+
+#[test]
+fn whats_new_opens_the_news_page_and_shows_a_cached_post_only_with_its_date() {
+    let opened: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (log, base) = (opened.clone(), two_launchers(Arc::default()));
+    let fetch = base.fetch.clone();
+    let mut h = on_overview(Backend {
+        fetch: Arc::new(move |id| {
+            let mut r = fetch(id)?;
+            r.games[0].cached_news = Some(("Patch 7".into(), 1_795_929_385));
+            Some(r)
+        }),
+        open_news: Arc::new(move |id| {
+            log.lock().unwrap().push(id.into());
+            Ok(())
+        }),
+        ..base
+    });
+    press(&mut h, "steam a, Update available, Steam");
+    let date = view::format_date(1_795_929_385).unwrap();
+    h.get_by_label(&format!("Newest update post in Steam's cache, from {date}: Patch 7"));
+    press(&mut h, "What's new in steam a, opens the browser");
+    for _ in 0..200 {
+        if !opened.lock().unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(*opened.lock().unwrap(), ["a"]);
+    h.run();
+    press(&mut h, "Close");
+    // Only Steam games have the link.
+    click(&mut h, "Show all 5 games");
+    press(&mut h, "epic e, Up to date, Epic Games");
+    h.get_by_label("Close");
+    assert!(h.query_by_label_contains("What's new").is_none());
+}
+
+#[test]
+fn an_uninstalled_launcher_leaves_the_stored_check() {
+    let base = two_launchers(Arc::default());
+    let (fetch, installed) = (base.fetch.clone(), Arc::new(Mutex::new(true)));
+    let there = installed.clone();
+    let mut h = on_overview(Backend {
+        fetch: Arc::new(move |id| fetch(id).filter(|_| id != "epic" || *there.lock().unwrap())),
+        ..base
+    });
+    let stored = |h: &Ui| {
+        let seen = h.state().prefs.last_seen.clone().unwrap();
+        (seen.ok.contains(&"epic".to_string()), seen.games.contains_key("epic:e"))
+    };
+    assert_eq!(stored(&h), (true, true));
+    *installed.lock().unwrap() = false;
+    refresh_and_wait(&mut h);
+    assert_eq!(stored(&h), (false, false));
+    *installed.lock().unwrap() = true;
+    refresh_and_wait(&mut h);
+    assert!(h.state().prefs.history.is_empty(), "back again: nothing to compare with");
 }
 
 #[test]

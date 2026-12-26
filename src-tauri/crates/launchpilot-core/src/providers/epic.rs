@@ -117,7 +117,12 @@ impl LauncherProvider for EpicProvider {
 
     fn list_games(&self) -> Result<Vec<Game>, String> {
         let dir = self.manifests_dir().ok_or("Epic Games not installed")?;
-        read_manifests(&dir, eglv2_dir().as_deref())
+        let mut games = read_manifests(&dir, eglv2_dir().as_deref())?;
+        let played = read_last_played();
+        for g in &mut games {
+            g.last_played = played.get(&g.id).copied();
+        }
+        Ok(games)
     }
 
     fn notice(&self, _games: &[Game]) -> Option<String> {
@@ -253,6 +258,61 @@ fn game_from_item(content: &str) -> Option<Game> {
     })
 }
 
+/// `last_played` of this PC; empty when the file is missing or unreadable.
+/// shortcut: a file Unreal writes as UTF-16 (it does so for non-ASCII text) is
+/// not read; decode it if someone's Epic games show no date.
+fn read_last_played() -> std::collections::HashMap<String, u64> {
+    std::env::var("LOCALAPPDATA")
+        .ok()
+        .map(|dir| Path::new(&dir).join("EpicGamesLauncher\\Saved\\Config\\WindowsEditor\\GameUserSettings.ini"))
+        .and_then(|path| super::read_text_capped(path).ok())
+        .map(|ini| last_played(&ini))
+        .unwrap_or_default()
+}
+
+/// AppName -> unix seconds of the last play, from the legacy launcher's
+/// `GameUserSettings.ini`: lines `LastPlayedGame=<namespace>:<item>:<AppName>,
+/// <time>` in the `[<account id>_Launcher]` sections, the newest one per game
+/// (seen on the reference machine for all installed games). The file also holds
+/// account ids and sign-in data: nothing but these lines is used.
+fn last_played(ini: &str) -> std::collections::HashMap<String, u64> {
+    let mut played = std::collections::HashMap::new();
+    let mut in_launcher = false;
+    for line in ini.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_launcher = line.ends_with("_Launcher]");
+        } else if let Some(value) = line.strip_prefix("LastPlayedGame=").filter(|_| in_launcher) {
+            let entry = value
+                .rsplit_once(',')
+                .and_then(|(ids, time)| Some((ids.splitn(3, ':').nth(2)?, unix_seconds(time)?)));
+            if let Some((app, time)) = entry.filter(|(app, _)| !app.is_empty()) {
+                let newest = played.entry(app.to_string()).or_insert(time);
+                *newest = time.max(*newest);
+            }
+        }
+    }
+    played
+}
+
+/// `YYYY-MM-DDTHH:MM:SS.mmmZ` (UTC) as unix seconds; None for any other shape.
+fn unix_seconds(time: &str) -> Option<u64> {
+    const SHAPE: &[u8] = b"0000-00-00T00:00:00.000Z";
+    let fits = |(c, s): (u8, &u8)| if *s == b'0' { c.is_ascii_digit() } else { c == *s };
+    if time.len() != SHAPE.len() || !time.bytes().zip(SHAPE).all(fits) {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| time[r].parse::<u64>().ok();
+    let (year, month, day) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    let (hour, minute, second) = (n(11..13)?, n(14..16)?, n(17..19)?);
+    if year < 1970 || !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    // Years that start in March, so the leap day is the last one.
+    let (y, m) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day - 1 - 719_468;
+    Some(((days * 24 + hour) * 60 + minute) * 60 + second)
+}
+
 /// First token of a registry shell command: the quoted path, or the text up
 /// to the first space when unquoted.
 pub(super) fn exe_from_command(command: &str) -> Option<PathBuf> {
@@ -378,6 +438,46 @@ mod tests {
         for none in [addon.as_str(), &no_version, "{\"a\":"] {
             assert!(game_from_item(none).is_none(), "{none}");
         }
+    }
+
+    #[test]
+    fn last_played_is_the_newest_line_of_each_game() {
+        // Shape of the real file, everything in it made up.
+        let ini = ";METADATA=(x)\r\n[aaaa_Launcher]\r\nLastPlayedGame=ns:item:GameA,2024-02-29T12:00:00.500Z\r\nLastPlayedGame=ns:item:GameB,2001-09-09T01:46:40.000Z\r\nLastPlayedGame=ns:item,2024-01-01T00:00:00.000Z\r\nLastPlayedGame=ns:item:,2024-01-01T00:00:00.000Z\r\nLastPlayedGame=ns:item:GameC,yesterday\r\nLastPlayedGame=\r\n[bbbb_Launcher]\r\nLastPlayedGame=ns:item:GameA,2023-01-01T00:00:00.000Z\r\nLastPlayedGame=ns:item:GameB,2009-02-13T23:31:30.000Z\r\n[bbbb_General]\r\nLastPlayedGame=ns:item:GameD,2024-01-01T00:00:00.000Z\r\n";
+        let expected = [("GameA".to_string(), 1_709_208_000), ("GameB".to_string(), 1_234_567_890)];
+        assert_eq!(last_played(ini), expected.into());
+        assert!(last_played("").is_empty());
+    }
+
+    #[test]
+    fn only_the_known_time_shape_is_converted() {
+        assert_eq!(unix_seconds("1970-01-01T00:00:00.000Z"), Some(0));
+        assert_eq!(unix_seconds("2000-03-01T00:00:00.999Z"), Some(951_868_800));
+        for bad in [
+            "",
+            "2024-01-01",
+            "2024-01-01T00:00:00Z",
+            "2024-13-01T00:00:00.000Z",
+            "2024-00-01T00:00:00.000Z",
+            "2024-01-32T00:00:00.000Z",
+            "2024-01-01T24:00:00.000Z",
+            "1969-12-31T23:59:59.000Z",
+            "2024-01-01T00:00:00.000+",
+            "+024-01-01T00:00:00.000Z",
+            "\u{e9}24-01-01T00:00:00.0000",
+        ] {
+            assert_eq!(unix_seconds(bad), None, "{bad}");
+        }
+    }
+
+    /// Prints how many games got a date, no names.
+    #[test]
+    #[ignore = "reads the Epic Games Launcher installed on this PC"]
+    fn installed_games_have_a_last_played_date() {
+        let games = EpicProvider.list_games().unwrap();
+        let dated = games.iter().filter(|g| g.last_played.is_some()).count();
+        eprintln!("PLAYED epic {dated} of {}", games.len());
+        assert!(dated > 0);
     }
 
     #[test]

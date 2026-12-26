@@ -63,6 +63,11 @@ start the launcher's own exe (Launch on GOG, EA and native Ubisoft games
 starts the game's exe). What that launcher then does online is
 governed by that launcher's own privacy policy, not this one.
 
+**What's new** in a Steam game's window opens
+`https://store.steampowered.com/news/app/<appid>` in your default browser, only when
+you click it. Valve then sees that visit like any other in your browser, including
+which game's page it is.
+
 **No web view.** The app is a native program drawn with Direct3D 12. It does not
 use the Microsoft Edge WebView2 Runtime, and its installer is set not to download
 it (UNVERIFIED on a PC without WebView2). Fonts and the app's own icons are built in.
@@ -134,6 +139,19 @@ that Steam has already cached on this PC. It reads them from
 on screen in memory only, and never downloads, copies or changes them. A game
 whose picture is not in that folder, and every game of another launcher, is
 shown without one, with the icon of its own program where one is found. This adds **no network request** and stores nothing.
+
+## Newly read files
+
+Since 0.10.1 LaunchPilot also reads these. It adds **no network
+request**, changes none of them and stores none of it.
+
+| File | What is used |
+|---|---|
+| `<Steam>\appcache\appinfo\appinfo_<xx>.vdf` | Whether Steam calls an installed app a game, a tool or an application |
+| `<Steam>\userdata\<account>\config\librarycache\<appid>.json` | Title and date of the newest update post Steam cached for an installed game. Other activity in that file is not used |
+| `<Steam>\logs\content_log.txt` and `content_log.previous.txt`, only while Steam has an unfinished update | The last state Steam logged for that game (running, paused, ...) |
+| `%LOCALAPPDATA%\EpicGamesLauncher\Saved\Config\WindowsEditor\GameUserSettings.ini` | Only its `LastPlayedGame` lines (game id and time). The file also holds your Epic account id and sign-in data; LaunchPilot reads past them and does not use, keep, show or send them |
+| `%ProgramData%\Battle.net\Agent\aggregate.json` | Product code and last-played time of each installed Battle.net game |
 
 ## Changes to this policy
 

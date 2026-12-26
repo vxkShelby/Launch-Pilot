@@ -103,10 +103,17 @@ fn bounded_size(dir: &Path, deadline: Instant) -> Option<u64> {
     Some(total)
 }
 
+/// Every manifest of this library names its install folder. One that could not be
+/// read, or was cut off before `installdir`, may belong to any folder.
+fn all_folders_known(manifests: &[steam_common::Manifest], steamapps: &Path) -> bool {
+    let mut here = manifests.iter().filter(|m| m.steamapps == steamapps);
+    here.all(|m| m.get("installdir").and_then(installdir_name).is_some())
+}
+
 /// Every Steam library on a local drive. Appids and install folders are
 /// taken from ALL manifests (also non-game ones such as 228980), across all
 /// libraries, so a folder is reported only when no manifest anywhere names
-/// it. A library with a manifest that could not be parsed gets no
+/// it. A library with a manifest that does not name its folder gets no
 /// `orphan_folder` entries (its install folder is unknown).
 pub fn find() -> Vec<Leftover> {
     let manifests = steam_common::manifests();
@@ -126,8 +133,7 @@ pub fn find() -> Vec<Leftover> {
         .filter(|l| l.to_str().is_some_and(crate::providers::is_local_drive_path))
     {
         let steamapps = library.join("steamapps");
-        let unparsed = manifests.iter().any(|m| m.steamapps == steamapps && m.state.is_none());
-        for (kind, path) in orphans_in(&steamapps, &installdirs, &appids, !unparsed) {
+        for (kind, path) in orphans_in(&steamapps, &installdirs, &appids, all_folders_known(&manifests, &steamapps)) {
             out.push(Leftover {
                 kind,
                 launcher: "steam",
@@ -184,6 +190,27 @@ mod tests {
             ]
         );
         assert_eq!(without_common, 2);
+    }
+
+    #[test]
+    fn a_manifest_without_its_folder_name_makes_the_library_uncertain() {
+        let manifest = |library: &str, text: &str| steam_common::Manifest {
+            steamapps: library.into(),
+            file_appid: "10".into(),
+            state: crate::vdf::parse(text).and_then(|mut r| match r.remove("AppState")? {
+                crate::vdf::Value::Block(b) => Some(b),
+                _ => None,
+            }),
+        };
+        let good = "\"AppState\" { \"appid\" \"10\" \"installdir\" \"Game\" }";
+        let known = |text: &str| all_folders_known(&[manifest("a", good), manifest("a", text)], Path::new("a"));
+        assert!(known(good));
+        let cut = &good[..good.find("\"installdir").unwrap()];
+        for bad in [cut, "\"AppState\" { \"installdir\" \"\" }", ""] {
+            assert!(!known(bad), "{bad}");
+        }
+        // Another library is not affected.
+        assert!(all_folders_known(&[manifest("a", good), manifest("b", cut)], Path::new("a")));
     }
 
     #[test]

@@ -53,6 +53,8 @@ const UNINSTALL_KEYS: [&str; 2] = [
 ];
 
 // Known Blizzard product uid -> display name, per Playnite's BattleNetLibrary.
+// Only for an entry without a `DisplayName`; `prometheus` is named as Battle.net
+// itself names it on the reference machine (registry and aggregate.json).
 const KNOWN_PRODUCTS: &[(&str, &str)] = &[
     ("wow", "World of Warcraft"),
     ("wow_classic", "World of Warcraft Classic"),
@@ -61,7 +63,7 @@ const KNOWN_PRODUCTS: &[(&str, &str)] = &[
     ("fenris", "Diablo IV"),
     ("s1", "StarCraft"),
     ("s2", "StarCraft II"),
-    ("prometheus", "Overwatch 2"),
+    ("prometheus", "Overwatch"),
     ("hero", "Heroes of the Storm"),
     ("hsb", "Hearthstone"),
     ("wlby", "Crash Bandicoot 4"),
@@ -257,6 +259,44 @@ pub(super) fn age_text(age: std::time::Duration) -> String {
     } else {
         format!("{} h", minutes / 60)
     }
+}
+
+/// Product code -> unix seconds of the last play, from the Battle.net Agent's
+/// `aggregate.json` (`installed[].product_id`, `last_played_timestamp` in
+/// milliseconds; read on the reference machine for both games). Not documented;
+/// 0 and entries of another shape are skipped. Whether the time is the start or
+/// the end of the session is not known.
+///
+/// Its `launch_uri` (`battlenet://game/<product>`) is not used: whether the
+/// client starts the game or only shows its page was never seen, so there is no
+/// Launch button.
+fn last_played(json: &str) -> std::collections::HashMap<String, u64> {
+    let root: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    let entry = |e: &serde_json::Value| {
+        let seconds = e.get("last_played_timestamp")?.as_u64()? / 1000;
+        (seconds > 0).then_some((e.get("product_id")?.as_str()?.to_string(), seconds))
+    };
+    let installed = root.get("installed").and_then(|i| i.as_array());
+    installed.into_iter().flatten().filter_map(entry).collect()
+}
+
+/// `last_played` of this PC; empty when the file is missing or unreadable.
+fn read_last_played() -> std::collections::HashMap<String, u64> {
+    std::env::var("ProgramData")
+        .ok()
+        .and_then(|dir| super::read_text_capped(std::path::Path::new(&dir).join("Battle.net\\Agent\\aggregate.json")).ok())
+        .map(|json| last_played(&json))
+        .unwrap_or_default()
+}
+
+/// The product code of an installed game: `Product` of its `.build.info`, else
+/// the uninstall uid (Overwatch: uid `prometheus`, product `pro`).
+fn product_code(install_dir: Option<&str>, uid: &str) -> String {
+    install_dir
+        .filter(|d| super::is_local_drive_path(d))
+        .and_then(|d| super::read_text_capped(std::path::Path::new(d).join(".build.info")).ok())
+        .and_then(|text| local_build(&text, uid).ok()?.product)
+        .unwrap_or_else(|| uid.to_string())
 }
 
 /// (status, installed version, status reason, version an update leads to) for
@@ -456,8 +496,10 @@ impl LauncherProvider for BattleNetProvider {
                 })
                 .collect()
         });
-        for ((mut game, _), (status, version, reason, latest)) in found.into_iter().zip(results) {
+        let played = read_last_played();
+        for ((mut game, dir), (status, version, reason, latest)) in found.into_iter().zip(results) {
             game.installed_build = version.or(game.installed_build);
+            game.last_played = played.get(&product_code(dir.as_deref(), &game.id)).copied();
             // A live "updating" from the client log outranks the table; the
             // log does not name the version, so none is given then.
             if game.status != UpdateStatus::Updating {
@@ -506,14 +548,13 @@ fn uid_of(uninstall_string: &str) -> Option<&str> {
     (!uid.is_empty() && uid != "battle.net").then_some(uid)
 }
 
-/// Known product table, then the uninstall key's own `DisplayName` (present
-/// on the reference machine's StarCraft II entry), then the raw uid.
+/// The uninstall key's own `DisplayName` (present for both games of the
+/// reference machine), then the known product table, then the raw uid.
 fn product_name(uid: &str, display_name: Option<String>) -> String {
-    KNOWN_PRODUCTS
-        .iter()
-        .find(|(id, _)| *id == uid)
-        .map(|(_, n)| n.to_string())
-        .or_else(|| display_name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()))
+    display_name
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .or_else(|| KNOWN_PRODUCTS.iter().find(|(id, _)| *id == uid).map(|(_, n)| n.to_string()))
         .unwrap_or_else(|| uid.to_string())
 }
 
@@ -670,7 +711,59 @@ mod tests {
     }
 
     #[test]
-    fn unknown_uid_uses_display_name_before_raw_uid() {
+    fn last_played_comes_from_the_agents_file() {
+        // Shape of the real file, made-up products and times.
+        let json = r#"{"installed":[
+            {"icon_index":0,"last_played_timestamp":1700000000999,"launch_uri":"battlenet://game/aa","name":"A","product_id":"aa"},
+            {"last_played_timestamp":0,"product_id":"never"},
+            {"last_played_timestamp":"1700000000000","product_id":"text"},
+            {"last_played_timestamp":-5,"product_id":"negative"},
+            {"last_played_timestamp":1700000000000},
+            7]}"#;
+        assert_eq!(last_played(json), [("aa".to_string(), 1_700_000_000)].into());
+        for bad in ["", "{", "[]", "null", r#"{"installed":{}}"#, &json[..json.len() / 2]] {
+            assert!(last_played(bad).is_empty(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn product_code_prefers_the_build_info_over_the_uid() {
+        let dir = std::env::temp_dir().join(format!("launchpilot_test_bnet_product_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.to_string_lossy().into_owned();
+        assert_eq!(product_code(Some(&path), "prometheus"), "prometheus");
+        std::fs::write(dir.join(".build.info"), BUILD_INFO_S2.replace("98745||", "98745||pro")).unwrap();
+        let product = product_code(Some(&path), "prometheus");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(product, "pro");
+        assert_eq!(product_code(None, "s2"), "s2");
+    }
+
+    /// Prints how many games got a date, no names.
+    #[test]
+    #[ignore = "reads the Battle.net installed on this PC"]
+    fn installed_games_have_a_last_played_date() {
+        let played = read_last_played();
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+        let (mut games, mut dated) = (0, 0);
+        for root in UNINSTALL_KEYS.iter().filter_map(|k| hklm.open_subkey(k).ok()) {
+            for entry in root.enum_keys().flatten().filter_map(|k| root.open_subkey(k).ok()) {
+                let uninstall: String = entry.get_value("UninstallString").unwrap_or_default();
+                let Some(uid) = uid_of(&uninstall) else { continue };
+                let dir: Option<String> = entry.get_value("InstallLocation").ok();
+                games += 1;
+                dated += usize::from(played.contains_key(&product_code(dir.as_deref(), uid)));
+            }
+        }
+        eprintln!("PLAYED battlenet {dated} of {games}, {} in the file", played.len());
+        assert_eq!(dated, games);
+    }
+
+    #[test]
+    fn the_launchers_own_name_comes_before_the_table_and_the_raw_uid() {
+        assert_eq!(product_name("s2", Some("Its Own Name".into())), "Its Own Name");
+        assert_eq!(product_name("s2", Some("  ".into())), "StarCraft II");
+        assert_eq!(product_name("s2", None), "StarCraft II");
         assert_eq!(product_name("zz_new", Some("New Game".into())), "New Game");
         assert_eq!(product_name("zz_new", Some("  ".into())), "zz_new");
         assert_eq!(product_name("zz_new", None), "zz_new");

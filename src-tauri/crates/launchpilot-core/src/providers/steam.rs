@@ -10,12 +10,13 @@
 // against a real install, not guessed):
 //   1=Uninstalled 2=UpdateRequired 4=FullyInstalled 8=Encrypted 16=Locked
 //   32=FilesMissing 64=AppRunning 128=FilesCorrupt
-// The "actively downloading right now" bit is 1024, not the 256 this file
-// previously assumed (an older, unverified guess) — corrected after a real
-// user's live StateFlags dump showed every merely-queued pending update at
-// StateFlags=6 (2|4) while the two games actually mid-download that moment
-// both read 1030 (2|4|1024), confirmed live against Steam's own progress
-// bars for those exact two titles (RoadCraft, War Thunder) on 2026-09-19.
+//   256=UpdateRunning 512=UpdatePaused 1024=UpdateStarted
+// (names: Lutris, docs/steam.rst, AppState; the same names and numbers are in
+// Steam's own logs\content_log.txt on the reference machine). 1024 stays set
+// while an update is paused or suspended. A live dump on 2026-09-19 showed
+// queued updates at 6 (2|4) and two games in the middle of an update at 1030
+// (2|4|1024): the manifest had no 256, so it does not say whether an update
+// is running. The log does (`update_is_running`).
 // A game also carries "buildid" (installed) vs "TargetBuildID" (what Steam
 // wants installed next); TargetBuildID is "0" when Steam hasn't queued one.
 use super::{Game, LauncherProvider, UpdateStatus};
@@ -25,12 +26,13 @@ use std::path::{Path, PathBuf};
 
 const STATE_UPDATE_REQUIRED: u64 = 2;
 const STATE_FULLY_INSTALLED: u64 = 4;
-const STATE_UPDATE_RUNNING: u64 = 1024;
+const STATE_UPDATE_PAUSED: u64 = 512;
+const STATE_UPDATE_STARTED: u64 = 1024;
 
 /// Steam appids that have an appmanifest but are not games, so they get no
 /// row, no Launch button and no place in the pending count. Only ids seen on
-/// the reference machine are listed (all 61 of its manifests were checked;
-/// manifests carry no app-type field to filter on generically):
+/// the reference machine are listed. Other tools and applications keep their
+/// row: `Game::not_a_game`, from Steam's app index, marks them.
 ///   228980 "Steamworks Common Redistributables" (installdir "Steamworks
 ///   Shared") — Steam's shared runtime installers (DirectX, VC++ ...).
 /// Proton / Steam Linux Runtime / SDK appids were not present locally and
@@ -42,19 +44,16 @@ const NON_GAME_APPIDS: &[&str] = &["228980"];
 /// exact decision has already shipped two real bugs (see file-top comment),
 /// both caught only via a live user bug report, so it gets its own tests.
 ///
-/// Bit 1024 means Steam is actively streaming bytes for this game right
-/// now — checked before UpdateRequired (2), which every observed
-/// mid-download game also carried (both bits set together: 1030 =
-/// 1024|4|2). Real bug fixed here, reported by a user: an earlier version
-/// of this check tested bit 256 instead, a guess that turned out wrong — a
-/// live StateFlags dump from that user's own machine (see file-top comment)
-/// never showed 256 anywhere, and showed 1024 set on exactly the two games
-/// actively downloading at that moment (confirmed against Steam's own
-/// progress bars for those two), with every other pending-but-queued game
-/// at a plain 6.
-fn derive_status(flags: u64, buildid: Option<&str>, target_buildid: Option<&str>) -> UpdateStatus {
-    if flags & STATE_UPDATE_RUNNING != 0 {
-        UpdateStatus::Updating
+/// A started or paused update is unfinished, so it is never up to date. It is
+/// `Updating` only when `running` says so: a paused, suspended or failed one
+/// keeps the "started" bit and has to look like one that waits.
+fn derive_status(flags: u64, buildid: Option<&str>, target_buildid: Option<&str>, running: Option<bool>) -> UpdateStatus {
+    if flags & (STATE_UPDATE_STARTED | STATE_UPDATE_PAUSED) != 0 {
+        if flags & STATE_UPDATE_PAUSED == 0 && running == Some(true) {
+            UpdateStatus::Updating
+        } else {
+            UpdateStatus::UpdateAvailable
+        }
     } else if flags & STATE_UPDATE_REQUIRED != 0 {
         UpdateStatus::UpdateAvailable
     } else if let (Some(b), Some(t)) = (buildid, target_buildid) {
@@ -70,6 +69,45 @@ fn derive_status(flags: u64, buildid: Option<&str>, target_buildid: Option<&str>
     } else {
         UpdateStatus::Unknown
     }
+}
+
+/// Why a started update is shown as waiting; None when it runs or never started.
+fn started_reason(flags: u64, running: Option<bool>) -> Option<&'static str> {
+    if flags & STATE_UPDATE_PAUSED != 0 {
+        return Some("Steam has paused this update");
+    }
+    match running {
+        _ if flags & STATE_UPDATE_STARTED == 0 => None,
+        Some(true) => None,
+        Some(false) => Some("Steam has started this update, but it is not running now"),
+        None => Some("Steam has started this update; its files do not say whether it is running now"),
+    }
+}
+
+/// Whether Steam is working on this app's update, from the last state line it
+/// logged for it: `[<time>] AppID <id> state changed : Update Required,Fully
+/// Installed,Update Queued,Update Running,Update Started,`. Suspended, waiting
+/// and failed updates have the same line without `Update Running`, paused ones
+/// `Update Paused` (all seen on the reference machine). None: no such line.
+fn update_is_running(log: &str, appid: &str) -> Option<bool> {
+    let states = log.lines().rev().find_map(|line| {
+        let (id, states) = line.split_once("] AppID ")?.1.split_once(" state changed : ")?;
+        (id == appid).then_some(states)
+    })?;
+    Some(states.split(',').any(|s| s.trim() == "Update Running"))
+}
+
+/// The answer of the newest log that mentions the app; `logs` is newest first.
+/// Steam starts a new log at about 4 MB, also in the middle of a download, and
+/// then the last state line is in the previous file. An unreadable log ends the
+/// search: an older one could be out of date.
+fn running_in_logs<'a>(logs: impl IntoIterator<Item = Option<&'a str>>, appid: &str) -> Option<bool> {
+    for log in logs {
+        if let Some(running) = update_is_running(log?, appid) {
+            return Some(running);
+        }
+    }
+    None
 }
 
 /// Reads a manifest field as a number. Steam writes every value as a quoted
@@ -93,14 +131,20 @@ fn num(state: &std::collections::HashMap<String, vdf::Value>, key: &str) -> Opti
 /// in the future. Values mid-download (StateFlags 1030) were not observed
 /// first-hand.
 ///
+/// A waiting update reports what is left to download (UNVERIFIED for one that
+/// has started: no such manifest was seen). Nothing left is no size: idle
+/// manifests keep equal numbers from the update before.
+///
+/// `running` is asked only for an update that has started.
+///
 /// `LastPlayed` / `ScheduledAutoUpdate` are 0 when unset, which is reported
 /// as `None` (not "never"/"now").
 #[cfg(test)]
 fn game_from_manifest(content: &str) -> Option<Game> {
-    game_from_state(vdf::parse(content)?.get("AppState")?.as_block()?)
+    game_from_state(vdf::parse(content)?.get("AppState")?.as_block()?, |_| Some(true))
 }
 
-fn game_from_state(state: &std::collections::HashMap<String, vdf::Value>) -> Option<Game> {
+fn game_from_state(state: &std::collections::HashMap<String, vdf::Value>, running: impl Fn(&str) -> Option<bool>) -> Option<Game> {
     let id = state.get("appid")?.as_str()?.to_string();
     if NON_GAME_APPIDS.contains(&id.as_str()) {
         return None;
@@ -110,10 +154,17 @@ fn game_from_state(state: &std::collections::HashMap<String, vdf::Value>) -> Opt
     let buildid = state.get("buildid").and_then(|v| v.as_str());
     let target_buildid = state.get("TargetBuildID").and_then(|v| v.as_str());
 
-    let status = derive_status(flags, buildid, target_buildid);
+    let running = (flags & STATE_UPDATE_STARTED != 0).then(|| running(&id)).flatten();
+    let status = derive_status(flags, buildid, target_buildid, running);
     let pending = matches!(status, UpdateStatus::UpdateAvailable | UpdateStatus::Updating);
     let nonzero = |v: Option<u64>| v.filter(|n| *n != 0);
-    let to_download = if pending { nonzero(num(state, "BytesToDownload")) } else { None };
+    let total = if pending { nonzero(num(state, "BytesToDownload")) } else { None };
+    let done = total.and(num(state, "BytesDownloaded"));
+    // A waiting update shows what is left; only a running one has progress.
+    let (to_download, done) = match status {
+        UpdateStatus::Updating => (total, done),
+        _ => (nonzero(total.map(|t| t.saturating_sub(done.unwrap_or(0)))), None),
+    };
 
     Some(Game {
         launcher: "steam",
@@ -125,11 +176,7 @@ fn game_from_state(state: &std::collections::HashMap<String, vdf::Value>) -> Opt
         last_updated: num(state, "LastUpdated"),
         last_played: nonzero(num(state, "LastPlayed")),
         update_bytes_total: to_download,
-        update_bytes_done: if to_download.is_some() {
-            num(state, "BytesDownloaded")
-        } else {
-            None
-        },
+        update_bytes_done: done,
         update_scheduled: if pending {
             nonzero(num(state, "ScheduledAutoUpdate"))
         } else {
@@ -138,6 +185,7 @@ fn game_from_state(state: &std::collections::HashMap<String, vdf::Value>) -> Opt
         latest_build: target_buildid
             .filter(|t| !t.is_empty() && *t != "0" && buildid.is_some_and(|b| b != *t))
             .map(String::from),
+        status_reason: started_reason(flags, running).map(String::from),
         ..Game::default()
     })
 }
@@ -246,6 +294,42 @@ fn workshop_pending(content: &str) -> Option<u32> {
     Some(details.values().filter(|v| differs(v) == Some(true)).count() as u32)
 }
 
+/// Title and unix time of the newest update post in Steam's own news cache,
+/// `userdata\<account>\config\librarycache\<appid>.json`: a list of `[key, {data}]`
+/// pairs, of which `activityfeed` holds the posts. Steam writes the file (seen,
+/// not documented), so the post can be old and need not be about the update that
+/// waits. The event types are the ones seen there as "Small Update / Patch
+/// Notes", "Regular Update" and "Major Update".
+fn cached_news(json: &str) -> Option<(String, u64)> {
+    const UPDATE_POSTS: std::ops::RangeInclusive<u64> = 12..=14;
+    const MAX_TITLE: usize = 160;
+    let root: serde_json::Value = serde_json::from_str(json).ok()?;
+    let feed = root.as_array()?.iter().find(|pair| pair[0] == "activityfeed")?;
+    let post = |entry: &serde_json::Value| {
+        let details = &entry["details"];
+        details["eType"].as_u64().filter(|t| UPDATE_POSTS.contains(t))?;
+        let time = details["rtPostTime"].as_u64().filter(|t| *t > 0)?;
+        let title: String = details["strTitle"]
+            .as_str()?
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_TITLE)
+            .collect();
+        (!title.trim().is_empty()).then(|| (title.trim().to_string(), time))
+    };
+    feed[1]["data"].as_array()?.iter().filter_map(post).max_by_key(|(_, time)| *time)
+}
+
+/// Opens the game's news page on Steam's website in the default browser.
+pub fn open_news(game_id: &str) -> Result<(), String> {
+    super::shell_execute(&news_url(game_id)?, None).map_err(|e| format!("could not open the browser: {e}"))
+}
+
+fn news_url(game_id: &str) -> Result<String, String> {
+    let id: u32 = game_id.parse().map_err(|_| "invalid game id")?;
+    Ok(format!("https://store.steampowered.com/news/app/{id}"))
+}
+
 impl LauncherProvider for SteamProvider {
     fn id(&self) -> &'static str {
         "steam"
@@ -261,15 +345,35 @@ impl LauncherProvider for SteamProvider {
 
     fn list_games(&self) -> Result<Vec<Game>, String> {
         let steam_path = self.steam_path().ok_or("Steam not installed")?;
-        let playtimes = play_time_user(&steam_path)
-            .and_then(|id| super::read_text_capped(steam_path.join(format!("userdata\\{id}\\config\\localconfig.vdf"))).ok())
+        let config = play_time_user(&steam_path).map(|id| steam_path.join(format!("userdata\\{id}\\config")));
+        let playtimes = config
+            .as_ref()
+            .and_then(|c| super::read_text_capped(c.join("localconfig.vdf")).ok())
             .map(|c| playtimes_from_localconfig(&c))
             .unwrap_or_default();
+        // Read only when an update has started, and then once.
+        let logs = ["content_log.txt", "content_log.previous.txt"].map(|name| {
+            let path = steam_path.join("logs").join(name);
+            std::cell::LazyCell::new(move || super::read_text_capped(path).ok())
+        });
+        let running = |appid: &str| {
+            let processes = super::running_process_names();
+            if !processes.is_empty() && !processes.contains("steam.exe") {
+                return Some(false); // the log's last line may be from before a crash
+            }
+            running_in_logs(logs.iter().map(|log| log.as_deref()), appid)
+        };
         let rows = steam_common::manifests()
             .iter()
-            .filter_map(|m| Some((m, game_from_state(m.state.as_ref()?)?)))
+            .filter_map(|m| Some((m, game_from_state(m.state.as_ref()?, running)?)))
             .map(|(m, mut g)| {
                 g.play_time_minutes = playtimes.get(&g.id).copied();
+                // file_appid comes from a file name, like below.
+                g.cached_news = config
+                    .as_ref()
+                    .and_then(|c| super::read_text_capped(c.join("librarycache").join(format!("{}.json", m.file_appid))).ok())
+                    .and_then(|json| cached_news(&json));
+                g.not_a_game = steam_common::is_not_a_game(&steam_path, &g.id);
                 // Same library as the manifest; file_appid comes from a file name, so it holds no path separator.
                 g.workshop_pending =
                     super::read_text_capped(m.steamapps.join("workshop").join(format!("appworkshop_{}.acf", m.file_appid)))
@@ -412,7 +516,7 @@ mod tests {
         let g = game_from_manifest(&manifest(6, 26598758, 26748068, 4869745696, 0, 1795929385, 1793305048)).unwrap();
         assert_eq!(g.status, UpdateStatus::UpdateAvailable);
         assert_eq!(g.update_bytes_total, Some(4869745696));
-        assert_eq!(g.update_bytes_done, Some(0));
+        assert_eq!(g.update_bytes_done, None);
         assert_eq!(g.update_scheduled, Some(1795929385));
         assert_eq!(g.last_played, Some(1793305048));
         assert_eq!(g.last_updated, Some(1794469273));
@@ -538,43 +642,165 @@ mod tests {
     }
 
     #[test]
+    fn cached_news_is_the_newest_update_post() {
+        // Shape of the real files, posts made up.
+        let post = |kind: u32, time: &str, title: &str| {
+            format!(r#"{{"usernews":"","details":{{"gid":"1","eType":{kind},"rtPostTime":{time},"strTitle":"{title}"}}}}"#)
+        };
+        let feed = |posts: &[String]| {
+            format!(
+                r#"[["badge",{{"version":1,"data":{{}}}}],["activityfeed",{{"version":4,"data":[{}]}}]]"#,
+                posts.join(",")
+            )
+        };
+        let json = feed(&[
+            post(12, "100", "Old patch"),
+            post(13, "300", " Patch\\n 2 "),
+            post(14, "200", "Big one"),
+            post(28, "900", "Only news"),
+            post(12, "0", "No date"),
+            post(12, r#""950""#, "Date as text"),
+            post(12, "960", ""),
+            r#"{"usernews":""}"#.into(),
+            "5".into(),
+        ]);
+        assert_eq!(cached_news(&json), Some(("Patch 2".into(), 300)));
+        let long = feed(&[post(12, "1", &"\u{e9}".repeat(5000))]);
+        assert_eq!(cached_news(&long).unwrap().0.chars().count(), 160);
+        for cut in 0..json.len() {
+            assert_eq!(cached_news(&json[..cut]), None);
+        }
+        let empty = feed(&[]);
+        for none in [empty.as_str(), "[]", "{}", "[1,[],[\"activityfeed\"]]", r#"{"nVersion":1}"#] {
+            assert_eq!(cached_news(none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn the_news_address_is_built_only_from_a_number() {
+        assert_eq!(news_url("10").unwrap(), "https://store.steampowered.com/news/app/10");
+        for bad in ["", "10/../x", "10?x", "a", "-1", "99999999999"] {
+            assert!(news_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// Prints counts, no names.
+    #[test]
+    #[ignore = "reads the Steam installed on this PC"]
+    fn cached_news_of_the_installed_steam_games() {
+        let games = SteamProvider.list_games().unwrap();
+        let news: Vec<u64> = games.iter().filter_map(|g| Some(g.cached_news.as_ref()?.1)).collect();
+        let tools = games.iter().filter(|g| g.not_a_game).count();
+        eprintln!(
+            "NEWS {} of {} games, times {:?}..{:?}, {tools} not games",
+            news.len(),
+            games.len(),
+            news.iter().min(),
+            news.iter().max()
+        );
+        assert!(!news.is_empty());
+    }
+
+    #[test]
     fn manifest_without_appstate_is_rejected() {
         assert!(game_from_manifest("\"Other\"\n{\n}\n").is_none());
     }
 
     #[test]
-    fn actively_downloading_flags_report_updating() {
-        // Real observed case from the bug history: 1024|4|2, both games
-        // actively mid-download the moment this was captured live.
-        assert_eq!(derive_status(1030, None, None), UpdateStatus::Updating);
+    fn a_started_update_is_updating_only_while_steam_works_on_it() {
+        // 1030 = 1024|4|2, seen in manifests in the middle of an update.
+        assert_eq!(derive_status(1030, None, None, Some(true)), UpdateStatus::Updating);
+        assert_eq!(started_reason(1030, Some(true)), None);
+        for running in [Some(false), None] {
+            assert_eq!(derive_status(1030, None, None, running), UpdateStatus::UpdateAvailable);
+            assert!(started_reason(1030, running).is_some());
+        }
+        // Paused: 0x606 in Steam's log; UNVERIFIED in a manifest. Never up to
+        // date, also without the "update required" bit or with equal builds.
+        for flags in [0x606, 0x604, 0x204, 0x404] {
+            assert_eq!(derive_status(flags, Some("5"), Some("5"), None), UpdateStatus::UpdateAvailable);
+        }
+        assert_eq!(derive_status(0x606, None, None, Some(true)), UpdateStatus::UpdateAvailable);
+        assert_eq!(started_reason(0x606, Some(true)), Some("Steam has paused this update"));
+        assert_eq!(started_reason(6, None), None);
+    }
+
+    #[test]
+    fn the_last_state_line_of_the_app_says_whether_its_update_runs() {
+        // Line shapes of the real log, made-up ids and times.
+        let line = |id: &str, states: &str| format!("[2026-01-02 03:04:05] AppID {id} state changed : {states}\r\n");
+        let running = line("10", "Update Required,Fully Installed,Update Queued,Update Running,Update Started,");
+        let other = line("101", "Fully Installed,") + "[2026-01-02 03:04:05] AppID 10 App update changed : None\r\n";
+        let log = running.clone() + &other;
+        assert_eq!(update_is_running(&log, "10"), Some(true));
+        for stopped in [
+            "Update Required,Fully Installed,Update Queued,Update Started, (Suspended)",
+            "Update Required,Fully Installed,Update Paused,Update Started,",
+            "Update Required,Fully Installed,Update Queued,Update Started, (No connection to content servers)",
+        ] {
+            assert_eq!(
+                update_is_running(&(log.clone() + &line("10", stopped)), "10"),
+                Some(false),
+                "{stopped}"
+            );
+        }
+        assert_eq!(update_is_running(&log, "1"), None);
+        assert_eq!(update_is_running("AppID 10 state changed\n] AppID \n", "10"), None);
+    }
+
+    #[test]
+    fn after_a_log_rotation_the_previous_log_answers() {
+        let line = |id: &str, states: &str| format!("[2026-01-02 03:04:05] AppID {id} state changed : {states}\n");
+        let (runs, stopped) = (
+            line("10", "Update Running,Update Started,"),
+            line("10", "Update Started, (Suspended)"),
+        );
+        let other = line("20", "Fully Installed,");
+        let ask = |logs: [Option<&str>; 2]| running_in_logs(logs, "10");
+        assert_eq!(ask([Some(&other), Some(&runs)]), Some(true));
+        assert_eq!(ask([Some(&other), Some(&stopped)]), Some(false));
+        assert_eq!(ask([Some(&stopped), Some(&runs)]), Some(false), "the newer log wins");
+        assert_eq!(ask([Some(&other), Some(&other)]), None);
+        assert_eq!(ask([Some(&other), None]), None);
+        assert_eq!(ask([None, Some(&runs)]), None, "the old log may be out of date");
+    }
+
+    #[test]
+    fn a_suspended_update_shows_what_is_left_and_says_why_it_waits() {
+        let text = manifest(1030, 100, 101, 5000, 1200, 0, 0);
+        let root = vdf::parse(&text).unwrap();
+        let g = game_from_state(root["AppState"].as_block().unwrap(), |_| Some(false)).unwrap();
+        assert_eq!((g.status, g.update_bytes_total), (UpdateStatus::UpdateAvailable, Some(3800)));
+        assert_eq!(g.update_bytes_done, None);
+        assert!(g.status_reason.unwrap().contains("not running now"));
     }
 
     #[test]
     fn queued_only_flags_report_update_available() {
         // 2|4: UpdateRequired set but not yet actively downloading.
-        assert_eq!(derive_status(6, None, None), UpdateStatus::UpdateAvailable);
+        assert_eq!(derive_status(6, None, None, None), UpdateStatus::UpdateAvailable);
     }
 
     #[test]
     fn buildid_mismatch_reports_update_available_independent_of_flags() {
         // UpdateRequired bit (2) not set at all here — only the buildid
         // path should catch this.
-        assert_eq!(derive_status(4, Some("5"), Some("7")), UpdateStatus::UpdateAvailable);
+        assert_eq!(derive_status(4, Some("5"), Some("7"), None), UpdateStatus::UpdateAvailable);
     }
 
     #[test]
     fn target_buildid_zero_means_no_pending_build_reports_up_to_date() {
         // TargetBuildID "0" is Steam's own way of saying "nothing queued".
-        assert_eq!(derive_status(4, Some("5"), Some("0")), UpdateStatus::UpToDate);
+        assert_eq!(derive_status(4, Some("5"), Some("0"), None), UpdateStatus::UpToDate);
     }
 
     #[test]
     fn no_flags_and_no_buildid_info_is_unknown() {
-        assert_eq!(derive_status(0, None, None), UpdateStatus::Unknown);
+        assert_eq!(derive_status(0, None, None, None), UpdateStatus::Unknown);
     }
 
     #[test]
     fn matching_buildids_with_fully_installed_flag_report_up_to_date() {
-        assert_eq!(derive_status(4, Some("5"), Some("5")), UpdateStatus::UpToDate);
+        assert_eq!(derive_status(4, Some("5"), Some("5"), None), UpdateStatus::UpToDate);
     }
 }

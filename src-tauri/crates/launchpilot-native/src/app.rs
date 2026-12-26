@@ -49,6 +49,7 @@ const HINT_FROM: f32 = 480.0;
 /// Toasts held back by quiet hours are looked at again this often.
 const HELD_TOASTS_EVERY: Duration = Duration::from_secs(60);
 pub type Fetch = Arc<dyn Fn(&str) -> Option<ProviderResult> + Send + Sync>;
+pub type OpenNews = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 pub type Action = Arc<dyn Fn(&str, &str, bool) -> Result<(), String> + Send + Sync>;
 
 pub type ReadIcon = Arc<dyn Fn(&str, Option<&str>) -> Option<IconPixels> + Send + Sync>;
@@ -61,6 +62,8 @@ pub struct Backend {
     pub fetch: Fetch,
     /// (launcher, game id, is_update) -> Ok / user-showable error.
     pub action: Action,
+    /// Opens the news page of a Steam game (its id) in the browser.
+    pub open_news: OpenNews,
     /// (launcher, game id or None for the launcher itself).
     pub icon: ReadIcon,
     /// (launcher, game id, which picture): the file from the launcher's cache.
@@ -87,6 +90,7 @@ impl Backend {
                     core::launch_game(l, g)
                 }
             }),
+            open_news: Arc::new(launchpilot_core::providers::steam::open_news),
             icon: Arc::new(|l, g| g.map_or_else(|| core::launcher_icon(l), |g| core::game_icon(l, g))),
             art: Arc::new(launchpilot_core::art::game_art),
             space: Arc::new(core::update_space),
@@ -103,6 +107,7 @@ impl Backend {
             ids: Arc::new(Vec::new),
             fetch: Arc::new(|_| None),
             action: Arc::new(|_, _, _| Ok(())),
+            open_news: Arc::new(|_| Ok(())),
             icon: Arc::new(|_, _| None),
             art: Arc::new(|_, _, _| None),
             space: Arc::new(|_| SpaceReport {
@@ -157,6 +162,8 @@ enum Ask {
     Launch,
     /// Open a launcher whose games are not listed.
     Open,
+    /// Show the game's news page in the browser.
+    News,
 }
 
 struct ActionDone {
@@ -1019,8 +1026,9 @@ impl App {
             self.snapshot_from_earlier_session = true;
         }
         let next = self.take_snapshot(now);
-        let hidden = |id: &str| self.prefs.hidden.contains(id);
-        let prev = self.last_snapshot.as_ref().map(|s| without_launchers(s, hidden));
+        // An uninstalled launcher is not a failed check: nothing of it is kept.
+        let gone = |id: &str| self.prefs.hidden.contains(id) || matches!(self.lanes.get(id), Some(Lane::Absent));
+        let prev = self.last_snapshot.as_ref().map(|s| without_launchers(s, gone));
         let stored = keep_failed_lanes(prev.as_ref(), next.clone());
         self.last_snapshot = Some(stored.clone());
         self.prefs.last_seen = Some(stored);
@@ -1065,6 +1073,7 @@ impl App {
             Ask::Update => "Update",
             Ask::Launch => "Launch",
             Ask::Open => "Open",
+            Ask::News => "What's new",
         };
         let done = move |key, r: Result<(), String>| ActionDone {
             key,
@@ -1077,8 +1086,12 @@ impl App {
             },
         };
         let (worker, worker_key) = (done.clone(), key.clone());
+        let open_news = self.backend.open_news.clone();
         let started = spawn(move || {
-            let r = act(&action, &launcher, &id, ask != Ask::Launch);
+            let r = match ask {
+                Ask::News => open_news(&id),
+                _ => act(&action, &launcher, &id, ask != Ask::Launch),
+            };
             let _ = tx.send(worker(worker_key, r));
             wake();
         });

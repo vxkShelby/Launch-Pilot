@@ -213,6 +213,13 @@ impl WargamingProvider {
     }
 }
 
+/// Only Game Center rewrites `game_info.xml`. `running` empty = the process list
+/// could not be read: no note.
+fn closed_notice(running: &std::collections::HashSet<String>, has_games: bool) -> Option<String> {
+    let closed = has_games && !running.is_empty() && !running.contains("wgc.exe");
+    closed.then(|| "Wargaming Game Center is not running: statuses come from what it last wrote to disk".to_string())
+}
+
 impl LauncherProvider for WargamingProvider {
     fn id(&self) -> &'static str {
         "wargaming"
@@ -233,6 +240,10 @@ impl LauncherProvider for WargamingProvider {
             .iter()
             .filter_map(|dir| Self::read_game_info(dir))
             .collect())
+    }
+
+    fn notice(&self, games: &[Game]) -> Option<String> {
+        closed_notice(&super::running_process_names(), !games.is_empty())
     }
 
     fn trigger_update(&self, _game_id: &str) -> Result<(), String> {
@@ -288,6 +299,15 @@ mod tests {
             <version name="client" installed="2.4.2.24136" available="2.4.2.24136"/>
             <version name="hdcontent" installed="2.4.2.24136" available="2.4.2.24136"/>
             <version name="locale" installed="2.4.2.2665505" available="2.4.2.2665505"/>"#;
+
+    #[test]
+    fn a_closed_game_center_is_mentioned_only_when_that_is_certain() {
+        let set = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
+        assert!(closed_notice(&set(&["explorer.exe"]), true).unwrap().contains("not running"));
+        assert_eq!(closed_notice(&set(&["wgc.exe"]), true), None);
+        assert_eq!(closed_notice(&set(&[]), true), None);
+        assert_eq!(closed_notice(&set(&["explorer.exe"]), false), None);
+    }
 
     #[test]
     fn wgc_path_dat_is_read_as_the_install_dir() {

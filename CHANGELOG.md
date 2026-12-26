@@ -5,31 +5,74 @@ LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md
 is updated in the same release. Releases before v0.7.0 have no entries here
 (see the git history).
 
-## 0.10.1 - unreleased
+## Unreleased (0.10.1)
 
-- Long launcher names in the sidebar take a second line instead of ending in "…".
-- Chinese, Japanese and Korean names are drawn with the fonts of Windows, read when
-  the first such name is shown, instead of boxes.
+UNVERIFIED: nothing in this section was seen in the running app. The window parts have
+automated tests and pictures drawn without a window; the readers were run on the real
+files of one PC.
+
+### Added
+- **What's new** in a Steam game's window opens the game's news page on
+  store.steampowered.com in your browser. Above it is the title and date of the newest
+  update post Steam has cached on this PC, when there is one; it may be older than the
+  update that waits. **Privacy:** the title comes from Steam's local
+  `userdata\<account>\config\librarycache\<appid>.json`; LaunchPilot itself makes no
+  new request.
+- Epic games show when they were last played, while the older Epic launcher is in
+  use. **Privacy:** read from its local `GameUserSettings.ini`; that file also holds
+  account ids and sign-in data, which LaunchPilot does not use, keep or show.
+- Battle.net games show when they were last played. **Privacy:** read from the
+  Battle.net Agent's local file `aggregate.json`.
+- Right-click a game for Update, Launch, Ignore and Restore, as far as the game has them.
+- The strip under the cover of a waiting Steam game is its Update button.
+- The page of a launcher whose check failed has buttons to check it again and to open it.
 - The taskbar button shows again how many requests of Update all are sent. UNVERIFIED on
   a real taskbar.
 - If the window cannot be opened with the graphics card, LaunchPilot tries once more with
   the software renderer of Windows. UNVERIFIED with a real broken driver.
-- Turning animations off or on in Windows takes effect while LaunchPilot runs.
+
+### Changed
+- Steam tools and applications (benchmarks, wallpaper programs, ...) are no longer
+  the Overview's featured game. They keep their row and their updates are counted
+  as before. **Privacy:** for this LaunchPilot now reads the app type from Steam's
+  local app index (`appcache\appinfo\`). An older Steam client without that folder
+  works as before.
+- During the first check the Overview shows how many launchers have answered.
+- In a tall window the Overview shows more lines of covers. In a low window or with large
+  text its picture is smaller and its buttons stay in view.
+- In a wide window the columns of the list stay together. Sorted by "Recently updated" or
+  "Most played", its last column shows that value.
 - The icon of the launcher stands beside the status under a cover, not on the picture, and
   is left out on the page of one launcher.
-- In a low window or with large text, the picture of the Overview is smaller and its buttons
-  stay in view.
-- The day of a scheduled update is no longer cut on its card.
 - With a Windows contrast theme, games are always shown as a list, not as empty covers.
-- In a wide window the columns of the list stay together.
-- The page of a launcher whose check failed has buttons to check it again and to open it.
-- Sorted by "Recently updated" or "Most played", the last column of the list shows that value.
-- A message from before no longer appears in a dialog that is opened later.
-- The strip under the cover of a waiting Steam game is its Update button.
-- Right-click a game for Update, Launch, Ignore and Restore, as far as the game has them.
 - Settings use the same controls as the rest of the window.
-- During the first check the Overview shows how many launchers have answered.
-- In a tall window the Overview shows more lines of covers.
+
+### Fixes
+- A Steam update that is paused or suspended is no longer shown as "Updating". It is
+  listed as waiting, with a note and the size that is left to download. **Privacy:** when
+  an update has started, LaunchPilot reads Steam's local `logs\content_log.txt` (and
+  `content_log.previous.txt`) to see whether Steam is working on it. UNVERIFIED with a
+  paused update in a real game manifest.
+- Ubisoft games installed through Steam say that their update status is on their
+  Steam row. They are still listed under both launchers.
+- "Install & restart" shows the window again also when LaunchPilot was started with
+  Windows. UNVERIFIED with a real installer.
+- The games of a launcher you uninstalled leave the stored last check, so they cause no
+  wrong "Recent changes" lines if it comes back.
+- Leftover folders: a Steam library with a manifest that does not name its game folder
+  no longer has any game folder listed as a leftover.
+- Battle.net games have the name Battle.net itself gives them ("Overwatch", not
+  "Overwatch 2").
+- Wargaming: a note says when Game Center is closed, because its statuses are then
+  only as new as its last check.
+- Overview: the download size under "Also waiting" counts the same games as the
+  number next to it.
+- Chinese, Japanese and Korean names are drawn with the fonts of Windows, read when
+  the first such name is shown, instead of boxes.
+- Long launcher names in the sidebar take a second line instead of ending in "…".
+- The day of a scheduled update is no longer cut on its card.
+- A message from before no longer appears in a dialog that is opened later.
+- Turning animations off or on in Windows takes effect while LaunchPilot runs.
 
 ## 0.10.0 - 2026-12-25
 
