@@ -1334,7 +1334,7 @@ pub fn nav_item(ui: &mut egui::Ui, id: Id, item: &NavItem) -> egui::Response {
     let number = |ui: &egui::Ui, color| text(ui, &number, number_font.clone(), color, f32::INFINITY);
     let number_width = number(ui, NONE).size().x;
     let badge_size = vec2((number_width + 11.0).max(18.0), if narrow { 14.0 } else { 16.0 });
-    let badge = !item.failed && item.waiting > 0;
+    let badge = item.failed || item.waiting > 0;
     // A long name takes a second line; it is never cut.
     let room = width - 37.0 - 8.0 - 6.0 - if badge { badge_size.x } else { number_width };
     let name = |ui: &egui::Ui, f, color| ui.painter().layout(item.name.into(), f, color, room);
@@ -1371,11 +1371,12 @@ pub fn nav_item(ui: &mut egui::Ui, id: Id, item: &NavItem) -> egui::Response {
     } else {
         (rect.right() - 8.0, y)
     };
-    if item.failed {
-        let g = number(ui, if fill == p.chosen.0 { color } else { p.error });
-        put(ui, g, edge - number_width - if narrow { 2.0 } else { 0.0 }, middle);
-    } else if badge {
-        let (fill, color, line) = p.chips[0];
+    if badge {
+        let (fill, color, line) = if item.failed {
+            (p.error, p.surface, NONE)
+        } else {
+            p.chips[0]
+        };
         let badge = Rect::from_min_size(pos2(edge - badge_size.x, middle - badge_size.y / 2.0), badge_size);
         ui.painter().rect(badge, 8.0, fill, Stroke::new(1.0, line), StrokeKind::Inside);
         put(ui, number(ui, color), badge.center().x - number_width / 2.0, middle);
