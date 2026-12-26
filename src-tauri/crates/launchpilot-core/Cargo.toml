@@ -11,7 +11,7 @@ publish = false
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-quick-xml = "0.42"
+quick-xml = "0.43"
 # TLS roots: rustls with the bundled webpki roots only, so a root that lives
 # only in the Windows store (TLS-inspecting AV / corporate proxy) is not
 # trusted and GOG/Blizzard/GitHub/Modrinth checks fall back to Unknown. Known, not
