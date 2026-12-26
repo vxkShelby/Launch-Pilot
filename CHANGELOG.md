@@ -8,6 +8,8 @@ is updated in the same release. Releases before v0.7.0 have no entries here
 ## 0.10.1 - unreleased
 
 - Long launcher names in the sidebar take a second line instead of ending in "…".
+- Chinese, Japanese and Korean names are drawn with the fonts of Windows, read when
+  the first such name is shown, instead of boxes.
 
 ## 0.10.0 - 2026-12-25
 

@@ -526,6 +526,26 @@ fn save_shots() {
         }),
         ..library()
     };
+    let names = ["原神", "崩坏：星穹铁道", "黑神話：悟空", "ゼルダの伝説", "ファイナルファンタジー XIV", "검은사막", "NieR:Automata 尼尔"];
+    let east_asian = Backend {
+        ids: Arc::new(|| vec!["steam".into()]),
+        fetch: Arc::new(move |_| {
+            let mut r = (library().fetch)("steam")?;
+            r.games.truncate(names.len());
+            r.games.resize(names.len(), r.games[0].clone());
+            for (g, name) in r.games.iter_mut().zip(names) {
+                (g.id, g.name) = (name.into(), name.into());
+            }
+            Some(r)
+        }),
+        ..library()
+    };
+    let mut s = Shot::new(east_asian, WINDOW, Theme::Dark, true);
+    save("east-asian-overview", &mut s);
+    show(&mut s, View::All, List);
+    save("east-asian-list", &mut s);
+    show(&mut s, View::All, Covers);
+    save("east-asian-covers", &mut s);
     save("loading-dark", &mut Shot::new(slow, WINDOW, Theme::Dark, false));
     let mut s = Shot::new(real_library(false), WINDOW, Theme::Dark, true);
     s.h.state_mut().changes_line = "Since the previous check (17:04): new update: Forza Horizon 6; finished: Wreckfest.".into();

@@ -12,11 +12,12 @@
 use crate::contrast;
 use eframe::egui::epaint::text::{FontTweak, VariationCoords};
 use eframe::egui::epaint::{Mesh, RectShape};
-use eframe::egui::text::{FontData, FontDefinitions, LayoutJob, TextWrapping};
+use eframe::egui::text::{FallbackRequest, FontData, FontDefinitions, FontInsert, FontProvider, LayoutJob, TextWrapping};
 use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, FontFamily, FontId, Id, Rect, Shape, Stroke, StrokeKind, TextStyle, Vec2};
 use launchpilot_core::logic::status_label;
 use launchpilot_core::providers::UpdateStatus;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Palette {
@@ -241,6 +242,46 @@ fn fonts() -> FontDefinitions {
     all
 }
 
+/// Chinese, Japanese and Korean fonts are too large to bundle: Windows' own are
+/// read, each when the first character it is for is shown (4 to 20 MB, kept in
+/// memory from then on). The first in the list that has the character is used.
+const WINDOWS_FONTS: [(&str, fn(char) -> bool); 5] = [
+    ("malgun.ttf", hangul),
+    ("YuGothM.ttc", kana),
+    ("msyh.ttc", east_asian),
+    ("msjh.ttc", east_asian),
+    ("msgothic.ttc", east_asian),
+];
+
+fn hangul(c: char) -> bool {
+    matches!(c, '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' | '\u{a960}'..='\u{a97f}' | '\u{ac00}'..='\u{d7ff}')
+}
+
+fn kana(c: char) -> bool {
+    matches!(c, '\u{3040}'..='\u{30ff}' | '\u{31f0}'..='\u{31ff}' | '\u{ff61}'..='\u{ff9f}')
+}
+
+// shortcut: a Chinese character looks as in the font read first, whatever its
+// language; choose by the whole name if someone minds.
+fn east_asian(c: char) -> bool {
+    matches!(c, '\u{2e80}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{fe30}'..='\u{fe4f}' | '\u{ff00}'..='\u{ffef}')
+}
+
+/// egui asks these in order for a character no font has yet, once for each weight.
+fn windows_fonts() -> Vec<Arc<dyn FontProvider>> {
+    let folder = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())).join("Fonts");
+    let provider = |(file, meant_for): (&'static str, fn(char) -> bool)| -> Arc<dyn FontProvider> {
+        let path = folder.join(file);
+        let read: OnceLock<Option<FontData>> = OnceLock::new();
+        Arc::new(move |r: &FallbackRequest| {
+            r.cluster.chars().next().filter(|c| meant_for(*c))?;
+            let data = read.get_or_init(|| std::fs::read(&path).ok().map(FontData::from_owned));
+            Some(FontInsert::new(file, data.clone()?, Vec::new()))
+        })
+    };
+    WINDOWS_FONTS.map(provider).into()
+}
+
 pub const SIDEBAR: f32 = 188.0;
 /// The sidebar in a narrow window: icons only.
 pub const SIDEBAR_NARROW: f32 = 52.0;
@@ -283,6 +324,7 @@ pub fn margin(ui: &egui::Ui) -> i8 {
 /// and when a Windows contrast theme or the animations setting changes.
 pub fn apply(ctx: &egui::Context, system: Option<contrast::Palette>, animations: bool) {
     ctx.set_fonts(fonts());
+    ctx.set_font_providers(windows_fonts());
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         ctx.style_mut_of(theme, |s| {
             for (style, f) in [
@@ -1509,5 +1551,23 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(FONT_LICENCE.contains("SIL OPEN FONT LICENSE") && FONT_LICENCE.contains("IBM Corp."));
+    }
+
+    #[test]
+    fn east_asian_names_are_drawn_with_the_fonts_of_windows() {
+        let ctx = egui::Context::default();
+        apply(&ctx, None, true);
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let found = || ui.ctx().fonts(|f| f.discovered_fonts().len());
+            let has = |f: &FontId, s: &str| ui.ctx().fonts_mut(|x| x.has_glyphs(f, s));
+            has(&font(13.0), "Update čšžľ Ведьмак ™");
+            assert_eq!(found(), 0, "nothing is read without need");
+            for f in [font(13.0), bold(13.0)] {
+                for name in ["검은사막", "ゼルダの伝説", "原神", "黑神話：悟空", "崩坏：星穹铁道"] {
+                    assert!(has(&f, name), "{name}");
+                }
+            }
+        });
+        out.textures_delta.clear();
     }
 }
