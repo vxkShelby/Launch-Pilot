@@ -675,7 +675,11 @@ fn a_low_window_still_shows_the_buttons_and_the_games_below_the_picture() {
     h.run_steps(8);
     let page = h.state().list_rect;
     assert!(page.height() < 300.0, "{page:?}");
-    for button in ["Update steam b: asks Steam to verify it", "Launch steam b"] {
+    for button in [
+        "Update steam b: asks Steam to verify it",
+        "Launch steam b",
+        "Ignore this update of steam b",
+    ] {
         let b = h.get_by_label(button).rect();
         assert!(page.contains_rect(b), "{b:?} in {page:?}");
     }
@@ -808,26 +812,43 @@ fn the_strip_under_a_waiting_cover_sends_the_update_and_opens_nothing() {
     assert!(h.state().dialog.is_some(), "the cover opens the game");
 }
 
+/// The Update button of "steam a": the strip of a cover, in a row of the list, on a card.
+const UPDATE_A: &str = "Update steam a: asks Steam to verify it";
+const UPDATE_PLACES: [(View, GameLayout); 3] = [
+    (View::All, GameLayout::Covers),
+    (View::All, GameLayout::List),
+    (View::Overview, GameLayout::Covers),
+];
+
+/// Writes down what is sent; the answer waits for the gate.
+fn gated(calls: &Arc<Mutex<Vec<String>>>, gate: &Arc<Mutex<()>>, (view, layout): (View, GameLayout)) -> Ui {
+    let (sent, wait) = (calls.clone(), gate.clone());
+    let mut h = harness_with(Backend {
+        action: Arc::new(move |l, g, u| {
+            sent.lock().unwrap().push(format!("{l}:{g}:{u}"));
+            drop(wait.lock());
+            Ok(())
+        }),
+        ..two_launchers(Arc::default())
+    });
+    h.state_mut().view = view;
+    h.state_mut().prefs.layout = layout;
+    h.set_size(egui::vec2(1100.0, 720.0));
+    h.run_steps(8);
+    h
+}
+
 #[test]
-fn a_double_click_on_the_strip_sends_one_update_and_opens_nothing() {
-    let update = "Update steam 1: asks Steam to verify it";
+fn a_double_click_on_an_update_button_sends_one_update_and_opens_nothing() {
     // The first answer comes before the second click, or only after it.
-    for slow in [false, true] {
+    for (n, slow) in [(0, false), (0, true), (1, false), (1, true), (2, false), (2, true)] {
         let calls: Arc<Mutex<Vec<String>>> = Arc::default();
         let gate = Arc::new(Mutex::new(()));
-        let (sent, wait) = (calls.clone(), gate.clone());
-        let mut h = harness_with(Backend {
-            action: Arc::new(move |l, g, u| {
-                sent.lock().unwrap().push(format!("{l}:{g}:{u}"));
-                drop(wait.lock());
-                Ok(())
-            }),
-            ..updates(Arc::default(), false)
-        });
+        let mut h = gated(&calls, &gate, UPDATE_PLACES[n].clone());
         // The clock of the harness goes on by 250 ms a frame.
         h.ctx.options_mut(|o| o.input_options.max_double_click_delay = 1000.0);
         let held = slow.then(|| gate.lock().unwrap());
-        let at = h.get_by_label(update).rect().center();
+        let at = h.get_by_label(UPDATE_A).rect().center();
         for second in [false, true] {
             for pressed in [true, false] {
                 h.event(egui::Event::PointerMoved(at));
@@ -843,32 +864,28 @@ fn a_double_click_on_the_strip_sends_one_update_and_opens_nothing() {
                 until(&mut h, "the answer", |a| a.busy_actions.is_empty());
             }
         }
-        assert!(h.state().dialog.is_none(), "slow: {slow}");
+        assert!(h.state().dialog.is_none(), "place {n}, slow: {slow}");
         drop(held);
         until(&mut h, "the answer", |a| a.busy_actions.is_empty());
-        assert_eq!(*calls.lock().unwrap(), ["steam:1:true"], "slow: {slow}");
+        assert_eq!(*calls.lock().unwrap(), ["steam:a:true"], "place {n}, slow: {slow}");
     }
 }
 
 #[test]
-fn the_strip_keeps_the_focus_while_its_request_runs() {
-    let gate = Arc::new(Mutex::new(()));
-    let wait = gate.clone();
-    let mut h = harness_with(Backend {
-        action: Arc::new(move |_, _, _| {
-            drop(wait.lock());
-            Ok(())
-        }),
-        ..updates(Arc::default(), false)
-    });
-    let held = gate.lock().unwrap();
-    let update = "Update steam 1: asks Steam to verify it";
-    press(&mut h, update);
-    h.run_steps(3);
-    assert!(!h.state().busy_actions.is_empty() && h.get_by_label(update).is_focused());
-    drop(held);
-    until(&mut h, "the answer", |a| a.busy_actions.is_empty());
-    assert!(h.get_by_label(update).is_focused());
+fn an_update_button_keeps_the_focus_while_its_request_runs() {
+    for (n, place) in UPDATE_PLACES.into_iter().enumerate() {
+        let gate = Arc::new(Mutex::new(()));
+        let mut h = gated(&Arc::default(), &gate, place);
+        let held = gate.lock().unwrap();
+        press(&mut h, UPDATE_A);
+        h.run_steps(3);
+        assert!(!h.state().busy_actions.is_empty(), "place {n}");
+        let b = h.get_by_label(UPDATE_A);
+        assert!(b.is_focused() && b.accesskit_node().is_disabled(), "place {n}");
+        drop(held);
+        until(&mut h, "the answer", |a| a.busy_actions.is_empty());
+        assert!(h.get_by_label(UPDATE_A).is_focused(), "place {n}");
+    }
 }
 
 #[test]

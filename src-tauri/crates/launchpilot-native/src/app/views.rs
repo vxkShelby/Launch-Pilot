@@ -694,7 +694,9 @@ impl App {
             near.extend(launch.map(|b| b.id));
             if item.waits() {
                 ui.style_mut().text_styles.insert(egui::TextStyle::Button, theme::bold(13.0));
-                let b = theme::link(ui, "Ignore this update").on_hover_text(IGNORE_TIP);
+                // Short, it stays beside the buttons; on a line of its own it would be cut off.
+                let words = if page < VERY_LOW { "Ignore" } else { "Ignore this update" };
+                let b = theme::link(ui, words).on_hover_text(IGNORE_TIP);
                 let name = format!("Ignore this update of {}", g.name);
                 b.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, &name));
                 if self.focus_ignore {
