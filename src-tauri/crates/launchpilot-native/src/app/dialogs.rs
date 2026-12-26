@@ -259,7 +259,12 @@ impl App {
                 .find(|s| s.kind() == Some(egui::UiKind::Modal))
                 .map(|s| s.unique_id);
             ui.set_width((screen.width() - 72.0).clamp(200.0, 560.0));
-            let heading = ui.add(egui::Label::new(RichText::new(&title).heading()).sense(egui::Sense::focusable_noninteractive()));
+            // Painted: egui underlines a label that has the focus, like a link.
+            let (color, font) = (ui.visuals().strong_text_color(), egui::TextStyle::Heading.resolve(ui.style()));
+            let words = ui.painter().layout(title.clone(), font, color, ui.available_width());
+            let (rect, heading) = ui.allocate_exact_size(words.size(), egui::Sense::focusable_noninteractive());
+            ui.painter().galley(rect.min, words, color);
+            heading.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, &title));
             mark_heading(&heading, &title);
             if matches!(dialog, Dialog::Intro | Dialog::History(_)) {
                 // The dialog opens at its top, not scrolled to the button; Enter closes it from there.
