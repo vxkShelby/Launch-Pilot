@@ -6,13 +6,12 @@
 // library folder as a numbered block with a "path" key.
 // Game enumeration: each library's steamapps/appmanifest_<appid>.acf holds
 // one flat "AppState" block per installed game.
-// Update detection: Steam's own "StateFlags" bitfield (values verified
-// against a real install, not guessed):
-//   1=Uninstalled 2=UpdateRequired 4=FullyInstalled 8=Encrypted 16=Locked
-//   32=FilesMissing 64=AppRunning 128=FilesCorrupt
-//   256=UpdateRunning 512=UpdatePaused 1024=UpdateStarted
-// (names: Lutris, docs/steam.rst, AppState; the same names and numbers are in
-// Steam's own logs\content_log.txt on the reference machine). 1024 stays set
+// Update detection: Steam's own "StateFlags" bitfield. The pairs of number and
+// names in Steam's logs\content_log.txt on the reference machine give:
+//   2=UpdateRequired 4=FullyInstalled 8=UpdateQueued 16=UpdateOptional
+//   32=FilesMissing 512=UpdatePaused 1024=UpdateStarted 8192=AppRunning
+// From Lutris only (docs/steam.rst, AppState; it names 8, 16 and AppRunning
+// differently): 1=Uninstalled 128=FilesCorrupt 256=UpdateRunning. 1024 stays set
 // while an update is paused or suspended. A live dump on 2026-09-19 showed
 // queued updates at 6 (2|4) and two games in the middle of an update at 1030
 // (2|4|1024): the manifest had no 256, so it does not say whether an update

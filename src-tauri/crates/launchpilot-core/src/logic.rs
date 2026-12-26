@@ -268,7 +268,7 @@ pub fn initial_choice(keys: &[String], prev: Option<(&[String], &BTreeSet<String
 // ---------------------------------------------------------------- overview
 /// The Overview's numbers: counted from the games of the last check, nothing
 /// derived beyond a sum. Bytes cover only the `*_known` games whose launcher
-/// reports them. Waiting: the full download. Running: what is left.
+/// reports them. Both are what is left to download.
 #[derive(Default, Debug, PartialEq, Clone, Copy)]
 pub struct OverviewCounts {
     pub available: usize,
