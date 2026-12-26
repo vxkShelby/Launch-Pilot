@@ -27,6 +27,7 @@ UNVERIFIED: the motion was checked frame by frame in tests, never seen in a runn
   in All games, in their counts and in the copied report. The two are matched by Steam's
   own app id, never by name. The page of Ubisoft Connect and its number in the sidebar
   still have every game, and when Steam is hidden the game is shown under Ubisoft Connect.
+  A search for "Ubisoft" in All games no longer finds the games shown in their Steam row.
 - A running Steam download shows its size, but no percentage, progress bar or amount left.
   Steam saves those numbers when a download starts or stops, so they stood still.
 - A game Steam is installing for the first time is no longer taken for a waiting update: it
