@@ -70,10 +70,11 @@ CI also runs `cargo deny check advisories bans` (config in `deny.toml`).
 ## Releases
 
 `.github/workflows/release.yml` signs the updater artifacts and runs only on a
-`v*` tag (a manual run must be started on the tag). Owner TODO, not done yet:
-create a GitHub environment `release` with deployment rule "tags `v*`" and a
-required reviewer, move `TAURI_SIGNING_PRIVATE_KEY` and its password into it,
-and uncomment `environment: release` in the workflow.
+`v*` tag (a manual run must be started on the tag). The job
+runs in the GitHub environment `release` (tags `v*` only) and waits for the
+required reviewer's approval. Owner TODO: move `TAURI_SIGNING_PRIVATE_KEY` and its
+password from the repository secrets into that environment; until then the job uses
+the repository ones.
 
 ## The installer
 

@@ -206,6 +206,10 @@ impl LauncherProvider for UbisoftProvider {
         if !running.contains("upc.exe") && !running.contains("ubisoftconnect.exe") {
             return Some(false);
         }
+        // The user's environment variables decide what PowerShell loads.
+        if crate::shell::is_elevated() {
+            return None;
+        }
         let mut command = std::process::Command::new(super::powershell_exe());
         command
             .arg("-NoProfile")

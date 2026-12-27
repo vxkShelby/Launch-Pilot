@@ -37,5 +37,5 @@ src-tauri/target
 *.sln
 *.sw?
 
-# Claude Code session lock
-.claude/scheduled_tasks.lock
+# Claude Code: local settings, locks and worktrees
+.claude/

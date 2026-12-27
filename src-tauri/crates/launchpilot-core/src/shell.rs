@@ -62,6 +62,36 @@ pub fn toast_body(names: &[String]) -> String {
     }
 }
 
+/// The user's own registry decides where launchers are and which program opens a
+/// link, and any normal program of the user can change it. Started from an elevated
+/// LaunchPilot, such a program would get administrator rights without a prompt.
+pub fn refuse_elevated(elevated: bool) -> Result<(), String> {
+    if elevated {
+        return Err("LaunchPilot runs as administrator; close it, start it normally and try again".into());
+    }
+    Ok(())
+}
+
+/// Does LaunchPilot run as administrator? In doubt true.
+pub fn is_elevated() -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let mut token = std::ptr::null_mut();
+    let mut answer = TOKEN_ELEVATION { TokenIsElevated: 1 };
+    let mut size = std::mem::size_of::<TOKEN_ELEVATION>() as u32;
+    // SAFETY: out pointers to locals, `size` is that of `answer`; the token is
+    // closed once, and only if it was opened.
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return true;
+        }
+        let ok = GetTokenInformation(token, TokenElevation, (&raw mut answer).cast(), size, &mut size);
+        CloseHandle(token);
+        ok == 0 || answer.TokenIsElevated != 0
+    }
+}
+
 /// "Start with Windows" on Windows (review M3): LaunchPilot writes and
 /// deletes its own quoted value in `HKCU\...\Run` with winreg and reads the
 /// checkbox state from that same value — never HKLM. The autostart plugin
@@ -148,8 +178,10 @@ pub mod autostart {
                 _ => {}
             }
         }
-        remove_hklm_entry(name, &exe)
-            .map_err(|_| "an all-users startup entry (HKLM) left by an older version remains; start LaunchPilot as administrator once and turn this off again to remove it".to_string())
+        remove_hklm_entry(name, &exe).map_err(|_| {
+            "an all-users startup entry (HKLM) left by an older version remains; switch it off in Task Manager under Startup apps"
+                .to_string()
+        })
     }
 
     /// Deletes `HKLM\...\Run\<name>` only if it points at this exe.

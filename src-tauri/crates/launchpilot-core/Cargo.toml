@@ -16,7 +16,7 @@ quick-xml = "0.42"
 # only in the Windows store (TLS-inspecting AV / corporate proxy) is not
 # trusted and GOG/Blizzard/GitHub/Modrinth checks fall back to Unknown. Known, not
 # changed here (review L11).
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"

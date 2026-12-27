@@ -52,6 +52,7 @@ whether an update is pending, LaunchPilot says **Unknown** instead of guessing.
 - The Leftover folders list has **Copy all paths**.
 - A first-run welcome dialog that explains the status labels and the "Unknown means we won't guess" rule.
 - Updates itself: checks this repo's releases on startup and on the refresh timer, shows a banner, and installs only when you click **Install & restart**. Update files are signed (minisign) and verified before install. It refuses to install while LaunchPilot runs as administrator.
+- Started as administrator, it only shows the list: **Update**, **Open**, **Launch** and **What's new** are refused with a message, because what they start would get administrator rights too.
 - Updating from 0.9.x keeps your choices: they are read once from the old app's local storage (details in [PRIVACY.md](PRIVACY.md#what-is-stored-on-your-pc)). UNVERIFIED with a real 0.9.x installation.
 
 ## What's real, per launcher
@@ -131,9 +132,9 @@ key lives in `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`) and, the sam
 `crates/launchpilot-native/src/updater.rs`. The private key must **never**
 be committed — it's gitignored (`src-tauri/*.key`).
 
-To wire up CI signing, add two repo secrets (Settings → Secrets and variables → Actions):
+To wire up CI signing, add two secrets to the environment `release` (Settings → Environments; repository secrets work too, but every workflow can read those):
 
-- `TAURI_SIGNING_PRIVATE_KEY` — contents of `src-tauri/launchpilot-updater.key`
+- `TAURI_SIGNING_PRIVATE_KEY` — contents of your private updater key file (keep it outside the repository)
 - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` — the password used when generating the key
 
 Losing either means you can no longer publish updates users' existing installs will trust — back

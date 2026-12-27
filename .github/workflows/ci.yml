@@ -7,12 +7,15 @@ on:
   pull_request:
   push:
     branches: [main]
+  # New advisories (the deny job) appear without a push. Mondays, 06:00 UTC.
+  schedule:
+    - cron: "0 6 * * 1"
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }} # the weekly run must not cancel that of a push
   cancel-in-progress: true
 
 jobs:

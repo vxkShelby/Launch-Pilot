@@ -208,10 +208,11 @@ fn fetch_versions(client: &reqwest::blocking::Client, region: &str, product: &st
         .to_string()
     })?;
     let code = resp.status().as_u16();
-    resp.error_for_status()
-        .map_err(|_| format!("Blizzard version check answered HTTP {code}"))?
-        .text()
-        .map_err(|_| "Blizzard version answer unreadable".into())
+    let resp = resp
+        .error_for_status()
+        .map_err(|_| format!("Blizzard version check answered HTTP {code}"))?;
+    let body = super::read_body(resp).ok_or("Blizzard version answer unreadable")?;
+    Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
 /// A cached answer younger than this is used without asking again.

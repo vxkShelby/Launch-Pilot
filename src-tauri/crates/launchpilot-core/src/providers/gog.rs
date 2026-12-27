@@ -198,7 +198,12 @@ impl GogProvider {
         super::uri_safe_id(product_id).map_err(|_| LookupError::BadAnswer)?; // id goes into the URL path
         let url = format!("https://content-system.gog.com/products/{product_id}/os/windows/builds?generation=2");
         let resp = client.get(url).send().map_err(|_| LookupError::NoAnswer)?;
-        let builds: BuildsResponse = resp.error_for_status().and_then(|r| r.json()).map_err(|_| LookupError::BadAnswer)?;
+        let body = resp
+            .error_for_status()
+            .ok()
+            .and_then(super::read_body)
+            .ok_or(LookupError::BadAnswer)?;
+        let builds: BuildsResponse = serde_json::from_slice(&body).map_err(|_| LookupError::BadAnswer)?;
         Ok(default_branch_builds(builds))
     }
 }

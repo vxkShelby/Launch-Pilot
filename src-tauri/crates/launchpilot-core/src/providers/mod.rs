@@ -249,6 +249,7 @@ fn spawn(path: &std::path::Path, cwd: Option<&std::path::Path>, allow_elevation:
             "{file} was not started: it {why}; LaunchPilot starts programs from local drives only"
         ));
     }
+    crate::shell::refuse_elevated(crate::shell::is_elevated())?;
     let dir = cwd.or_else(|| path.parent()).filter(|d| d.is_dir());
     let mut command = std::process::Command::new(path);
     if let Some(dir) = dir {
@@ -342,6 +343,7 @@ fn uri_allowed(uri: &str) -> bool {
 /// `ShellExecuteW(NULL, "open", target, NULL, dir, SW_SHOWNORMAL)`.
 #[cfg(windows)]
 fn shell_execute(target: &str, dir: Option<&std::path::Path>) -> Result<(), String> {
+    crate::shell::refuse_elevated(crate::shell::is_elevated())?;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -543,6 +545,29 @@ fn read_text_capped_at(path: &std::path::Path, max: u64) -> std::io::Result<Stri
         ));
     }
     Ok(text)
+}
+
+/// The body of a web answer, `None` if it breaks off, is over `MAX_EXTERNAL_FILE`
+/// or takes over 10 s. The largest real answer measured (2026-12-27) was 1.3 MB:
+/// every version of Fabric API from Modrinth, with changelogs LaunchPilot leaves out.
+pub fn read_body(answer: reqwest::blocking::Response) -> Option<Vec<u8>> {
+    read_body_at(answer, MAX_EXTERNAL_FILE, std::time::Duration::from_secs(10))
+}
+
+/// `limit`: the client's own timeout starts again with every read.
+fn read_body_at(mut answer: impl std::io::Read, max: u64, limit: std::time::Duration) -> Option<Vec<u8>> {
+    let started = std::time::Instant::now();
+    let (mut body, mut chunk) = (Vec::new(), [0; 16 * 1024]);
+    loop {
+        let n = answer.read(&mut chunk).ok()?;
+        if n == 0 {
+            return Some(body);
+        }
+        body.extend_from_slice(&chunk[..n]);
+        if body.len() as u64 > max || started.elapsed() > limit {
+            return None;
+        }
+    }
 }
 
 /// True for an absolute `X:\...` / `X:/...` path on a fixed/removable/RAM
@@ -1018,6 +1043,40 @@ mod tests {
         assert_eq!(exact.as_deref(), Some("0123456789"));
         assert_eq!(over.kind(), std::io::ErrorKind::InvalidData);
         assert!(missing);
+    }
+
+    #[test]
+    fn a_web_answer_over_the_cap_or_the_time_is_refused() {
+        use std::time::Duration;
+        let long = Duration::from_secs(60);
+        assert_eq!(
+            super::read_body_at(&b"0123456789"[..], 10, long).as_deref(),
+            Some(&b"0123456789"[..])
+        );
+        assert_eq!(super::read_body_at(&b"0123456789"[..], 9, long), None);
+        assert_eq!(super::read_body_at(std::io::repeat(7), 100_000, long), None, "endless");
+        assert_eq!(
+            super::read_body_at(std::io::repeat(7), u64::MAX, Duration::from_millis(20)),
+            None,
+            "slow"
+        );
+    }
+
+    /// Only meaningful in an elevated test run (CI is one). where.exe prints its
+    /// usage and ends, should the refusal ever be missing.
+    #[test]
+    fn nothing_is_started_while_elevated() {
+        if !crate::shell::is_elevated() {
+            return;
+        }
+        let exe = PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32\\where.exe");
+        for r in [
+            spawn_exe(&exe, None),
+            super::spawn_guessed_exe(&exe),
+            super::shell_execute(&exe.to_string_lossy(), None),
+        ] {
+            assert!(r.unwrap_err().contains("start it normally"));
+        }
     }
 
     #[test]

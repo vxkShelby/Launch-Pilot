@@ -282,9 +282,10 @@ impl PrismLauncherProvider {
                 return Err(format!("GitHub refused the check (HTTP {code}, usually the hourly rate limit)"));
             }
             let resp = resp.error_for_status().map_err(|_| format!("GitHub answered HTTP {code}"))?;
-            resp.json::<GithubRelease>()
+            super::read_body(resp)
+                .and_then(|b| serde_json::from_slice::<GithubRelease>(&b).ok())
                 .map(|r| r.tag_name)
-                .map_err(|_| "GitHub release answer unreadable".to_string())
+                .ok_or_else(|| "GitHub release answer unreadable".to_string())
         };
         once().or_else(|e| {
             if e.contains("rate limit") {
@@ -439,7 +440,7 @@ impl PrismLauncherProvider {
                 .ok()?
                 .error_for_status()
                 .ok()?;
-            let versions = resp.json::<Vec<ModrinthVersion>>().ok()?;
+            let versions: Vec<ModrinthVersion> = serde_json::from_slice(&super::read_body(resp)?).ok()?;
             // Empty after filtering means even the pinned file doesn't match the
             // instance's loader/version: nothing to compare against, so Unknown,
             // not "up to date".

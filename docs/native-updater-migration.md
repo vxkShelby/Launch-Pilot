@@ -112,7 +112,8 @@ running. There is no fallback path.
    downgrade path.
 3. `platforms.windows-x86_64` exists with a non-empty `url` and a non-empty
    `signature`. A missing or empty field is an error, never "unsigned but
-   allowed".
+   allowed". The `url` must be a file of this repository's own releases
+   (`github.com/.../releases/download/`).
 4. The installer is downloaded over https only, with a hard cap (32 MiB; the
    current installer is 2.7 MiB) enforced while reading, not only from
    `Content-Length`. The signature protects integrity, not memory.
@@ -232,7 +233,7 @@ reaches users before the draft is published by hand, and that needs every gate a
 
 tauri-action, used up to 0.9.7, wrote `api.github.com/.../assets/<id>` into `latest.json` [F: the
 published 0.9.7]. Such an address answers with JSON unless the request says
-`Accept: application/octet-stream`; the native updater sends that too. The script
+`Accept: application/octet-stream`; the native updater refuses such an address. The script
 writes the `github.com/.../releases/download/v<version>/<file>` address instead.
 
 ### What must not change

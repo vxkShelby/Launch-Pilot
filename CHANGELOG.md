@@ -5,6 +5,25 @@ LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md
 is updated in the same release. Releases before v0.7.0 have no entries here
 (see the git history).
 
+## Unreleased
+
+UNVERIFIED: nothing in this section was seen in the running app. It has automated tests.
+
+### Security
+- Started as administrator, LaunchPilot no longer starts anything: Update, Open, Launch and
+  What's new say to start it normally instead. Any program of yours can change which program
+  they start, and that one would have got administrator rights without a question. For the
+  same reason the running dot of Ubisoft Connect can be missing then.
+- When an old all-users startup entry is left, the message points to Task Manager and no
+  longer asks you to start LaunchPilot as administrator.
+- Names, versions and reasons from launcher files are cut at a fixed length and lose line
+  breaks and marks that turn the direction of text. A game whose id LaunchPilot could not use
+  anyway is no longer listed.
+- Answers from GOG, Blizzard, Modrinth and GitHub over 8 MiB are refused; the status is then
+  "Unknown", or comes from an earlier answer.
+- LaunchPilot's own update is only downloaded from this project's releases on GitHub. The
+  signature is checked as before.
+
 ## 0.10.2 - 2026-12-26
 
 UNVERIFIED: nothing in this section was seen in the running app. It has automated tests, and the

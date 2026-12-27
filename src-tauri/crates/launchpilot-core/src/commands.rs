@@ -177,6 +177,35 @@ fn is_any_running(names: &[&str], running: &std::collections::HashSet<String>) -
     known.then(|| names.iter().any(|n| running.contains(&n.to_ascii_lowercase())))
 }
 
+/// At most `max` characters to show, without control characters, line breaks and
+/// the marks that turn the direction of text.
+fn plain_text(s: &str, max: usize) -> String {
+    let hidden =
+        |c: char| c.is_control() || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    s.chars().filter(|c| !hidden(*c)).take(max).collect()
+}
+
+/// Launcher files are untrusted: their texts are made short and plain here, for
+/// every launcher. An id is never changed, since games are matched and started by
+/// it; a game whose id no action would accept is left out.
+fn clean(mut games: Vec<Game>) -> Vec<Game> {
+    games.retain(|g| is_safe_id(&g.id));
+    for g in &mut games {
+        g.name = plain_text(&g.name, 200);
+        for build in [&mut g.installed_build, &mut g.latest_build].into_iter().flatten() {
+            *build = plain_text(build, 200);
+        }
+        // Longer: LaunchPilot's own sentences, with a build or tag in them.
+        if let Some(reason) = &mut g.status_reason {
+            *reason = plain_text(reason, 500);
+        }
+        if let Some((title, _)) = &mut g.cached_news {
+            *title = plain_text(title, 200);
+        }
+    }
+    games
+}
+
 /// Per-launcher detect() + list_games() + running-check, so a front end can
 /// run one of these per launcher in parallel and render each as it finishes
 /// rather than waiting for the slowest provider. None for an undetected
@@ -194,7 +223,7 @@ pub fn provider_data(launcher: &str) -> Option<ProviderResult> {
     // A failed read is reported, not swallowed: the frontend can tell
     // "installed, check failed" apart from "installed, zero games".
     let (mut games, mut error) = match provider.list_games() {
-        Ok(games) => (games, None),
+        Ok(games) => (clean(games), None),
         Err(e) => (Vec::new(), Some(redact_user_paths(&e))),
     };
 
@@ -415,6 +444,29 @@ mod tests {
         assert_eq!(is_any_running(&["Other.exe"], &some), Some(false));
         assert_eq!(is_any_running(&[], &some), None, "no name to look for");
         assert_eq!(is_any_running(&["Steam.exe"], &Default::default()), None, "no list");
+    }
+
+    #[test]
+    fn launcher_texts_are_made_plain_and_ids_are_kept_or_refused() {
+        let game = |id: &str, name: &str| Game {
+            id: id.into(),
+            name: name.into(),
+            installed_build: Some("1\n2".into()),
+            status_reason: Some("r".repeat(9999)),
+            ..Game::default()
+        };
+        let cleaned = clean(vec![
+            game("Mundo Cúbico", "Pokémon™\r\n \u{202e}龍\u{2066}\u{200f}\u{2028}\0"),
+            game("a\nb", "x"),
+            game(&"9".repeat(257), "x"),
+            game("730", &"é".repeat(9999)),
+        ]);
+        let ids: Vec<_> = cleaned.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, ["Mundo Cúbico", "730"]);
+        assert_eq!(cleaned[0].name, "Pokémon™ 龍");
+        assert_eq!(cleaned[0].installed_build.as_deref(), Some("12"));
+        assert_eq!(cleaned[0].status_reason.as_ref().unwrap().len(), 500);
+        assert_eq!(cleaned[1].name, "é".repeat(200));
     }
 
     #[test]

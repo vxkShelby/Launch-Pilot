@@ -9,6 +9,7 @@
 //! this code, and the redirect rule (https only) is reqwest's, not tested here.
 
 use base64::Engine;
+use launchpilot_core::shell::{is_elevated, refuse_elevated};
 use minisign_verify::{PublicKey, Signature};
 use reqwest::blocking::Client;
 use semver::Version;
@@ -77,30 +78,7 @@ fn permitted(enabled: bool, elevated: bool) -> Result<(), String> {
     if !enabled {
         return Err(SWITCHED_OFF.into());
     }
-    if elevated {
-        return Err("LaunchPilot runs as administrator; close it, start it normally and try again".into());
-    }
-    Ok(())
-}
-
-/// In doubt true.
-fn is_elevated() -> bool {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-    let mut token = std::ptr::null_mut();
-    let mut answer = TOKEN_ELEVATION { TokenIsElevated: 1 };
-    let mut size = std::mem::size_of::<TOKEN_ELEVATION>() as u32;
-    // SAFETY: out pointers to locals, `size` is that of `answer`; the token is
-    // closed once, and only if it was opened.
-    unsafe {
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-            return true;
-        }
-        let ok = GetTokenInformation(token, TokenElevation, (&raw mut answer).cast(), size, &mut size);
-        CloseHandle(token);
-        ok == 0 || answer.TokenIsElevated != 0
-    }
+    refuse_elevated(elevated)
 }
 
 fn running() -> Version {
@@ -120,8 +98,7 @@ fn client() -> Result<Client, String> {
 /// The body, or an error as soon as it is larger than `cap`, whatever the
 /// server says about its length.
 fn fetch(client: &Client, url: &str, cap: u64, timeout: Duration, progress: Progress) -> Result<Vec<u8>, String> {
-    // tauri-action names api.github.com asset URLs in latest.json; without this
-    // header they answer with a JSON description instead of the file.
+    // The file itself, not a description of it.
     let sent = client.get(url).header("Accept", "application/octet-stream").timeout(timeout).send();
     let mut answer = sent.and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?;
     let total = answer.content_length();
@@ -147,6 +124,14 @@ fn parse_version(s: &str) -> Result<Version, String> {
     Version::parse(s.strip_prefix('v').unwrap_or(s)).map_err(|e| format!("\"{s}\" is not a version: {e}"))
 }
 
+/// latest.json is not signed: it may only name a file of this repository's own
+/// releases, the address latest-json.mjs demands of every release. Parsed first,
+/// so that `..` cannot lead to another repository.
+fn is_our_download(url: &str) -> bool {
+    let ours = ENDPOINT.replace("/latest/download/latest.json", "/download/");
+    reqwest::Url::parse(url).is_ok_and(|u| u.as_str().starts_with(&ours))
+}
+
 /// `None` unless latest.json announces something strictly newer than `running`.
 fn newer_release(manifest: &[u8], running: &Version) -> Result<Option<Release>, String> {
     #[derive(Deserialize)]
@@ -169,6 +154,7 @@ fn newer_release(manifest: &[u8], running: &Version) -> Result<Option<Release>, 
     }
     let platform = manifest.platforms.remove(PLATFORM);
     match platform.filter(|p| !p.url.is_empty() && !p.signature.is_empty()) {
+        Some(p) if !is_our_download(&p.url) => Err("latest.json names an installer that is not on LaunchPilot's release page".into()),
         Some(Platform { url, signature }) => Ok(Some(Release { version, url, signature })),
         None => Err(format!("latest.json has no signed installer for {PLATFORM}")),
     }
@@ -408,12 +394,13 @@ mod tests {
 
     #[test]
     fn only_a_strictly_newer_version_with_a_signed_installer_is_an_update() {
-        let json = |version: &str| {
-            format!(r#"{{"version":"{version}","platforms":{{"windows-x86_64":{{"url":"https://h/x.exe","signature":"s"}}}}}}"#)
-        };
+        // As in the published latest.json of 0.10.2.
+        const URL: &str = "https://github.com/vxkShelby/Launch-Pilot/releases/download/v0.10.2/LaunchPilot_0.10.2_x64-setup.exe";
+        let json =
+            |version: &str| format!(r#"{{"version":"{version}","platforms":{{"windows-x86_64":{{"url":"{URL}","signature":"s"}}}}}}"#);
         let ask = |json: &str| newer_release(json.as_bytes(), &v("0.9.7"));
         let found = ask(&json("v0.10.0")).unwrap().unwrap();
-        assert_eq!((found.version, found.url.as_str()), (v("0.10.0"), "https://h/x.exe"));
+        assert_eq!((found.version, found.url.as_str()), (v("0.10.0"), URL));
         for old in ["0.9.7", "0.9.6", "0.9.7-beta.1", "0.9.7+build2"] {
             assert_eq!(ask(&json(old)), Ok(None), "{old}");
         }
@@ -428,6 +415,18 @@ mod tests {
             r#"{"version":"1.0.0","platforms":{"windows-x86_64":{"url":"","signature":"s"}}}"#,
         ] {
             assert!(ask(broken).is_err(), "{broken}");
+        }
+        for elsewhere in [
+            "https://h/x.exe",
+            "http://github.com/vxkShelby/Launch-Pilot/releases/download/v1/x.exe",
+            "https://github.com/someone/else/releases/download/v1/x.exe",
+            "https://github.com/vxkShelby/Launch-Pilot/releases/download/../../../../someone/else/releases/download/v1/x.exe",
+            "https://github.com/vxkShelby/Launch-Pilot/releases/download/%2e%2e/%2e%2e/x.exe",
+            "https://github.com@h/vxkShelby/Launch-Pilot/releases/download/v1/x.exe",
+            "https://api.github.com/repos/vxkShelby/Launch-Pilot/releases/assets/929809875",
+        ] {
+            let e = ask(&json("1.0.0").replace(URL, elsewhere)).unwrap_err();
+            assert!(e.contains("release page"), "{elsewhere}: {e}");
         }
     }
 
