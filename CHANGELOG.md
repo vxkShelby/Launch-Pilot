@@ -12,7 +12,8 @@ UNVERIFIED: nothing in this section was seen in the running app. It has automate
 ### Security
 - Started as administrator, LaunchPilot no longer starts anything: Update, Open, Launch and
   What's new say to start it normally instead. Any program of yours can change which program
-  they start, and that one would have got administrator rights without a question. For the
+  they start, and that one would have got administrator rights without a question. With UAC
+  switched off, or on the built-in Administrator account, nothing changes. For the
   same reason the running dot of Ubisoft Connect can be missing then.
 - When an old all-users startup entry is left, the message points to Task Manager and no
   longer asks you to start LaunchPilot as administrator.

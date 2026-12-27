@@ -74,22 +74,39 @@ pub fn refuse_elevated(elevated: bool) -> Result<(), String> {
 
 /// Does LaunchPilot run as administrator? In doubt true.
 pub fn is_elevated() -> bool {
+    use windows_sys::Win32::Security::{TokenElevation, TOKEN_ELEVATION};
+    token_answer(TokenElevation, TOKEN_ELEVATION { TokenIsElevated: 1 }).TokenIsElevated != 0
+}
+
+/// Did UAC raise this process above the user's usual rights? False with UAC off
+/// and on the built-in Administrator: there every program of the user has the
+/// same rights, so what LaunchPilot starts gains nothing. In doubt true.
+pub fn raised_by_uac() -> bool {
+    use windows_sys::Win32::Security::{TokenElevationType, TokenElevationTypeFull};
+    token_answer(TokenElevationType, TokenElevationTypeFull) == TokenElevationTypeFull
+}
+
+/// One fixed-size answer about this process's token, `doubt` if Windows gives none.
+fn token_answer<T: Copy>(class: windows_sys::Win32::Security::TOKEN_INFORMATION_CLASS, doubt: T) -> T {
     use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY};
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     let mut token = std::ptr::null_mut();
-    let mut answer = TOKEN_ELEVATION { TokenIsElevated: 1 };
-    let mut size = std::mem::size_of::<TOKEN_ELEVATION>() as u32;
+    let mut answer = doubt;
+    let mut size = std::mem::size_of::<T>() as u32;
     // SAFETY: out pointers to locals, `size` is that of `answer`; the token is
     // closed once, and only if it was opened.
     unsafe {
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-            return true;
+            return doubt;
         }
-        let ok = GetTokenInformation(token, TokenElevation, (&raw mut answer).cast(), size, &mut size);
+        let ok = GetTokenInformation(token, class, (&raw mut answer).cast(), size, &mut size);
         CloseHandle(token);
-        ok == 0 || answer.TokenIsElevated != 0
+        if ok == 0 {
+            return doubt;
+        }
     }
+    answer
 }
 
 /// "Start with Windows" on Windows (review M3): LaunchPilot writes and

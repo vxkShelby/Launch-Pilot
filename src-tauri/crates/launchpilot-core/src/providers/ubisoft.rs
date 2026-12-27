@@ -207,7 +207,7 @@ impl LauncherProvider for UbisoftProvider {
             return Some(false);
         }
         // The user's environment variables decide what PowerShell loads.
-        if crate::shell::is_elevated() {
+        if crate::shell::raised_by_uac() {
             return None;
         }
         let mut command = std::process::Command::new(super::powershell_exe());

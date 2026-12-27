@@ -52,7 +52,7 @@ whether an update is pending, LaunchPilot says **Unknown** instead of guessing.
 - The Leftover folders list has **Copy all paths**.
 - A first-run welcome dialog that explains the status labels and the "Unknown means we won't guess" rule.
 - Updates itself: checks this repo's releases on startup and on the refresh timer, shows a banner, and installs only when you click **Install & restart**. Update files are signed (minisign) and verified before install. It refuses to install while LaunchPilot runs as administrator.
-- Started as administrator, it only shows the list: **Update**, **Open**, **Launch** and **What's new** are refused with a message, because what they start would get administrator rights too.
+- Started as administrator, it only shows the list: **Update**, **Open**, **Launch** and **What's new** are refused with a message, because what they start would get administrator rights too. With Windows UAC switched off, or on the built-in Administrator account, these four work as usual.
 - Updating from 0.9.x keeps your choices: they are read once from the old app's local storage (details in [PRIVACY.md](PRIVACY.md#what-is-stored-on-your-pc)). UNVERIFIED with a real 0.9.x installation.
 
 ## What's real, per launcher

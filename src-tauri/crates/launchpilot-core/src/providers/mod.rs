@@ -249,7 +249,7 @@ fn spawn(path: &std::path::Path, cwd: Option<&std::path::Path>, allow_elevation:
             "{file} was not started: it {why}; LaunchPilot starts programs from local drives only"
         ));
     }
-    crate::shell::refuse_elevated(crate::shell::is_elevated())?;
+    crate::shell::refuse_elevated(crate::shell::raised_by_uac())?;
     let dir = cwd.or_else(|| path.parent()).filter(|d| d.is_dir());
     let mut command = std::process::Command::new(path);
     if let Some(dir) = dir {
@@ -343,7 +343,7 @@ fn uri_allowed(uri: &str) -> bool {
 /// `ShellExecuteW(NULL, "open", target, NULL, dir, SW_SHOWNORMAL)`.
 #[cfg(windows)]
 fn shell_execute(target: &str, dir: Option<&std::path::Path>) -> Result<(), String> {
-    crate::shell::refuse_elevated(crate::shell::is_elevated())?;
+    crate::shell::refuse_elevated(crate::shell::raised_by_uac())?;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -1066,7 +1066,7 @@ mod tests {
     /// usage and ends, should the refusal ever be missing.
     #[test]
     fn nothing_is_started_while_elevated() {
-        if !crate::shell::is_elevated() {
+        if !crate::shell::raised_by_uac() {
             return;
         }
         let exe = PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32\\where.exe");
