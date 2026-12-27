@@ -427,7 +427,9 @@ fn update_all_stays_in_the_launcher_it_was_opened_from() {
     let mut h = harness_with(updates(Arc::default(), false));
     h.state_mut().view = View::Launcher("gog".into());
     h.run();
-    click(&mut h, "Update all, 2 games in GOG Galaxy");
+    h.get_by_label("Update all, 2 games in GOG Galaxy").click();
+    // Not run(): the dialog's scroll area can need more repaints than run() allows.
+    h.run_steps(8);
     h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Update all in GOG Galaxy?");
     h.get_by_label("Open 1 launcher for 2 of 2 games?");
 }
