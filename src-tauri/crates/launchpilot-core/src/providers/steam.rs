@@ -163,14 +163,22 @@ fn game_from_state(state: &std::collections::HashMap<String, vdf::Value>, runnin
     let installing = unfinished && flags & STATE_FULLY_INSTALLED == 0 && buildid.is_none();
 
     let running = (flags & STATE_UPDATE_STARTED != 0).then(|| running(&id)).flatten();
-    let (status, status_reason) = if installing {
-        (UpdateStatus::Unknown, Some("Steam has not finished installing this game"))
+    let (status, mut status_reason) = if installing {
+        (
+            UpdateStatus::Unknown,
+            Some("Steam has not finished installing this game".to_string()),
+        )
     } else {
         (
             derive_status(flags, raw_build, target_buildid, running),
-            started_reason(flags, running),
+            started_reason(flags, running).map(String::from),
         )
     };
+    if status == UpdateStatus::Unknown && status_reason.is_none() {
+        status_reason = Some(format!(
+            "Steam's manifest does not mark this game as fully installed (StateFlags {flags})"
+        ));
+    }
     let pending = matches!(status, UpdateStatus::UpdateAvailable | UpdateStatus::Updating);
     let nonzero = |v: Option<u64>| v.filter(|n| *n != 0);
     let total = if pending { nonzero(num(state, "BytesToDownload")) } else { None };
@@ -198,7 +206,7 @@ fn game_from_state(state: &std::collections::HashMap<String, vdf::Value>, runnin
         latest_build: target_buildid
             .filter(|t| !t.is_empty() && *t != "0" && buildid.is_some_and(|b| b != *t))
             .map(String::from),
-        status_reason: status_reason.map(String::from),
+        status_reason,
         ..Game::default()
     })
 }
@@ -817,6 +825,16 @@ mod tests {
                 UpdateStatus::Updating
             );
         }
+    }
+
+    #[test]
+    fn unknown_status_says_why() {
+        let g = game_from_manifest(&manifest(0, 0, 0, 0, 0, 0, 0)).unwrap();
+        assert_eq!(g.status, UpdateStatus::Unknown);
+        assert!(g.status_reason.as_deref().unwrap().contains("StateFlags 0"));
+
+        let g = game_from_manifest(&manifest(4, 26504054, 26504054, 0, 0, 0, 0)).unwrap();
+        assert_eq!(g.status_reason, None);
     }
 
     #[test]

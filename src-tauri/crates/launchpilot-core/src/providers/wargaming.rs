@@ -98,6 +98,15 @@ fn parse_working_dirs(xml: &str) -> Vec<String> {
     dirs
 }
 
+/// Folder name of a game's working_dir ("D:\World_of_Tanks_EU" -> "World of Tanks EU").
+fn folder_name(working_dir: &str) -> String {
+    PathBuf::from(working_dir)
+        .file_name()
+        .and_then(|f| f.to_str())
+        .unwrap_or("game")
+        .replace('_', " ")
+}
+
 /// game_info.xml -> Game. Pure, so the Unknown-vs-UpToDate rule is testable.
 fn parse_game_info(xml: &str, working_dir: &str) -> Game {
     let mut reader = Reader::from_str(xml);
@@ -156,18 +165,42 @@ fn parse_game_info(xml: &str, working_dir: &str) -> Game {
     } else {
         UpdateStatus::UpToDate
     };
-    let folder_name = PathBuf::from(working_dir)
-        .file_name()
-        .and_then(|f| f.to_str())
-        .unwrap_or("game")
-        .replace('_', " ");
+    let status_reason = if !clean_eof {
+        Some("Game Center's game_info.xml is cut off or invalid (it may be rewriting it); try Refresh again".to_string())
+    } else if compared == 0 {
+        Some("game_info.xml lists no installed and available version to compare".to_string())
+    } else {
+        None
+    };
+    let folder = folder_name(working_dir);
     Game {
         launcher: "wargaming",
-        id: id.filter(|s| !s.is_empty()).unwrap_or_else(|| folder_name.clone()),
-        name: folder_name,
+        id: id.filter(|s| !s.is_empty()).unwrap_or_else(|| folder.clone()),
+        name: folder,
         installed_build: version_name.filter(|s| !s.is_empty()),
         status,
+        status_reason,
         ..Game::default()
+    }
+}
+
+/// game_info.xml read result -> Game. A missing file is no game; any other
+/// read error keeps the row, Unknown, and says why.
+fn game_from_read(content: std::io::Result<String>, working_dir: &str) -> Option<Game> {
+    match content {
+        Ok(text) => Some(parse_game_info(&text, working_dir)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => {
+            let folder = folder_name(working_dir);
+            Some(Game {
+                launcher: "wargaming",
+                id: folder.clone(),
+                name: folder,
+                status: UpdateStatus::Unknown,
+                status_reason: Some("game_info.xml could not be read".to_string()),
+                ..Game::default()
+            })
+        }
     }
 }
 
@@ -190,8 +223,10 @@ impl WargamingProvider {
     }
 
     fn read_game_info(working_dir: &str) -> Option<Game> {
-        let content = super::read_text_capped(PathBuf::from(working_dir).join("game_info.xml")).ok()?;
-        Some(parse_game_info(&content, working_dir))
+        game_from_read(
+            super::read_text_capped(PathBuf::from(working_dir).join("game_info.xml")),
+            working_dir,
+        )
     }
 
     /// The exe Open/Update start: the `wgc://` handler in HKCR, else the old
@@ -404,5 +439,26 @@ mod tests {
         assert_eq!(parse_game_info(cut, "D:\\W").status, UpdateStatus::Unknown);
         let broken = format!("{cut}<<<");
         assert_eq!(parse_game_info(&broken, "D:\\W").status, UpdateStatus::Unknown);
+    }
+
+    #[test]
+    fn unknown_status_says_why() {
+        let full = game_info(EQUAL_PARTS);
+        let cut = &full[..full.find("</part_versions>").unwrap()];
+        assert!(parse_game_info(cut, "D:\\W").status_reason.unwrap().contains("cut off"));
+        assert!(parse_game_info(&game_info(""), "D:\\W")
+            .status_reason
+            .unwrap()
+            .contains("no installed and available"));
+        assert_eq!(parse_game_info(&game_info(EQUAL_PARTS), "D:\\W").status_reason, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_unreadable_game_info_keeps_the_row() {
+        let g = game_from_read(Err(std::io::ErrorKind::PermissionDenied.into()), r"D:\World_of_Tanks_EU").unwrap();
+        assert_eq!(g.status, UpdateStatus::Unknown);
+        assert_eq!(g.name, "World of Tanks EU");
+        assert!(game_from_read(Err(std::io::ErrorKind::NotFound.into()), r"D:\World_of_Tanks_EU").is_none());
     }
 }

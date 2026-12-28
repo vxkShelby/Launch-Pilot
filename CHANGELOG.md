@@ -5,6 +5,14 @@ LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md
 is updated in the same release. Releases before v0.7.0 have no entries here
 (see the git history).
 
+## 0.10.5 - 2026-12-28
+
+UNVERIFIED: not seen in the running app.
+
+- Steam and Wargaming games shown as "Unknown" now say why.
+- Wargaming: a game whose game_info.xml cannot be read stays in the list as "Unknown" instead of
+  disappearing.
+
 ## 0.10.4 - 2026-12-28
 
 UNVERIFIED: nothing in this section was seen in the running app. It has automated tests, except
