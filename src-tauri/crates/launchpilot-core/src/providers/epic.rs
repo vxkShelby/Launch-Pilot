@@ -126,7 +126,13 @@ impl LauncherProvider for EpicProvider {
     }
 
     fn notice(&self, _games: &[Game]) -> Option<String> {
-        old_list_notice(&self.manifests_dir()?, &eglv2_dir()?)
+        let dir = self.manifests_dir()?;
+        let unreadable = unreadable_notice(&dir);
+        let old_list = eglv2_dir().and_then(|eglv2| old_list_notice(&dir, &eglv2));
+        match (unreadable, old_list) {
+            (Some(a), Some(b)) => Some(format!("{a}. {b}")),
+            (a, b) => a.or(b),
+        }
     }
 
     // Process name not observed running here. CORROBORATED: its own installer registers the process as
@@ -215,6 +221,23 @@ fn old_list_notice(dir: &Path, eglv2: &Path) -> Option<String> {
     (library > newest_item).then(|| {
         "This list may be out of date: Epic also keeps a newer library file (installations.jsonl) that LaunchPilot cannot read".to_string()
     })
+}
+
+/// Said when `.item` manifests exist but cannot be read or parsed: those
+/// games are silently absent from the list, so the launcher says so.
+fn unreadable_notice(dir: &Path) -> Option<String> {
+    let count = item_files(dir)
+        .iter()
+        .filter(|path| match super::read_text_capped(path) {
+            Ok(content) => serde_json::from_str::<EpicItem>(&content).is_err(),
+            Err(_) => true,
+        })
+        .count();
+    match count {
+        0 => None,
+        1 => Some("1 Epic manifest could not be read: its game, if it is one, is not shown".to_string()),
+        n => Some(format!("{n} Epic manifests could not be read: their games, if any, are not shown")),
+    }
 }
 
 /// Reads the `.item` manifests in `dir`. When there are none but the newer
@@ -423,6 +446,21 @@ mod tests {
         std::fs::create_dir_all(&manifests).unwrap();
         std::fs::write(manifests.join("a.item"), GAME_ITEM).unwrap();
         assert_eq!(read_manifests(&manifests, Some(&absent)).unwrap().len(), 1);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn unreadable_manifests_are_reported() {
+        let root = make_temp_dir("unreadable");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("addon.item"), GAME_ITEM.replace("true", "false")).unwrap();
+        // A valid add-on alone is not an unreadable manifest.
+        assert_eq!(unreadable_notice(&root), None);
+        std::fs::write(root.join("broken.item"), "{").unwrap();
+        assert_eq!(
+            unreadable_notice(&root).as_deref(),
+            Some("1 Epic manifest could not be read: its game, if it is one, is not shown")
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 

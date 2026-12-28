@@ -5,7 +5,7 @@
 # the name of the exe it packs from the package next to tauri.conf.json.
 [package]
 name = "launchpilot"
-version = "0.10.5"
+version = "0.10.6"
 description = "Unified game-launcher update manager"
 authors = ["mmedv"]
 license = "MIT"

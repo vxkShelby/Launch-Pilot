@@ -5,6 +5,12 @@ LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md
 is updated in the same release. Releases before v0.7.0 have no entries here
 (see the git history).
 
+## 0.10.6 - 2026-12-28
+
+UNVERIFIED: not seen in the running app.
+
+- Epic Games: a manifest that cannot be read is now reported instead of its game silently missing.
+
 ## 0.10.5 - 2026-12-28
 
 UNVERIFIED: not seen in the running app.
