@@ -67,9 +67,11 @@ fn extract_version(changelog_first_line: &str) -> Option<String> {
     changelog_first_line
         .split("Version")
         .nth(1)?
-        .split('-')
+        .split_whitespace()
         .next()
-        .map(|s| s.trim().to_string())
+        // A number, not whatever follows the word: "9.4 ==" is 9.4, "history:" is nothing.
+        .filter(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+        .map(str::to_string)
 }
 
 impl LauncherProvider for AgeOfTheRingProvider {
@@ -141,5 +143,11 @@ mod tests {
     #[test]
     fn empty_line_fails_closed_to_none() {
         assert_eq!(extract_version(""), None);
+    }
+
+    #[test]
+    fn only_the_number_after_the_word_is_the_version() {
+        assert_eq!(extract_version("== Version 9.4 =="), Some("9.4".to_string()));
+        assert_eq!(extract_version("== Version history: see below =="), None);
     }
 }

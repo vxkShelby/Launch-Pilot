@@ -399,7 +399,11 @@ impl LauncherProvider for SteamProvider {
     }
 
     fn notice(&self, games: &[Game]) -> Option<String> {
-        let skipped = steam_common::skipped_libraries_notice(&self.steam_path()?);
+        let skipped = [
+            steam_common::skipped_libraries_notice(&self.steam_path()?),
+            steam_common::unread_libraries_notice(&steam_common::manifests()),
+        ];
+        let skipped = Some(skipped.into_iter().flatten().collect::<Vec<_>>().join(". ")).filter(|s| !s.is_empty());
         steam_notice(skipped, &super::running_process_names(), !games.is_empty())
     }
 

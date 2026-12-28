@@ -271,7 +271,8 @@ pub fn is_safe_id(id: &str) -> bool {
     if id.is_empty() {
         return true;
     }
-    if id.len() > 256 {
+    // Characters as Windows counts them: a folder name is a game id (Prism), and 255 of them must fit.
+    if id.encode_utf16().count() > 256 {
         return false;
     }
     if id.trim_matches(|c| c == '.' || c == ' ').is_empty() {

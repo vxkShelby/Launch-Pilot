@@ -113,6 +113,16 @@ pub fn library_paths(steam_path: &Path) -> Vec<PathBuf> {
     paths
 }
 
+/// A library whose `steamapps` could not be listed leaves one entry without an appid
+/// (`scan_manifests`): its games are missing from the list, so say so.
+pub fn unread_libraries_notice(manifests: &[Manifest]) -> Option<String> {
+    match manifests.iter().filter(|m| m.file_appid.is_empty() && m.state.is_none()).count() {
+        0 => None,
+        1 => Some("1 Steam library could not be read: its games, if any, are not shown".to_string()),
+        n => Some(format!("{n} Steam libraries could not be read: their games, if any, are not shown")),
+    }
+}
+
 /// "2 Steam libraries are not shown: ..." for libraries `library_paths` skips.
 pub fn skipped_libraries_notice(steam_path: &Path) -> Option<String> {
     let reasons: Vec<&str> = listed_libraries(steam_path)
@@ -381,6 +391,16 @@ mod tests {
         assert_eq!(wrong_root, vec![steam.clone()]);
         // The share is dropped; the local library is kept (in `/` spelling).
         assert_eq!(listed, vec![PathBuf::from(steam.join("Lib").to_string_lossy().replace('\\', "/"))]);
+    }
+
+    #[test]
+    fn a_library_that_cannot_be_listed_is_reported() {
+        let gone = std::env::temp_dir().join("launchpilot-no-such-library");
+        assert_eq!(
+            unread_libraries_notice(&scan_manifests(&[gone])).as_deref(),
+            Some("1 Steam library could not be read: its games, if any, are not shown")
+        );
+        assert_eq!(unread_libraries_notice(&[]), None);
     }
 
     #[test]

@@ -5,6 +5,21 @@ LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md
 is updated in the same release. Releases before v0.7.0 have no entries here
 (see the git history).
 
+## 0.10.4 - 2026-12-28
+
+UNVERIFIED: nothing in this section was seen in the running app. It has automated tests, except
+the Ubisoft fix.
+
+- Prism Launcher: an instance with a long folder name in non-Latin or accented letters is listed
+  again (0.10.3 dropped it).
+- Prism Launcher mods: a pinned version that is not in Modrinth's list for the instance's
+  Minecraft version and loader is now "Unknown" instead of "Update available". Mod addresses are
+  read only when they start with https://cdn.modrinth.com/data/.
+- Steam: a library that cannot be read is now reported instead of its games silently missing.
+- Ubisoft Connect: a game whose folder on a local drive is gone is no longer listed.
+- Rockstar: the launcher is started only from a local drive.
+- Age of the Ring: only a number is taken as the installed version.
+
 ## 0.10.3 - 2026-12-27
 
 UNVERIFIED: nothing in this section was seen in the running app. It has automated tests.

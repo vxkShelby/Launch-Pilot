@@ -1696,7 +1696,7 @@ dependencies = [
 
 [[package]]
 name = "launchpilot"
-version = "0.10.3"
+version = "0.10.4"
 
 [[package]]
 name = "launchpilot-core"
@@ -1712,7 +1712,7 @@ dependencies = [
 
 [[package]]
 name = "launchpilot-native"
-version = "0.10.3"
+version = "0.10.4"
 dependencies = [
  "base64 0.23.1",
  "eframe",

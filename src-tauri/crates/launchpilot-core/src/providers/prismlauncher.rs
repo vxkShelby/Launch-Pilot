@@ -383,7 +383,8 @@ impl PrismLauncherProvider {
     }
 
     fn parse_modrinth_url(url: &str) -> Option<(String, String)> {
-        let after = url.split("cdn.modrinth.com/data/").nth(1)?;
+        // At the start only: the host inside another URL's path is not Modrinth's file.
+        let after = url.strip_prefix("https://cdn.modrinth.com/data/")?;
         let mut parts = after.split('/');
         let project_id = parts.next()?.to_string();
         if parts.next()? != "versions" {
@@ -420,19 +421,19 @@ impl PrismLauncherProvider {
     /// name, file path, account or machine id is sent.
     ///
     /// Checks one mod's latest Modrinth version against the version it was
-    /// pinned to in the pack index. None means it couldn't be checked
-    /// (network failure, bad response) — same as `continue` in the old
-    /// sequential loop.
+    /// pinned to in the pack index. None means the request failed (network,
+    /// bad response); `Some(None)` means Modrinth answered but the two cannot
+    /// be compared (see `pinned_is_outdated`).
     fn check_one_mod(
         client: &reqwest::blocking::Client,
         target: &InstanceTarget,
         project_id: &str,
         version_id: &str,
         is_mod: bool,
-    ) -> Option<bool> {
+    ) -> Option<Option<bool>> {
         let query = version_query(target, is_mod)?;
         let key = (project_id.to_string(), query.clone());
-        let latest = cached_latest(modrinth_cache(), key, || {
+        let ids = cached_latest(modrinth_cache(), key, || {
             let resp = client
                 .get(format!("https://api.modrinth.com/v2/project/{project_id}/version"))
                 .query(&query)
@@ -444,9 +445,9 @@ impl PrismLauncherProvider {
             // Empty after filtering means even the pinned file doesn't match the
             // instance's loader/version: nothing to compare against, so Unknown,
             // not "up to date".
-            Some(versions.first()?.id.clone())
+            (!versions.is_empty()).then(|| versions.into_iter().map(|v| v.id).collect())
         })?;
-        Some(latest != version_id)
+        Some(pinned_is_outdated(&ids, version_id))
     }
 
     /// Same three-way logic the old sequential loop used — UpdateAvailable
@@ -485,7 +486,7 @@ impl PrismLauncherProvider {
         // a rate limiter answers with errors (counted as failed checks).
         let mut results: Vec<Option<bool>> = Vec::with_capacity(checks.len());
         for batch in checks.chunks(MAX_CONCURRENT_MOD_CHECKS) {
-            let batch_results: Vec<Option<bool>> = std::thread::scope(|scope| {
+            let batch_results: Vec<Option<Option<bool>>> = std::thread::scope(|scope| {
                 let handles: Vec<_> = batch
                     .iter()
                     .map(|(project_id, version_id, is_mod)| {
@@ -495,7 +496,7 @@ impl PrismLauncherProvider {
                 handles.into_iter().map(|h| h.join().unwrap_or(None)).collect()
             });
             let all_failed = batch_results.iter().all(Option::is_none);
-            results.extend(batch_results);
+            results.extend(batch_results.into_iter().map(Option::flatten));
             // A whole batch failing means Modrinth is unreachable: stop
             // instead of waiting out every remaining batch (review L5).
             if all_failed {
@@ -512,7 +513,7 @@ impl PrismLauncherProvider {
         let failed = results.iter().filter(|r| r.is_none()).count();
         let mut reason = match status {
             UpdateStatus::Unknown if results.is_empty() => Some("the pack index lists no Modrinth files".to_string()),
-            UpdateStatus::Unknown if failed > 0 => Some(format!("{failed} of {} Modrinth checks failed or were skipped", results.len())),
+            UpdateStatus::Unknown if failed > 0 => Some(format!("{failed} of {} Modrinth files could not be checked", results.len())),
             _ => None,
         };
         if capped {
@@ -552,9 +553,9 @@ fn checks_from_index(index: &ModrinthIndex) -> (Vec<(String, String, bool)>, boo
 
 /// Cache key: project id plus the exact query (Minecraft version, loader).
 type ModrinthKey = (String, Vec<(&'static str, String)>);
-type ModrinthCache = std::sync::Mutex<std::collections::HashMap<ModrinthKey, (std::time::Instant, String)>>;
+type ModrinthCache = std::sync::Mutex<std::collections::HashMap<ModrinthKey, (std::time::Instant, Vec<String>)>>;
 
-/// Latest Modrinth version id per project and query, shared by all instances.
+/// Modrinth version ids (newest first) per project and query, shared by all instances.
 fn modrinth_cache() -> &'static ModrinthCache {
     static CACHE: std::sync::OnceLock<ModrinthCache> = std::sync::OnceLock::new();
     CACHE.get_or_init(Default::default)
@@ -563,7 +564,7 @@ fn modrinth_cache() -> &'static ModrinthCache {
 /// A successful lookup younger than `TAG_FRESH_FOR` (6 h, like the release
 /// tag) is reused without a request; failures are not cached. The lock is not
 /// held while `fetch` runs, so parallel checks stay parallel.
-fn cached_latest(cache: &ModrinthCache, key: ModrinthKey, fetch: impl FnOnce() -> Option<String>) -> Option<String> {
+fn cached_latest(cache: &ModrinthCache, key: ModrinthKey, fetch: impl FnOnce() -> Option<Vec<String>>) -> Option<Vec<String>> {
     {
         let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, (at, _)| at.elapsed() < TAG_FRESH_FOR);
@@ -577,6 +578,13 @@ fn cached_latest(cache: &ModrinthCache, key: ModrinthKey, fetch: impl FnOnce() -
         .unwrap_or_else(|e| e.into_inner())
         .insert(key, (std::time::Instant::now(), latest.clone()));
     Some(latest)
+}
+
+/// `ids` are the versions fitting the instance, newest first. A pinned version
+/// missing from them (tagged for another game version or loader, or removed)
+/// has no known order against them, so that is unknown, not "outdated".
+fn pinned_is_outdated(ids: &[String], pinned: &str) -> Option<bool> {
+    ids.iter().any(|id| id == pinned).then(|| ids[0] != pinned)
 }
 
 /// At most this many Modrinth requests in flight at once per instance.
@@ -930,6 +938,12 @@ mod tests {
     }
 
     #[test]
+    fn parse_modrinth_url_of_another_host_returns_none() {
+        let url = "https://example.com/cdn.modrinth.com/data/AANobbMI/versions/abc123/sodium.jar";
+        assert_eq!(PrismLauncherProvider::parse_modrinth_url(url), None);
+    }
+
+    #[test]
     fn parse_modrinth_url_missing_versions_segment_returns_none() {
         let url = "https://cdn.modrinth.com/data/AANobbMI/abc123/sodium.jar";
         assert_eq!(PrismLauncherProvider::parse_modrinth_url(url), None);
@@ -1011,10 +1025,18 @@ mod tests {
         assert_eq!(calls.get(), 2, "a failure is not cached");
         let ok = || {
             calls.set(calls.get() + 1);
-            Some("v2".to_string())
+            Some(vec!["v2".to_string()])
         };
-        assert_eq!(cached_latest(&cache, key(), ok).as_deref(), Some("v2"));
-        assert_eq!(cached_latest(&cache, key(), ok).as_deref(), Some("v2"));
+        assert_eq!(cached_latest(&cache, key(), ok), Some(vec!["v2".to_string()]));
+        assert_eq!(cached_latest(&cache, key(), ok), Some(vec!["v2".to_string()]));
         assert_eq!(calls.get(), 3, "a success is reused");
+    }
+
+    #[test]
+    fn a_pinned_version_missing_from_the_list_is_unknown() {
+        let ids = ["v2".to_string(), "v1".to_string()];
+        assert_eq!(pinned_is_outdated(&ids, "v1"), Some(true));
+        assert_eq!(pinned_is_outdated(&ids, "v2"), Some(false));
+        assert_eq!(pinned_is_outdated(&ids, "v0"), None);
     }
 }

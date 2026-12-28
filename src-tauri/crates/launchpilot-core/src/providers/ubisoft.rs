@@ -158,6 +158,11 @@ impl LauncherProvider for UbisoftProvider {
             let Ok(install_dir) = game_key.get_value::<String, _>("InstallDir") else {
                 continue;
             };
+            // The key can outlive the game. Only a folder that is provably gone hides the row: an
+            // absent drive or a share is not asked about.
+            if super::is_local_drive_path(&install_dir) && !std::path::Path::new(&install_dir).exists() {
+                continue;
+            }
             let name = std::path::Path::new(&install_dir)
                 .file_name()
                 .and_then(|f| f.to_str())

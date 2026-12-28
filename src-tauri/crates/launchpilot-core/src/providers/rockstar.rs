@@ -25,10 +25,10 @@ use winreg::RegKey;
 
 const LAUNCHER_KEY: &str = "SOFTWARE\\WOW6432Node\\Rockstar Games\\Launcher";
 
-/// `InstallFolder` is only trusted when it is a non-empty absolute path.
+/// `InstallFolder` is only trusted on a local drive: the exe that Open starts never comes from a share.
 fn launcher_exe_in(install_folder: &str) -> Option<PathBuf> {
     let folder = PathBuf::from(install_folder.trim());
-    if install_folder.trim().is_empty() || !folder.is_absolute() {
+    if !super::is_local_drive_path(install_folder.trim()) {
         return None;
     }
     Some(folder.join("Launcher.exe"))
@@ -82,12 +82,12 @@ mod tests {
     fn launcher_exe_is_joined_onto_the_install_folder() {
         // Value shape read from the registry on the reference machine.
         assert_eq!(
-            launcher_exe_in("X:\\RockstarLauncher"),
-            Some(PathBuf::from("X:\\RockstarLauncher").join("Launcher.exe"))
+            launcher_exe_in("C:\\RockstarLauncher"),
+            Some(PathBuf::from("C:\\RockstarLauncher").join("Launcher.exe"))
         );
         assert_eq!(
-            launcher_exe_in("  X:\\RockstarLauncher "),
-            Some(PathBuf::from("X:\\RockstarLauncher").join("Launcher.exe"))
+            launcher_exe_in("  C:\\RockstarLauncher "),
+            Some(PathBuf::from("C:\\RockstarLauncher").join("Launcher.exe"))
         );
     }
 
@@ -96,6 +96,7 @@ mod tests {
         assert_eq!(launcher_exe_in(""), None);
         assert_eq!(launcher_exe_in("   "), None);
         assert_eq!(launcher_exe_in("RockstarLauncher"), None);
+        assert_eq!(launcher_exe_in("\\\\server\\share\\RockstarLauncher"), None);
     }
 
     #[test]
