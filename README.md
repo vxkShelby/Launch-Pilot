@@ -154,7 +154,9 @@ the draft before publishing it. The workflow refuses to rebuild a version whose 
 bump the version instead.
 
 The installer is **not** Authenticode code-signed, so Windows SmartScreen may warn on first
-download. The minisign signature only protects self-updates: an installed copy verifies a downloaded
+download. With Windows
+[Smart App Control](https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/overview)
+in enforcement mode, the unsigned installer can be blocked outright. The minisign signature only protects self-updates: an installed copy verifies a downloaded
 update against the public key built into it before running it. The app checks
 `https://github.com/vxkShelby/Launch-Pilot/releases/latest/download/latest.json` on startup and on
 its configurable auto-refresh timer.
