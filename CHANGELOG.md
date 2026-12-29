@@ -5,6 +5,13 @@ LaunchPilot sends over the network or stores on your PC; [PRIVACY.md](PRIVACY.md
 is updated in the same release. Releases before v0.7.0 have no entries here
 (see the git history).
 
+## Unreleased
+
+UNVERIFIED: not seen in the running app.
+
+- **Privacy**: a failed update of LaunchPilot, and the start of its installer, are now noted in
+  `%APPDATA%\LaunchPilot\crash.log`.
+
 ## 0.10.6 - 2026-12-28
 
 UNVERIFIED: not seen in the running app.

@@ -101,9 +101,18 @@ impl App {
         }
     }
 
+    /// A trace in crash.log: otherwise a failed or unfinished update is gone
+    /// with the window.
+    fn log_update(&self, line: &str) {
+        if self.backend.persist {
+            launchpilot_core::log_crash(&format!("update from v{}: {line}", env!("CARGO_PKG_VERSION")));
+        }
+    }
+
     fn install_failed(&mut self, e: &str) {
         let Some(r) = &self.self_update.found else { return };
         let text = format!("Update to v{} failed: {e}. Nothing was installed.", r.version);
+        self.log_update(&text);
         self.self_update.text = text.clone();
         self.say(text);
     }
@@ -142,6 +151,8 @@ impl App {
                     u.text = "The installer has started. LaunchPilot closes now.".into();
                     // The installer replaces this exe and starts it again.
                     self.window_request = Some(WindowRequest::Quit);
+                    let to = u.found.as_ref().map_or_else(String::new, |r| r.version.to_string());
+                    self.log_update(&format!("the installer for v{to} has started"));
                 }
                 Msg::Installed(Err(e)) => {
                     u.installing = false;
