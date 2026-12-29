@@ -27,6 +27,9 @@ updates:
       # would add another copy instead of replacing one.
       - dependency-name: windows-sys
         versions: [">=0.62"]
+      # wgpu stays on windows 0.62; a newer one would add a second copy.
+      - dependency-name: windows
+        versions: [">=0.63"]
 
   # Only the Tauri CLI, which packs the installer. Compare the generated installer
   # script before merging a bump (CONTRIBUTING.md, "The installer").

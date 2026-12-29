@@ -156,7 +156,15 @@ bump the version instead.
 The installer is **not** Authenticode code-signed, so Windows SmartScreen may warn on first
 download. With Windows
 [Smart App Control](https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/overview)
-in enforcement mode, the unsigned installer can be blocked outright. The minisign signature only protects self-updates: an installed copy verifies a downloaded
+in enforcement mode, the unsigned installer can be blocked outright. From 0.10.7 on you can check
+that a downloaded installer was built by this repository's release workflow
+(with the [GitHub CLI](https://cli.github.com/); this is not a code signature):
+
+```
+gh attestation verify LaunchPilot_<version>_x64-setup.exe -R vxkShelby/Launch-Pilot
+```
+
+The minisign signature only protects self-updates: an installed copy verifies a downloaded
 update against the public key built into it before running it. The app checks
 `https://github.com/vxkShelby/Launch-Pilot/releases/latest/download/latest.json` on startup and on
 its configurable auto-refresh timer.
